@@ -1,15 +1,18 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import { Capacitor } from '@capacitor/core';
+import { FirebaseAuthentication } from '@capacitor-firebase/authentication';
 import {
   ConfirmationResult,
+  GoogleAuthProvider,
   onAuthStateChanged,
   RecaptchaVerifier,
+  signInWithCredential,
   signInWithPhoneNumber,
   signInWithPopup,
   signOut,
   User,
 } from 'firebase/auth';
 import { doc, getDoc } from 'firebase/firestore';
-import { IS_PACKAGED_APK } from '../config/appRelease';
 import { normalizeIndianPhone } from '../utils/format';
 import {
   auth,
@@ -214,21 +217,66 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, []);
 
   const signInWithGoogle = useCallback(async (): Promise<User | null> => {
-    if (IS_PACKAGED_APK) {
-      setAuthError(
-        'Google popup sign-in is blocked inside Android APK WebView. Please enable Phone OTP in Firebase Console and login with your Mobile Number (or open the Admin web link in Chrome for Google Sign-In).'
-      );
-      return null;
-    }
     setSigningIn(true);
     setAuthError(null);
     try {
+      if (Capacitor.isNativePlatform()) {
+        const result = await FirebaseAuthentication.signInWithGoogle({
+          skipNativeAuth: true,
+        });
+        const idToken = result.credential?.idToken;
+        if (!idToken) {
+          setAuthError(
+            'Native Google Sign-In did not return an ID token. Check default_web_client_id and google-services.json in Firebase Console (dukango-rewari-app-ff233).'
+          );
+          return null;
+        }
+        const credential = GoogleAuthProvider.credential(idToken);
+        const userCred = await signInWithCredential(auth, credential);
+        return userCred.user;
+      }
+
       const cred = await signInWithPopup(auth, googleProvider);
       return cred.user;
     } catch (err) {
+      const code =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as { code?: unknown }).code)
+          : '';
       const message =
-        err instanceof Error ? err.message : 'Google sign-in could not be completed.';
-      if (!message.includes('popup-closed-by-user')) {
+        err instanceof Error ? err.message : String(err ?? '');
+      const combined = `${code} ${message}`.toLowerCase();
+
+      if (
+        combined.includes('popup-closed-by-user') ||
+        combined.includes('12501') ||
+        combined.includes('canceled') ||
+        combined.includes('cancelled')
+      ) {
+        return null;
+      }
+
+      if (Capacitor.isNativePlatform()) {
+        if (combined.includes('10:') || combined.includes('developer_error') || combined.includes('code: 10')) {
+          setAuthError(
+            'Google Sign-In SHA-1 mismatch (Error 10). Add your release keystore SHA-1 fingerprint and updated google-services.json for in.dukango.admin in Firebase Console (dukango-rewari-app-ff233).'
+          );
+        } else if (
+          combined.includes('default_web_client_id') ||
+          combined.includes('invalid_client') ||
+          combined.includes('28444')
+        ) {
+          setAuthError(
+            'Google Web Client ID is missing or invalid. Add google-services.json or GOOGLE_WEB_CLIENT_ID in your APK build configuration.'
+          );
+        } else if (combined.includes('not implemented') || combined.includes('unimplemented')) {
+          setAuthError(
+            'Native Google Sign-In plugin is not bundled in this APK build. Rebuild the latest Admin APK from GitHub Actions.'
+          );
+        } else {
+          setAuthError(`Native Google Sign-In failed: ${message || 'Please try again.'}`);
+        }
+      } else {
         setAuthError('Sign-in failed. Please allow popups and try again.');
       }
       return null;
@@ -239,6 +287,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const signOutUser = useCallback(async () => {
     resetPhoneOtp();
+    if (Capacitor.isNativePlatform()) {
+      try {
+        await FirebaseAuthentication.signOut();
+      } catch {
+        // Ignore if native Google session was already cleared
+      }
+    }
     await signOut(auth);
   }, [resetPhoneOtp]);
 

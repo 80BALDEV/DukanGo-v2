@@ -1,4 +1,5 @@
 import React, { useEffect, useId, useState } from 'react';
+import { Capacitor } from '@capacitor/core';
 import { motion } from 'framer-motion';
 import { KeyRound, Phone, ShieldCheck, ChevronDown, ChevronUp } from 'lucide-react';
 import { useAuth } from '../../firebase/AuthContext';
@@ -126,7 +127,11 @@ export const AdminAuthCard: React.FC<AdminAuthCardProps> = ({ isDark }) => {
 
             <div className="flex items-center justify-center gap-2 text-[11px] font-medium text-slate-500 dark:text-[#94A3B8]">
               <ShieldCheck className="h-3.5 w-3.5 text-emerald-500 dark:text-emerald-400" />
-              <span>Protected web access · Authorized admin only</span>
+              <span>
+                {Capacitor.isNativePlatform()
+                  ? 'Native Google Sign-In · Authorized admin only'
+                  : 'Protected web access · Authorized admin only'}
+              </span>
             </div>
           </div>
 

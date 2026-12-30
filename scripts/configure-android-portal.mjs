@@ -54,6 +54,12 @@ if (process.argv.includes('--write-config')) {
       allowMixedContent: false,
       backgroundColor: portal.bgColor,
     },
+    plugins: {
+      FirebaseAuthentication: {
+        skipNativeAuth: true,
+        providers: ['google.com'],
+      },
+    },
   };
   fs.writeFileSync(
     path.join(rootDir, 'capacitor.config.json'),
@@ -97,6 +103,88 @@ if (fs.existsSync(gradlePath)) {
   }
   fs.writeFileSync(gradlePath, gradle, 'utf8');
   console.log(`Patched build.gradle -> ${portal.appId} v${versionName} (#${versionCode})`);
+}
+
+// 1b. Enable rgcfaIncludeGoogle in android/variables.gradle so Google Play Services Auth is bundled
+const variablesGradlePath = path.join(rootDir, 'android', 'variables.gradle');
+if (fs.existsSync(variablesGradlePath)) {
+  let varsGradle = fs.readFileSync(variablesGradlePath, 'utf8');
+  if (!varsGradle.includes('rgcfaIncludeGoogle')) {
+    varsGradle = varsGradle.replace(
+      /ext\s*\{/,
+      'ext {\n    rgcfaIncludeGoogle = true'
+    );
+    fs.writeFileSync(variablesGradlePath, varsGradle, 'utf8');
+    console.log('Enabled rgcfaIncludeGoogle = true in android/variables.gradle');
+  }
+}
+
+// 1c. Wire google-services.json if present AND matches portal.appId
+const googleServicesPath = path.join(rootDir, 'android', 'app', 'google-services.json');
+let hasMatchingGoogleServices = false;
+let matchedHasWebClient = false;
+let extractedWebClientId = (process.env.GOOGLE_WEB_CLIENT_ID || '').trim();
+
+if (fs.existsSync(googleServicesPath)) {
+  try {
+    const gsJson = JSON.parse(fs.readFileSync(googleServicesPath, 'utf8'));
+    const clients = Array.isArray(gsJson.client) ? gsJson.client : [];
+    const matchedClient = clients.find(
+      (c) => c?.client_info?.android_client_info?.package_name === portal.appId
+    );
+    if (matchedClient) {
+      hasMatchingGoogleServices = true;
+      const webClient = Array.isArray(matchedClient.oauth_client)
+        ? matchedClient.oauth_client.find((o) => o?.client_type === 3 && o?.client_id)
+        : null;
+      if (webClient?.client_id) {
+        matchedHasWebClient = true;
+        if (!extractedWebClientId) {
+          extractedWebClientId = String(webClient.client_id).trim();
+        }
+      }
+    }
+    if (!extractedWebClientId) {
+      for (const c of clients) {
+        if (Array.isArray(c?.oauth_client)) {
+          const webClient = c.oauth_client.find((o) => o?.client_type === 3 && o?.client_id);
+          if (webClient?.client_id) {
+            extractedWebClientId = String(webClient.client_id).trim();
+            break;
+          }
+        }
+      }
+    }
+  } catch (err) {
+    console.warn('Could not parse android/app/google-services.json:', err.message);
+  }
+}
+
+if (hasMatchingGoogleServices) {
+  const rootBuildGradlePath = path.join(rootDir, 'android', 'build.gradle');
+  if (fs.existsSync(rootBuildGradlePath)) {
+    let rootGradle = fs.readFileSync(rootBuildGradlePath, 'utf8');
+    if (!rootGradle.includes('com.google.gms:google-services')) {
+      rootGradle = rootGradle.replace(
+        /(dependencies\s*\{)/,
+        `$1\n        classpath 'com.google.gms:google-services:4.4.2'`
+      );
+      fs.writeFileSync(rootBuildGradlePath, rootGradle, 'utf8');
+      console.log('Added com.google.gms:google-services:4.4.2 classpath to android/build.gradle');
+    }
+  }
+  if (fs.existsSync(gradlePath)) {
+    let appGradle = fs.readFileSync(gradlePath, 'utf8');
+    if (!appGradle.includes("apply plugin: 'com.google.gms.google-services'")) {
+      appGradle += "\napply plugin: 'com.google.gms.google-services'\n";
+      fs.writeFileSync(gradlePath, appGradle, 'utf8');
+      console.log(`Applied com.google.gms.google-services plugin for ${portal.appId}`);
+    }
+  }
+} else {
+  console.log(
+    `No matching client in google-services.json for ${portal.appId} — using safe Firebase XML fallback strings so build succeeds.`
+  );
 }
 
 // 2. Patch AndroidManifest.xml with required standard permissions
@@ -173,6 +261,41 @@ if (fs.existsSync(stringsPath)) {
     /<string name="custom_url_scheme">[^<]*<\/string>/,
     `<string name="custom_url_scheme">${portal.appId}</string>`
   );
+
+  const xmlEscape = (val) =>
+    String(val)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+
+  const upsertString = (xml, name, value) => {
+    const tag = `<string name="${name}" translatable="false">${xmlEscape(value)}</string>`;
+    const re = new RegExp(`<string name="${name}"[^>]*>[\\s\\S]*?<\\/string>`);
+    if (re.test(xml)) return xml.replace(re, tag);
+    return xml.replace('</resources>', `    ${tag}\n</resources>`);
+  };
+
+  // Ensure R.string.default_web_client_id always exists (needed by GoogleAuthProviderHandler.java).
+  // Skip when google-services.json already has a client_type 3 OAuth entry for this package
+  // because com.google.gms.google-services will auto-generate default_web_client_id.
+  if (!hasMatchingGoogleServices || !matchedHasWebClient) {
+    stringsXml = upsertString(
+      stringsXml,
+      'default_web_client_id',
+      extractedWebClientId || 'REPLACE_WITH_WEB_CLIENT_ID.apps.googleusercontent.com'
+    );
+  }
+  if (!hasMatchingGoogleServices) {
+    // Fallback public Firebase options from src/firebase/config.ts (dukango-rewari-app-ff233)
+    // so FirebaseInitProvider never crashes on launch before google-services.json is uploaded.
+    stringsXml = upsertString(stringsXml, 'google_app_id', '1:885663721784:web:e5b0e80018a36d238879cd');
+    stringsXml = upsertString(stringsXml, 'google_api_key', 'AIzaSyA_l3LQrsunzfnhxfz4d56ZtbQ31Gn03zI');
+    stringsXml = upsertString(stringsXml, 'project_id', 'dukango-rewari-app-ff233');
+    stringsXml = upsertString(stringsXml, 'google_storage_bucket', 'dukango-rewari-app-ff233.firebasestorage.app');
+    stringsXml = upsertString(stringsXml, 'gcm_defaultSenderId', '885663721784');
+  }
+
   fs.writeFileSync(stringsPath, stringsXml, 'utf8');
   console.log(`Patched strings.xml -> ${portal.appName} (${portal.appId})`);
 }

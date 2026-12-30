@@ -150,7 +150,7 @@ jobs:
       - name: Install dependencies and Capacitor Android
         run: |
           npm install --legacy-peer-deps
-          npm install --no-save --legacy-peer-deps @capacitor/core@6 @capacitor/cli@6 @capacitor/android@6
+          npm install --no-save --legacy-peer-deps @capacitor/cli@6 @capacitor/android@6
 
       - name: Build web bundle for ${{ matrix.portal }}
         env:
@@ -165,6 +165,8 @@ jobs:
           VITE_APP_PORTAL: ${{ matrix.portal }}
           VITE_APP_VERSION: ${{ needs.meta.outputs.version_name }}
           VITE_APP_VERSION_CODE: ${{ needs.meta.outputs.version_code }}
+          GOOGLE_SERVICES_JSON_B64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
+          GOOGLE_WEB_CLIENT_ID: ${{ secrets.GOOGLE_WEB_CLIENT_ID || vars.GOOGLE_WEB_CLIENT_ID }}
         run: |
           if ! command -v convert >/dev/null 2>&1; then
             sudo apt-get update -qq && sudo apt-get install -y -qq imagemagick
@@ -172,6 +174,21 @@ jobs:
           rm -rf android capacitor.config.ts capacitor.config.json
           node scripts/configure-android-portal.mjs --write-config
           npx cap add android
+
+          # Optional: drop google-services.json before configure script runs
+          if [ -n "${GOOGLE_SERVICES_JSON_B64:-}" ]; then
+            printf '%s' "$GOOGLE_SERVICES_JSON_B64" | tr -d '[:space:]' | base64 --decode > android/app/google-services.json
+            echo "Decoded GOOGLE_SERVICES_JSON_BASE64 -> android/app/google-services.json"
+          elif [ -f "google-services.json" ]; then
+            cp google-services.json android/app/google-services.json
+            echo "Copied repo google-services.json -> android/app/google-services.json"
+          elif [ -f "firebase/google-services.json" ]; then
+            cp firebase/google-services.json android/app/google-services.json
+            echo "Copied firebase/google-services.json -> android/app/google-services.json"
+          elif [ "${{ matrix.portal }}" = "admin" ]; then
+            echo "::warning::google-services.json not found. Admin APK will build cleanly, but Native Google Sign-In requires GOOGLE_SERVICES_JSON_BASE64 (or android/app/google-services.json) + SHA-1 registered in Firebase Console (dukango-rewari-app-ff233)."
+          fi
+
           npx cap sync android
           node scripts/configure-android-portal.mjs
 
