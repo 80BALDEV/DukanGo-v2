@@ -104,35 +104,37 @@ export default function App() {
     <ErrorBoundary>
       <ThemeProvider>
         <ToastProvider>
-          <AuthProvider>
-            {policySlug ? (
-              <PoliciesPage initialSlug={policySlug} onClose={handleClosePolicies} />
-            ) : showingShowcase ? (
-              <FourAppsShowcase onOpenPortal={handleOpenPortal} />
-            ) : (
-              <>
-                {portal === 'shopkeeper' && <ShopkeeperPortal />}
-                {portal === 'rider' && <RiderPortal />}
-                {portal === 'admin' && <AdminPortal />}
-                {portal === 'customer' && <CustomerPortal />}
-                {!embedded && <AppUpdateBanner portal={portal} />}
-                {!embedded && <DailyFunnyBanner portal={portal} />}
-                {ALLOW_PREVIEW_SHOWCASE && !embedded && (
-                  <button
-                    type="button"
-                    onClick={() => navigateToPath('/')}
-                    className="fixed bottom-4 left-4 z-40 inline-flex items-center gap-1.5 rounded-full border border-neutral-200/90 bg-neutral-950/90 px-3.5 py-2 text-xs font-bold text-white shadow-lg backdrop-blur-md transition-transform hover:scale-105 active:scale-95 cursor-pointer dark:border-white/20 dark:bg-white/95 dark:text-neutral-950"
-                    title="View all 4 DukanGo apps side by side"
-                  >
-                    <LayoutGrid className="h-3.5 w-3.5" />
-                    <span>4 Apps</span>
-                  </button>
-                )}
-              </>
-            )}
-            <ToastBar />
-            <OfflineIndicator />
-          </AuthProvider>
+          {showingShowcase && !policySlug ? (
+            <FourAppsShowcase onOpenPortal={handleOpenPortal} />
+          ) : (
+            <AuthProvider>
+              {policySlug ? (
+                <PoliciesPage initialSlug={policySlug} onClose={handleClosePolicies} />
+              ) : (
+                <>
+                  {portal === 'shopkeeper' && <ShopkeeperPortal />}
+                  {portal === 'rider' && <RiderPortal />}
+                  {portal === 'admin' && <AdminPortal />}
+                  {portal === 'customer' && <CustomerPortal />}
+                  {!embedded && <AppUpdateBanner portal={portal} />}
+                  {!embedded && <DailyFunnyBanner portal={portal} />}
+                  {ALLOW_PREVIEW_SHOWCASE && !embedded && (
+                    <button
+                      type="button"
+                      onClick={() => navigateToPath('/')}
+                      className="fixed bottom-4 left-4 z-40 inline-flex items-center gap-1.5 rounded-full border border-neutral-200/90 bg-neutral-950/90 px-3.5 py-2 text-xs font-bold text-white shadow-lg backdrop-blur-md transition-transform hover:scale-105 active:scale-95 cursor-pointer dark:border-white/20 dark:bg-white/95 dark:text-neutral-950"
+                      title="View all 4 DukanGo apps side by side"
+                    >
+                      <LayoutGrid className="h-3.5 w-3.5" />
+                      <span>4 Apps</span>
+                    </button>
+                  )}
+                </>
+              )}
+            </AuthProvider>
+          )}
+          <ToastBar />
+          <OfflineIndicator />
         </ToastProvider>
       </ThemeProvider>
     </ErrorBoundary>

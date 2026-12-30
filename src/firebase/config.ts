@@ -5,6 +5,7 @@ import {
   getDocFromServer,
   getFirestore,
   initializeFirestore,
+  memoryLocalCache,
   persistentLocalCache,
   persistentMultipleTabManager,
   type Firestore,
@@ -21,8 +22,22 @@ const firebaseConfig = {
 
 const app = initializeApp(firebaseConfig);
 
+function isEmbeddedPreviewFrame(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return new URLSearchParams(window.location.search).get('embed') === '1';
+  } catch {
+    return false;
+  }
+}
+
 function createDb(): Firestore {
   try {
+    if (isEmbeddedPreviewFrame()) {
+      return initializeFirestore(app, {
+        localCache: memoryLocalCache(),
+      });
+    }
     return initializeFirestore(app, {
       localCache: persistentLocalCache({
         tabManager: persistentMultipleTabManager(),
