@@ -1,0 +1,277 @@
+name: Build 4 DukanGo Android APKs
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      release_notes:
+        description: 'Short What is New notes shown inside the in-app update popup'
+        required: false
+        default: 'Performance improvements and bug fixes.'
+      min_version_code:
+        description: 'Optional minimum versionCode override (leave blank to use auto run_number + 25)'
+        required: false
+        default: ''
+      publish_release:
+        description: 'Publish GitHub Release for in-app auto-updates?'
+        required: true
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+jobs:
+  meta:
+    name: Resolve Release Metadata
+    runs-on: ubuntu-latest
+    outputs:
+      version_name: ${{ steps.info.outputs.version_name }}
+      version_code: ${{ steps.info.outputs.version_code }}
+      release_notes: ${{ steps.info.outputs.release_notes }}
+      tag_name: ${{ steps.info.outputs.tag_name }}
+      should_release: ${{ steps.info.outputs.should_release }}
+    steps:
+      - id: info
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_NOTES: ${{ inputs.release_notes }}
+          INPUT_MIN_VCODE: ${{ inputs.min_version_code }}
+          INPUT_PUBLISH: ${{ inputs.publish_release }}
+          VAR_OFFSET: ${{ vars.DUKANGO_VERSION_CODE_OFFSET }}
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          BASE_OFFSET=25
+          if [[ "${VAR_OFFSET:-}" =~ ^[0-9]+$ ]] && [ "$VAR_OFFSET" -ge 1 ]; then
+            BASE_OFFSET="$VAR_OFFSET"
+          fi
+          VCODE=$((RUN_NUMBER + BASE_OFFSET))
+          if [[ "${INPUT_MIN_VCODE:-}" =~ ^[0-9]+$ ]] && [ "$INPUT_MIN_VCODE" -gt "$VCODE" ]; then
+            VCODE="$INPUT_MIN_VCODE"
+          fi
+
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            VNAME="1.0.${RUN_NUMBER}"
+            TAG="v${VNAME}"
+            USER_NOTES="${INPUT_NOTES:-DukanGo v${VNAME} update.}"
+            NOTES="${USER_NOTES} (build code ${VCODE})"
+            SHOULD="${INPUT_PUBLISH:-true}"
+          elif [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            VNAME="${GITHUB_REF_NAME#v}"
+            TAG="$GITHUB_REF_NAME"
+            NOTES="DukanGo release v${VNAME} (build code ${VCODE}). Install directly over the previous app to keep all data safe."
+            SHOULD="true"
+          else
+            VNAME="1.0.${RUN_NUMBER}"
+            TAG="v${VNAME}"
+            NOTES="Automated build #${RUN_NUMBER} (build code ${VCODE}) from main."
+            SHOULD="false"
+          fi
+          echo "version_name=${VNAME}" >> "$GITHUB_OUTPUT"
+          echo "version_code=${VCODE}" >> "$GITHUB_OUTPUT"
+          echo "tag_name=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "should_release=${SHOULD}" >> "$GITHUB_OUTPUT"
+          {
+            echo "release_notes<<EOF"
+            echo "${NOTES}"
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+          echo "Auto-resolved: version_name=${VNAME}, version_code=${VCODE} (offset=${BASE_OFFSET}), tag=${TAG}, publish=${SHOULD}"
+
+  build-apk:
+    name: Build ${{ matrix.portal }} APK
+    needs: meta
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - portal: customer
+            apk_name: dukango-customer.apk
+          - portal: shopkeeper
+            apk_name: dukango-shopkeeper.apk
+          - portal: rider
+            apk_name: dukango-rider.apk
+          - portal: admin
+            apk_name: dukango-admin.apk
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Android SDK (pre-installed runner SDK)
+        shell: bash
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          if [ ! -d "$SDK_ROOT" ]; then
+            echo "::error::Android SDK not found at $SDK_ROOT"
+            exit 1
+          fi
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+
+          SDKMANAGER=""
+          for candidate in \
+            "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" \
+            "$SDK_ROOT/cmdline-tools/bin/sdkmanager" \
+            "$SDK_ROOT/tools/bin/sdkmanager"; do
+            if [ -x "$candidate" ]; then
+              SDKMANAGER="$candidate"
+              break
+            fi
+          done
+
+          if [ -n "$SDKMANAGER" ]; then
+            echo "$(dirname "$SDKMANAGER")" >> "$GITHUB_PATH"
+            yes | "$SDKMANAGER" --licenses >/dev/null || true
+            "$SDKMANAGER" "platforms;android-34" "build-tools;34.0.0" "platform-tools"
+          else
+            echo "::warning::sdkmanager not found inside $SDK_ROOT; proceeding with pre-installed SDK packages."
+          fi
+          echo "$SDK_ROOT/platform-tools" >> "$GITHUB_PATH"
+          echo "Using Android SDK at $SDK_ROOT"
+
+      - name: Install dependencies and Capacitor Android
+        run: |
+          npm install --legacy-peer-deps
+          npm install --no-save --legacy-peer-deps @capacitor/core@6 @capacitor/cli@6 @capacitor/android@6
+
+      - name: Build web bundle for ${{ matrix.portal }}
+        env:
+          VITE_APP_PORTAL: ${{ matrix.portal }}
+          VITE_APP_VERSION: ${{ needs.meta.outputs.version_name }}
+          VITE_APP_VERSION_CODE: ${{ needs.meta.outputs.version_code }}
+          VITE_BUILD_TARGET: apk
+        run: npm run build
+
+      - name: Generate and configure Capacitor Android project
+        env:
+          VITE_APP_PORTAL: ${{ matrix.portal }}
+          VITE_APP_VERSION: ${{ needs.meta.outputs.version_name }}
+          VITE_APP_VERSION_CODE: ${{ needs.meta.outputs.version_code }}
+        run: |
+          if ! command -v convert >/dev/null 2>&1; then
+            sudo apt-get update -qq && sudo apt-get install -y -qq imagemagick
+          fi
+          rm -rf android capacitor.config.ts capacitor.config.json
+          node scripts/configure-android-portal.mjs --write-config
+          npx cap add android
+          npx cap sync android
+          node scripts/configure-android-portal.mjs
+
+      - name: Decode permanent signing keystore (required for releases)
+        id: keystore
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          SHOULD_RELEASE: ${{ needs.meta.outputs.should_release }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ] && [ -n "$KEYSTORE_PASS" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASS" ]; then
+            printf '%s' "$KEYSTORE_B64" | tr -d '[:space:]' | base64 --decode > "${{ runner.temp }}/dukango-release.keystore"
+            if [ -s "${{ runner.temp }}/dukango-release.keystore" ]; then
+              echo "signed=true" >> "$GITHUB_OUTPUT"
+              echo "ks_path=${{ runner.temp }}/dukango-release.keystore" >> "$GITHUB_OUTPUT"
+              echo "Keystore decoded successfully — building signed release APK for ${{ matrix.portal }}."
+            else
+              echo "::error::Decoded keystore file is empty. Check ANDROID_KEYSTORE_BASE64 secret."
+              exit 1
+            fi
+          elif [ "$SHOULD_RELEASE" = "true" ]; then
+            echo "::error::Missing one or more required keystore secrets (ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD). Refusing to publish a debug-signed APK that cannot update existing phones."
+            exit 1
+          else
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::One or more Android keystore secrets are missing. Building debug-signed APK for non-release test run."
+          fi
+
+      - name: Compile Android APK
+        working-directory: android
+        env:
+          DUKANGO_KEYSTORE_PATH: ${{ steps.keystore.outputs.ks_path }}
+          DUKANGO_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          DUKANGO_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          DUKANGO_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          chmod +x gradlew
+          if [ "${{ steps.keystore.outputs.signed }}" = "true" ]; then
+            ./gradlew assembleRelease --no-daemon
+            cp app/build/outputs/apk/release/app-release.apk "../${{ matrix.apk_name }}"
+          else
+            ./gradlew assembleDebug --no-daemon
+            cp app/build/outputs/apk/debug/app-debug.apk "../${{ matrix.apk_name }}"
+          fi
+          ls -lh "../${{ matrix.apk_name }}"
+
+      - name: Upload ${{ matrix.apk_name }} artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.apk_name }}
+          path: ${{ matrix.apk_name }}
+          if-no-files-found: error
+
+  publish-release:
+    name: Publish GitHub Release & Manifest
+    needs: [meta, build-apk]
+    if: needs.meta.outputs.should_release == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all 4 APKs
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Create releases-manifest.json
+        env:
+          VERSION_NAME: ${{ needs.meta.outputs.version_name }}
+          VERSION_CODE: ${{ needs.meta.outputs.version_code }}
+          RELEASE_NOTES: ${{ needs.meta.outputs.release_notes }}
+          TAG_NAME: ${{ needs.meta.outputs.tag_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          node -e '
+            const fs = require("fs");
+            const { VERSION_NAME, VERSION_CODE, RELEASE_NOTES, TAG_NAME, REPO } = process.env;
+            const manifest = {
+              versionName: VERSION_NAME,
+              versionCode: Number(VERSION_CODE),
+              notes: RELEASE_NOTES || "",
+              tag: TAG_NAME,
+              apks: {
+                customer: `https://github.com/${REPO}/releases/download/${TAG_NAME}/dukango-customer.apk`,
+                shopkeeper: `https://github.com/${REPO}/releases/download/${TAG_NAME}/dukango-shopkeeper.apk`,
+                rider: `https://github.com/${REPO}/releases/download/${TAG_NAME}/dukango-rider.apk`,
+                admin: `https://github.com/${REPO}/releases/download/${TAG_NAME}/dukango-admin.apk`,
+              },
+            };
+            fs.writeFileSync("release-assets/releases-manifest.json", JSON.stringify(manifest, null, 2) + "\n");
+          '
+
+      - name: Publish Release with all 4 APKs
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.meta.outputs.tag_name }}
+          target_commitish: ${{ github.sha }}
+          name: DukanGo ${{ needs.meta.outputs.tag_name }}
+          body: ${{ needs.meta.outputs.release_notes }}
+          files: |
+            release-assets/*.apk
+            release-assets/releases-manifest.json

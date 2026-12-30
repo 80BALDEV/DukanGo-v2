@@ -1,0 +1,258 @@
+{
+  "entities": {
+    "RateCard": {
+      "title": "RateCard",
+      "description": "Platform-wide rider payout rate card controlled by Admin.",
+      "type": "object",
+      "properties": {
+        "BASE_PAY": { "type": "number" },
+        "BASE_DISTANCE_KM": { "type": "number" },
+        "PER_KM_RATE": { "type": "number" },
+        "RETURN_PER_KM_RATE": { "type": "number" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["BASE_PAY", "BASE_DISTANCE_KM", "PER_KM_RATE", "RETURN_PER_KM_RATE", "updatedAt"]
+    },
+    "AppReleaseEntry": {
+      "title": "AppReleaseEntry",
+      "description": "Published APK release metadata for a single DukanGo portal app.",
+      "type": "object",
+      "properties": {
+        "versionName": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "versionCode": { "type": "number" },
+        "apkUrl": { "type": "string", "maxLength": 500 },
+        "notes": { "type": "string", "maxLength": 600 },
+        "forceUpdate": { "type": "boolean" }
+      },
+      "required": ["versionName", "versionCode", "apkUrl", "notes", "forceUpdate"]
+    },
+    "AppReleases": {
+      "title": "AppReleases",
+      "description": "In-app self-update release versions for all 4 standalone DukanGo APK apps.",
+      "type": "object",
+      "properties": {
+        "customer": { "type": "object", "$ref": "#/entities/AppReleaseEntry" },
+        "shopkeeper": { "type": "object", "$ref": "#/entities/AppReleaseEntry" },
+        "rider": { "type": "object", "$ref": "#/entities/AppReleaseEntry" },
+        "admin": { "type": "object", "$ref": "#/entities/AppReleaseEntry" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["customer", "shopkeeper", "rider", "admin", "updatedAt"]
+    },
+    "CustomerProfile": {
+      "title": "CustomerProfile",
+      "description": "Private customer profile containing PII and delivery location.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "email": { "type": "string", "maxLength": 160 },
+        "phone": { "type": "string", "minLength": 6, "maxLength": 24 },
+        "photoUrl": { "type": "string", "maxLength": 100000 },
+        "address": { "type": "string", "minLength": 3, "maxLength": 300 },
+        "landmark": { "type": "string", "maxLength": 160 },
+        "lat": { "type": "number" },
+        "lng": { "type": "number" },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["uid", "name", "phone", "address", "lat", "lng", "createdAt", "updatedAt"]
+    },
+    "Shop": {
+      "title": "Shop",
+      "description": "Public storefront record for a registered DukanGo shop.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "category": { "type": "string", "enum": ["Kirana", "Garments", "Handloom", "General Store", "Food", "Medical"] },
+        "address": { "type": "string", "minLength": 3, "maxLength": 260 },
+        "landmark": { "type": "string", "maxLength": 160 },
+        "lat": { "type": "number" },
+        "lng": { "type": "number" },
+        "image": { "type": "string", "maxLength": 100000 },
+        "upiId": { "type": "string", "minLength": 3, "maxLength": 100 },
+        "etaMinutes": { "type": "string", "maxLength": 40 },
+        "rating": { "type": "number" },
+        "reviewCount": { "type": "number" },
+        "isOpen": { "type": "boolean" },
+        "approvalStatus": { "type": "string", "enum": ["PENDING_KYC", "APPROVED", "PAUSED", "REJECTED"] },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["id", "ownerUid", "name", "category", "address", "lat", "lng", "upiId", "isOpen", "approvalStatus", "createdAt", "updatedAt"]
+    },
+    "ShopKyc": {
+      "title": "ShopKyc",
+      "description": "Private KYC and owner PII for a shopkeeper.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerName": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "email": { "type": "string", "maxLength": 160 },
+        "phone": { "type": "string", "minLength": 6, "maxLength": 24 },
+        "shopNumber": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "cardType": { "type": "string", "minLength": 2, "maxLength": 60 },
+        "cardNumber": { "type": "string", "minLength": 4, "maxLength": 60 },
+        "cardImageUrl": { "type": "string", "maxLength": 90000 },
+        "profilePhotoUrl": { "type": "string", "maxLength": 90000 },
+        "bannerPhotoUrl": { "type": "string", "maxLength": 100000 },
+        "aadhaarNumber": { "type": "string", "maxLength": 32 },
+        "aadhaarPhotoUrl": { "type": "string", "maxLength": 90000 },
+        "panNumber": { "type": "string", "maxLength": 24 },
+        "panPhotoUrl": { "type": "string", "maxLength": 90000 },
+        "shopLicenseNumber": { "type": "string", "maxLength": 60 },
+        "shopLicensePhotoUrl": { "type": "string", "maxLength": 90000 },
+        "drugLicenseNumber": { "type": "string", "maxLength": 60 },
+        "drugLicensePhotoUrl": { "type": "string", "maxLength": 90000 },
+        "fssaiNumber": { "type": "string", "maxLength": 60 },
+        "fssaiPhotoUrl": { "type": "string", "maxLength": 90000 },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["ownerUid", "ownerName", "phone", "shopNumber", "cardType", "cardNumber", "createdAt", "updatedAt"]
+    },
+    "Product": {
+      "title": "Product",
+      "description": "Catalog item belonging to a shop.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "shopId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "description": { "type": "string", "maxLength": 300 },
+        "price": { "type": "number" },
+        "unit": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "inStock": { "type": "boolean" },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["id", "shopId", "ownerUid", "name", "price", "unit", "inStock", "createdAt", "updatedAt"]
+    },
+    "Rider": {
+      "title": "Rider",
+      "description": "Public operational profile for a delivery rider.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "area": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "vehicle": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "photoUrl": { "type": "string", "maxLength": 500 },
+        "isOnline": { "type": "boolean" },
+        "approvalStatus": { "type": "string", "enum": ["PENDING_KYC", "APPROVED", "BLOCKED", "REJECTED"] },
+        "rating": { "type": "number" },
+        "lat": { "type": "number" },
+        "lng": { "type": "number" },
+        "completedTrips": { "type": "number" },
+        "totalEarnings": { "type": "number" },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["uid", "name", "area", "vehicle", "isOnline", "approvalStatus", "lat", "lng", "createdAt", "updatedAt"]
+    },
+    "RiderKyc": {
+      "title": "RiderKyc",
+      "description": "Private KYC and contact PII for a delivery rider.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "fullName": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "email": { "type": "string", "maxLength": 160 },
+        "phone": { "type": "string", "minLength": 6, "maxLength": 24 },
+        "vehicleNumber": { "type": "string", "minLength": 4, "maxLength": 40 },
+        "licenseNumber": { "type": "string", "minLength": 4, "maxLength": 60 },
+        "idCardUrl": { "type": "string", "maxLength": 90000 },
+        "profilePhotoUrl": { "type": "string", "maxLength": 90000 },
+        "aadhaarNumber": { "type": "string", "maxLength": 32 },
+        "aadhaarPhotoUrl": { "type": "string", "maxLength": 90000 },
+        "panNumber": { "type": "string", "maxLength": 24 },
+        "panPhotoUrl": { "type": "string", "maxLength": 90000 },
+        "licensePhotoUrl": { "type": "string", "maxLength": 90000 },
+        "rcNumber": { "type": "string", "maxLength": 40 },
+        "rcPhotoUrl": { "type": "string", "maxLength": 90000 },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["uid", "fullName", "phone", "vehicleNumber", "licenseNumber", "createdAt", "updatedAt"]
+    },
+    "Order": {
+      "title": "Order",
+      "description": "Prepaid hyperlocal order shared between Customer, Shopkeeper, Rider, and Admin.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "orderNumber": { "type": "string", "minLength": 3, "maxLength": 40 },
+        "shopId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "shopOwnerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "shopName": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "shopCategory": { "type": "string", "enum": ["Kirana", "Garments", "Handloom", "General Store", "Food", "Medical"] },
+        "shopAddress": { "type": "string", "maxLength": 260 },
+        "shopLat": { "type": "number" },
+        "shopLng": { "type": "number" },
+        "customerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "customerName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "deliveryAddress": { "type": "string", "minLength": 3, "maxLength": 300 },
+        "customerLat": { "type": "number" },
+        "customerLng": { "type": "number" },
+        "paymentMode": { "type": "string", "enum": ["UPI", "QR"] },
+        "paymentStatus": { "type": "string", "enum": ["PAID"] },
+        "status": {
+          "type": "string",
+          "enum": ["PLACED", "ACCEPTED", "RIDER_ASSIGNED", "PICKED_UP", "DELIVERED", "REJECTED", "CANCELLED_BY_CUSTOMER", "RETURNING_TO_SHOP", "RETURNED_TO_SHOP"]
+        },
+        "pickupOtp": { "type": "string", "minLength": 4, "maxLength": 4, "pattern": "^[0-9]{4}$" },
+        "deliveryOtp": { "type": "string", "minLength": 4, "maxLength": 4, "pattern": "^[0-9]{4}$" },
+        "returnOtp": { "type": "string", "maxLength": 4 },
+        "subtotal": { "type": "number" },
+        "deliveryFee": { "type": "number" },
+        "totalAmount": { "type": "number" },
+        "riderEarning": { "type": "number" },
+        "distanceKm": { "type": "number" },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["id", "orderNumber", "shopId", "shopOwnerUid", "shopName", "shopCategory", "customerId", "customerName", "deliveryAddress", "paymentMode", "paymentStatus", "status", "pickupOtp", "deliveryOtp", "subtotal", "deliveryFee", "totalAmount", "riderEarning", "distanceKm", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/admins/{uid}": {
+      "schema": { "$ref": "#/entities/CustomerProfile" },
+      "description": "Allowlist of admin UIDs managed out-of-band."
+    },
+    "/settings/{settingId}": {
+      "schema": { "$ref": "#/entities/RateCard" },
+      "description": "Global platform configuration including rateCard and appReleases."
+    },
+    "/customers/{uid}": {
+      "schema": { "$ref": "#/entities/CustomerProfile" },
+      "description": "Private customer profiles with returning auto-fill details."
+    },
+    "/shops/{shopId}": {
+      "schema": { "$ref": "#/entities/Shop" },
+      "description": "Public approved shops and owner-visible pending/paused shops."
+    },
+    "/shopKyc/{shopId}": {
+      "schema": { "$ref": "#/entities/ShopKyc" },
+      "description": "Private shopkeeper KYC card details and contact PII."
+    },
+    "/products/{productId}": {
+      "schema": { "$ref": "#/entities/Product" },
+      "description": "Shop inventory items visible to customers and editable by owning shopkeeper."
+    },
+    "/riders/{riderId}": {
+      "schema": { "$ref": "#/entities/Rider" },
+      "description": "Operational rider profiles and approval statuses."
+    },
+    "/riderKyc/{riderId}": {
+      "schema": { "$ref": "#/entities/RiderKyc" },
+      "description": "Private rider KYC, phone, email, and license details."
+    },
+    "/orders/{orderId}": {
+      "schema": { "$ref": "#/entities/Order" },
+      "description": "Real-time prepaid order lifecycle shared across roles."
+    }
+  }
+}

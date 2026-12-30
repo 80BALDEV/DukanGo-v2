@@ -1,0 +1,1757 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  AlertTriangle,
+  CheckCircle2,
+  ClipboardList,
+  Clock,
+  KeyRound,
+  LocateFixed,
+  LogOut,
+  MapPin,
+  PackageCheck,
+  Phone,
+  Plus,
+  RotateCcw,
+  Store,
+  Trash2,
+  UserCheck,
+  X,
+} from 'lucide-react';
+import { PREP_TIME_OPTIONS } from '../config/pricing';
+import { CATEGORY_IMAGES, REWARI_DEFAULT_COORDS, SHOP_CATEGORIES } from '../constants/categories';
+import { useToast } from '../context/ToastContext';
+import { useAuth } from '../firebase/AuthContext';
+import {
+  acceptOrderWithPrepTime,
+  addProduct,
+  getShopKyc,
+  rejectShopOrder,
+  removeProduct,
+  submitShopRegistration,
+  subscribeApprovedRiders,
+  subscribeMyShop,
+  subscribeShopOrders,
+  subscribeShopProducts,
+  toggleProductStock,
+  updateProductPrice,
+  updateShopOpenToggle,
+} from '../firebase/firestoreService';
+import { ShopCategory } from '../types/domain';
+import { OrderDoc, ProductDoc, RiderDoc, ShopDoc, ShopKycDoc } from '../types/firebase';
+import { formatINR, formatTime, sanitizeUrl, sendLocalNotification } from '../utils/format';
+import { PhoneOtpLoginCard } from '../components/auth/PhoneOtpLoginCard';
+import { CameraPhotoCapture } from '../components/media/CameraPhotoCapture';
+import { ThemeToggleButton } from '../context/ThemeContext';
+import { DukanGoLogo } from '../components/DukanGoLogo';
+import { LocationPickerModal } from '../components/LocationPickerModal';
+import { PWAInstallButton } from '../components/PWAInstallButton';
+import { SimulatedQR } from '../components/SimulatedQR';
+
+type ShopTab = 'incoming' | 'handover' | 'inventory' | 'profile';
+
+const CARD_TYPES = [
+  'Udyam / MSME Registration',
+  'Shop & Establishment Act',
+  'GST Certificate',
+  'Aadhaar / Shop Owner ID',
+  'PAN Card',
+];
+
+export const ShopkeeperPortal: React.FC = () => {
+  const { user, authReady, signOutUser } = useAuth();
+  const { notify } = useToast();
+
+  const [shopLoading, setShopLoading] = useState(false);
+  const [shop, setShop] = useState<ShopDoc | null>(null);
+  const [kyc, setKyc] = useState<ShopKycDoc | null>(null);
+  const [hasLoadedShop, setHasLoadedShop] = useState(false);
+
+  // Registration / KYC form state
+  const [ownerName, setOwnerName] = useState('');
+  const [email, setEmail] = useState('');
+  const [phone, setPhone] = useState('');
+  const [profilePhotoUrl, setProfilePhotoUrl] = useState('');
+  const [shopName, setShopName] = useState('');
+  const [shopNumber, setShopNumber] = useState('');
+  const [category, setCategory] = useState<ShopCategory>('Kirana');
+  const [address, setAddress] = useState('');
+  const [landmark, setLandmark] = useState('');
+  const [lat, setLat] = useState(REWARI_DEFAULT_COORDS.lat);
+  const [lng, setLng] = useState(REWARI_DEFAULT_COORDS.lng);
+  const [upiId, setUpiId] = useState('');
+  const [shopImageUrl, setShopImageUrl] = useState('');
+  const [cardType, setCardType] = useState(CARD_TYPES[0]);
+  const [cardNumber, setCardNumber] = useState('');
+  const [cardImageUrl, setCardImageUrl] = useState('');
+  const [aadhaarNumber, setAadhaarNumber] = useState('');
+  const [aadhaarPhotoUrl, setAadhaarPhotoUrl] = useState('');
+  const [panNumber, setPanNumber] = useState('');
+  const [panPhotoUrl, setPanPhotoUrl] = useState('');
+  const [shopLicenseNumber, setShopLicenseNumber] = useState('');
+  const [shopLicensePhotoUrl, setShopLicensePhotoUrl] = useState('');
+  const [drugLicenseNumber, setDrugLicenseNumber] = useState('');
+  const [drugLicensePhotoUrl, setDrugLicensePhotoUrl] = useState('');
+  const [fssaiNumber, setFssaiNumber] = useState('');
+  const [fssaiPhotoUrl, setFssaiPhotoUrl] = useState('');
+  const [submittingKyc, setSubmittingKyc] = useState(false);
+  const [locating, setLocating] = useState(false);
+  const [editingRejected, setEditingRejected] = useState(false);
+  const [removedByAdmin, setRemovedByAdmin] = useState(false);
+  const [mapPickerOpen, setMapPickerOpen] = useState(false);
+  const autoGpsAttemptedRef = React.useRef(false);
+  const hadShopRef = React.useRef(false);
+  const prevStatusRef = React.useRef<string | null>(null);
+  const prevPlacedIdsRef = React.useRef<Set<string>>(new Set());
+  const ordersInitRef = React.useRef(false);
+
+  // Operational data
+  const [orders, setOrders] = useState<OrderDoc[]>([]);
+  const [products, setProducts] = useState<ProductDoc[]>([]);
+  const [approvedRiders, setApprovedRiders] = useState<RiderDoc[]>([]);
+  const [tab, setTab] = useState<ShopTab>('incoming');
+
+  // Prep time selection state
+  const [acceptingOrderId, setAcceptingOrderId] = useState<string | null>(null);
+  const [selectedPrepTime, setSelectedPrepTime] = useState<number>(15);
+
+  // Inventory add/edit state
+  const [showAddForm, setShowAddForm] = useState(false);
+  const [newItemName, setNewItemName] = useState('');
+  const [newItemDesc, setNewItemDesc] = useState('');
+  const [newItemUnit, setNewItemUnit] = useState('1 pc');
+  const [newItemPrice, setNewItemPrice] = useState('');
+  const [editingPriceId, setEditingPriceId] = useState<string | null>(null);
+  const [editingPriceValue, setEditingPriceValue] = useState('');
+
+  // Live subscription to own shop doc (flips immediately when Admin approves!)
+  useEffect(() => {
+    if (!authReady || !user) {
+      setShop(null);
+      setKyc(null);
+      setHasLoadedShop(false);
+      setRemovedByAdmin(false);
+      hadShopRef.current = false;
+      prevStatusRef.current = null;
+      return;
+    }
+
+    setShopLoading(true);
+    let active = true;
+
+    const unsub = subscribeMyShop(
+      user.uid,
+      (nextShop) => {
+        if (!active) return;
+        if (nextShop) {
+          hadShopRef.current = true;
+          setRemovedByAdmin(false);
+          if (
+            prevStatusRef.current &&
+            prevStatusRef.current !== nextShop.approvalStatus
+          ) {
+            if (nextShop.approvalStatus === 'PAUSED') {
+              notify('Aapki shop Admin ne Pause kar di hai.', 'error');
+            } else if (nextShop.approvalStatus === 'REJECTED') {
+              notify('Aapki shop Admin ne Block / Reject kar di hai.', 'error');
+            } else if (nextShop.approvalStatus === 'APPROVED') {
+              notify('Badhai ho! Aapki shop Admin ne Approve / Active kar di hai!', 'success');
+            }
+          }
+          prevStatusRef.current = nextShop.approvalStatus;
+        } else if (hadShopRef.current) {
+          // Shop doc existed and was just deleted by Admin in real time!
+          setRemovedByAdmin(true);
+          prevStatusRef.current = null;
+          notify('Admin ne aapki shop remove / delete kar di hai.', 'error');
+        }
+        setShop(nextShop);
+        setHasLoadedShop(true);
+        setShopLoading(false);
+        if (!nextShop) {
+          setOwnerName((v) => v || user.displayName || '');
+          setPhone((v) => v || user.phoneNumber || '');
+          setEmail((v) => v || user.email || '');
+          setProfilePhotoUrl((v) => v || user.photoURL || '');
+        }
+      },
+      () => {
+        if (!active) return;
+        setHasLoadedShop(true);
+        setShopLoading(false);
+      }
+    );
+
+    getShopKyc(user.uid)
+      .then((existingKyc) => {
+        if (!active || !existingKyc) return;
+        setKyc(existingKyc);
+        setOwnerName(existingKyc.ownerName);
+        setEmail(existingKyc.email || user.email || '');
+        setPhone(existingKyc.phone || user.phoneNumber || '');
+        setShopNumber(existingKyc.shopNumber);
+        setCardType(existingKyc.cardType);
+        setCardNumber(existingKyc.cardNumber);
+        setCardImageUrl(existingKyc.cardImageUrl || '');
+        setProfilePhotoUrl(existingKyc.profilePhotoUrl || user.photoURL || '');
+        setShopImageUrl(existingKyc.bannerPhotoUrl || '');
+        setAadhaarNumber(existingKyc.aadhaarNumber || '');
+        setAadhaarPhotoUrl(existingKyc.aadhaarPhotoUrl || '');
+        setPanNumber(existingKyc.panNumber || '');
+        setPanPhotoUrl(existingKyc.panPhotoUrl || '');
+        setShopLicenseNumber(existingKyc.shopLicenseNumber || existingKyc.cardNumber || '');
+        setShopLicensePhotoUrl(existingKyc.shopLicensePhotoUrl || existingKyc.cardImageUrl || '');
+        setDrugLicenseNumber(existingKyc.drugLicenseNumber || '');
+        setDrugLicensePhotoUrl(existingKyc.drugLicensePhotoUrl || '');
+        setFssaiNumber(existingKyc.fssaiNumber || '');
+        setFssaiPhotoUrl(existingKyc.fssaiPhotoUrl || '');
+      })
+      .catch(() => {
+        // Ignore if not yet created
+      });
+
+    return () => {
+      active = false;
+      unsub();
+    };
+  }, [authReady, user]);
+
+  // Pre-fill rejected shop details when editing to resubmit
+  useEffect(() => {
+    if (shop && editingRejected) {
+      setShopName(shop.name);
+      setCategory(shop.category);
+      setAddress(shop.address);
+      setLandmark(shop.landmark || '');
+      setLat(shop.lat);
+      setLng(shop.lng);
+      setUpiId(shop.upiId);
+      setShopImageUrl(shop.image || '');
+    }
+  }, [shop, editingRejected]);
+
+  const shopId = shop?.id;
+  const shopApprovalStatus = shop?.approvalStatus;
+  const authUid = user?.uid;
+
+  // Subscribe to shop's orders, inventory, and approved riders once approved
+  useEffect(() => {
+    if (!authReady || !authUid || !shopId || shopApprovalStatus !== 'APPROVED') {
+      ordersInitRef.current = false;
+      return;
+    }
+    ordersInitRef.current = false;
+    prevPlacedIdsRef.current = new Set();
+
+    const u1 = subscribeShopOrders(authUid, (nextOrders) => {
+      const prevSet = prevPlacedIdsRef.current;
+      const initialized = ordersInitRef.current;
+      const nextPlaced = new Set<string>();
+      nextOrders.forEach((o) => {
+        if (o.status === 'PLACED') {
+          nextPlaced.add(o.id);
+          if (initialized && !prevSet.has(o.id)) {
+            sendLocalNotification(
+              `New Prepaid Order ${o.orderNumber}`,
+              `${o.customerName} · ₹${o.totalAmount} · Tap to accept & set prep time.`
+            );
+          }
+        }
+      });
+      prevPlacedIdsRef.current = nextPlaced;
+      ordersInitRef.current = true;
+      setOrders(nextOrders);
+    });
+    const u2 = subscribeShopProducts(authUid, setProducts);
+    const u3 = subscribeApprovedRiders(setApprovedRiders);
+    return () => {
+      u1();
+      u2();
+      u3();
+    };
+  }, [authReady, authUid, shopId, shopApprovalStatus]);
+
+  const handleCaptureLocation = () => {
+    if (!navigator.geolocation) {
+      notify('GPS not supported on this device. Opening map picker.', 'info');
+      setMapPickerOpen(true);
+      return;
+    }
+    setLocating(true);
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        setLat(Number(pos.coords.latitude.toFixed(6)));
+        setLng(Number(pos.coords.longitude.toFixed(6)));
+        notify('Shop GPS location captured!', 'success');
+        setLocating(false);
+      },
+      () => {
+        notify('Could not auto-detect GPS. Pick your shop location on the map.', 'info');
+        setLocating(false);
+        setMapPickerOpen(true);
+      },
+      { enableHighAccuracy: true, timeout: 8000 }
+    );
+  };
+
+  // Auto-detect shop GPS once during registration
+  useEffect(() => {
+    if (shopLoading || shop || autoGpsAttemptedRef.current) return;
+    autoGpsAttemptedRef.current = true;
+    if (!navigator.geolocation) return;
+    setLocating(true);
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        setLat(Number(pos.coords.latitude.toFixed(6)));
+        setLng(Number(pos.coords.longitude.toFixed(6)));
+        setLocating(false);
+        notify('Shop location auto-detected!', 'success');
+      },
+      () => {
+        setLocating(false);
+        notify('Auto-location off. Tap "Pick Shop on Map" to set exact location.', 'info');
+      },
+      { enableHighAccuracy: true, timeout: 7000 }
+    );
+  }, [shopLoading, shop, notify]);
+
+  const handleSubmitKyc = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!user || submittingKyc) return;
+    const activePhone = user.phoneNumber || phone;
+    if (activePhone.trim().length < 6) {
+      notify('Please enter a valid contact number.', 'error');
+      return;
+    }
+    const finalLicenseNum = shopLicenseNumber.trim() || cardNumber.trim();
+    if (finalLicenseNum.length < 4) {
+      notify('Please enter a valid shop license / registration number.', 'error');
+      return;
+    }
+    if (aadhaarNumber.replace(/\D/g, '').length < 12) {
+      notify('Please enter a valid 12-digit Aadhaar number.', 'error');
+      return;
+    }
+    if (panNumber.trim().length < 8) {
+      notify('Please enter a valid PAN Card number.', 'error');
+      return;
+    }
+    if (!profilePhotoUrl) {
+      notify('Please click your live Owner Selfie photo.', 'error');
+      return;
+    }
+    if (!aadhaarPhotoUrl || !panPhotoUrl || !shopLicensePhotoUrl) {
+      notify('Please capture photos of Aadhaar, PAN, and Shop License.', 'error');
+      return;
+    }
+    if (category === 'Medical' && (!drugLicenseNumber.trim() || !drugLicensePhotoUrl)) {
+      notify('Medical shops must provide Drug License number and photo.', 'error');
+      return;
+    }
+    if (category === 'Food' && (!fssaiNumber.trim() || !fssaiPhotoUrl)) {
+      notify('Food shops must provide FSSAI License number and photo.', 'error');
+      return;
+    }
+
+    setSubmittingKyc(true);
+    try {
+      const isResubmit = Boolean(shop && shop.approvalStatus === 'REJECTED');
+      await submitShopRegistration(
+        user.uid,
+        {
+          ownerName,
+          email: email || user.email || '',
+          phone: activePhone,
+          profilePhotoUrl,
+          shopName,
+          shopNumber,
+          category,
+          address,
+          landmark,
+          lat,
+          lng,
+          upiId,
+          image: shopImageUrl || CATEGORY_IMAGES[category],
+          bannerPhotoUrl: shopImageUrl || CATEGORY_IMAGES[category],
+          cardType,
+          cardNumber: finalLicenseNum,
+          cardImageUrl: shopLicensePhotoUrl || cardImageUrl,
+          aadhaarNumber,
+          aadhaarPhotoUrl,
+          panNumber: panNumber.toUpperCase(),
+          panPhotoUrl,
+          shopLicenseNumber: finalLicenseNum,
+          shopLicensePhotoUrl,
+          drugLicenseNumber: category === 'Medical' ? drugLicenseNumber : '',
+          drugLicensePhotoUrl: category === 'Medical' ? drugLicensePhotoUrl : '',
+          fssaiNumber: category === 'Food' ? fssaiNumber : '',
+          fssaiPhotoUrl: category === 'Food' ? fssaiPhotoUrl : '',
+        },
+        isResubmit
+      );
+      const savedKyc = await getShopKyc(user.uid);
+      if (savedKyc) setKyc(savedKyc);
+      setEditingRejected(false);
+      notify('Shop KYC submitted with photos! Waiting for Admin approval.', 'success');
+    } catch {
+      notify('Could not submit registration. Please verify all fields.', 'error');
+    } finally {
+      setSubmittingKyc(false);
+    }
+  };
+
+  const incomingOrders = useMemo(
+    () => orders.filter((o) => o.status === 'PLACED' || o.status === 'ACCEPTED'),
+    [orders]
+  );
+
+  const handoverOrders = useMemo(
+    () =>
+      orders.filter(
+        (o) =>
+          o.status === 'RIDER_ASSIGNED' ||
+          o.status === 'PICKED_UP' ||
+          o.status === 'RETURNING_TO_SHOP' ||
+          o.status === 'RETURNED_TO_SHOP' ||
+          o.status === 'DELIVERED'
+      ),
+    [orders]
+  );
+
+  const pendingCount = incomingOrders.filter((o) => o.status === 'PLACED').length;
+  const returningCount = handoverOrders.filter((o) => o.status === 'RETURNING_TO_SHOP').length;
+  const activeOtpCount = handoverOrders.filter(
+    (o) => o.status === 'RIDER_ASSIGNED' || o.status === 'RETURNING_TO_SHOP'
+  ).length;
+
+  const handleConfirmAccept = async (order: OrderDoc) => {
+    try {
+      const match = await acceptOrderWithPrepTime(order, selectedPrepTime, approvedRiders);
+      setAcceptingOrderId(null);
+      notify(
+        match.matchedName
+          ? `Order accepted (${selectedPrepTime} min). Nearest rider: ${match.matchedName} (${match.matchedDistanceKm} km).`
+          : `Order accepted (${selectedPrepTime} min) & broadcast to riders.`,
+        'success'
+      );
+    } catch {
+      notify('Could not accept order. Try again.', 'error');
+    }
+  };
+
+  const handleReject = async (order: OrderDoc) => {
+    try {
+      await rejectShopOrder(order);
+      notify(`Order ${order.orderNumber} rejected.`, 'info');
+    } catch {
+      notify('Could not reject order.', 'error');
+    }
+  };
+
+  const handleAddProduct = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!user || !shop || !newItemName.trim() || !Number(newItemPrice)) return;
+    try {
+      await addProduct({
+        shopId: shop.id,
+        ownerUid: user.uid,
+        name: newItemName,
+        description: newItemDesc,
+        unit: newItemUnit,
+        price: Number(newItemPrice),
+        inStock: true,
+      });
+      setNewItemName('');
+      setNewItemDesc('');
+      setNewItemUnit('1 pc');
+      setNewItemPrice('');
+      setShowAddForm(false);
+      notify('Item added to live catalog!', 'success');
+    } catch {
+      notify('Could not add item.', 'error');
+    }
+  };
+
+  if (!authReady || (user && shopLoading && !hasLoadedShop)) {
+    return (
+      <div className="flex h-[100dvh] w-full flex-col items-center justify-center gap-4 overflow-hidden bg-[#f9f2e8]/60 px-4 pt-safe pb-safe">
+        <DukanGoLogo size="xl" className="dg-float" />
+        <p className="text-sm font-bold text-neutral-700">Loading DukanGo Partner...</p>
+      </div>
+    );
+  }
+
+  if (!user) {
+    return <PhoneOtpLoginCard portal="shopkeeper" />;
+  }
+
+  // New shopkeeper registration OR resubmitting rejected KYC
+  if (!shop || editingRejected) {
+    return (
+      <div className="flex h-[100dvh] w-full flex-col overflow-y-auto overflow-x-hidden [-webkit-overflow-scrolling:touch] bg-[#f9f2e8]/45 px-3 sm:px-4 py-6 sm:py-8 pt-safe pb-safe pl-safe pr-safe">
+        <form
+          onSubmit={handleSubmitKyc}
+          className="dg-fade-up mx-auto my-auto w-full max-w-2xl rounded-3xl border border-neutral-200/80 bg-white/95 backdrop-blur-md p-5 sm:p-8 shadow-xl space-y-6"
+        >
+          <div className="flex items-start justify-between gap-3">
+            <div className="flex items-center gap-3 min-w-0">
+              {sanitizeUrl(profilePhotoUrl) ? (
+                <img
+                  src={sanitizeUrl(profilePhotoUrl)}
+                  alt="Owner"
+                  referrerPolicy="no-referrer"
+                  className="h-14 w-14 shrink-0 rounded-2xl object-cover border border-neutral-200 shadow-xs"
+                />
+              ) : (
+                <DukanGoLogo size="md" className="shrink-0" />
+              )}
+              <div className="min-w-0">
+                <h1 className="text-lg sm:text-xl font-extrabold text-neutral-950 truncate">
+                  {editingRejected ? 'Update & Resubmit Shop KYC' : 'Register Your Shop'}
+                </h1>
+                <p className="text-xs text-neutral-600 leading-relaxed">
+                  Submit shop details and verification card. Once Admin approves, your live partner dashboard unlocks automatically.
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => void signOutUser()}
+              className="text-xs font-semibold text-neutral-500 hover:text-neutral-900 shrink-0 cursor-pointer"
+            >
+              Sign out
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <label className="block">
+              <span className="text-xs font-semibold text-neutral-700">Owner Full Name *</span>
+              <input
+                type="text"
+                required
+                minLength={2}
+                maxLength={100}
+                value={ownerName}
+                onChange={(e) => setOwnerName(e.target.value)}
+                className="mt-1 min-h-[44px] w-full rounded-xl border border-neutral-300 px-3.5 text-base sm:text-sm focus:border-neutral-950 focus:outline-none"
+              />
+            </label>
+            <label className="block">
+              <span className="text-xs font-semibold text-neutral-700">Verified Owner Phone *</span>
+              <input
+                type="tel"
+                required
+                readOnly={Boolean(user.phoneNumber)}
+                minLength={6}
+                maxLength={24}
+                value={user.phoneNumber || phone}
+                onChange={(e) => setPhone(e.target.value)}
+                placeholder="+91 98120 00000"
+                className={`mt-1 min-h-[44px] w-full rounded-xl border px-3.5 font-mono text-sm ${
+                  user.phoneNumber
+                    ? 'border-emerald-200 bg-emerald-50 text-emerald-900 font-bold'
+                    : 'border-neutral-300 focus:border-neutral-950 focus:outline-none'
+                }`}
+              />
+            </label>
+            <label className="block sm:col-span-2">
+              <span className="text-xs font-semibold text-neutral-700">Email (optional)</span>
+              <input
+                type="email"
+                maxLength={160}
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                placeholder="shopowner@example.com"
+                className="mt-1 min-h-[44px] w-full rounded-xl border border-neutral-300 px-3.5 text-base sm:text-sm focus:border-neutral-950 focus:outline-none"
+              />
+            </label>
+
+            <CameraPhotoCapture
+              label="Owner Live Selfie"
+              helperText="Required for Admin verification"
+              value={profilePhotoUrl}
+              onChange={setProfilePhotoUrl}
+              facingMode="user"
+              required
+              maxDimension={420}
+              maxChars={48000}
+            />
+            <CameraPhotoCapture
+              label="Shop Banner / Front Photo"
+              helperText="Shown to customers on DukanGo"
+              value={shopImageUrl}
+              onChange={setShopImageUrl}
+              facingMode="environment"
+              maxDimension={560}
+              maxChars={68000}
+            />
+
+            <div className="sm:col-span-2 border-t border-neutral-100 pt-3">
+              <p className="text-xs font-bold text-neutral-950">Shop Details</p>
+            </div>
+
+            <label className="block">
+              <span className="text-xs font-semibold text-neutral-700">Shop Name *</span>
+              <input
+                type="text"
+                required
+                minLength={2}
+                maxLength={120}
+                value={shopName}
+                onChange={(e) => setShopName(e.target.value)}
+                placeholder="e.g. Sharma Kirana & Provisions"
+                className="mt-1 min-h-[44px] w-full rounded-xl border border-neutral-300 px-3.5 text-base sm:text-sm focus:border-neutral-950 focus:outline-none"
+              />
+            </label>
+            <label className="block">
+              <span className="text-xs font-semibold text-neutral-700">Shop Number / Plot No. *</span>
+              <input
+                type="text"
+                required
+                maxLength={40}
+                value={shopNumber}
+                onChange={(e) => setShopNumber(e.target.value)}
+                placeholder="e.g. Shop No. 14, Brass Market"
+                className="mt-1 min-h-[44px] w-full rounded-xl border border-neutral-300 px-3.5 text-base sm:text-sm focus:border-neutral-950 focus:outline-none"
+              />
+            </label>
+            <label className="block">
+              <span className="text-xs font-semibold text-neutral-700">Category *</span>
+              <select
+                value={category}
+                onChange={(e) => setCategory(e.target.value as ShopCategory)}
+                className="mt-1 min-h-[44px] w-full rounded-xl border border-neutral-300 bg-white px-3 text-sm focus:border-neutral-950 focus:outline-none"
+              >
+                {SHOP_CATEGORIES.map((c) => (
+                  <option key={c} value={c}>
+                    {c}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="block sm:col-span-2">
+              <span className="text-xs font-semibold text-neutral-700">
+                Shop Merchant UPI ID (Customer payments go directly here via exact-amount QR) *
+              </span>
+              <input
+                type="text"
+                required
+                minLength={5}
+                maxLength={100}
+                value={upiId}
+                onChange={(e) => setUpiId(e.target.value.trim())}
+                placeholder="yourshop@okaxis / 98xxxxxxxx@ybl"
+                className="mt-1 min-h-[44px] w-full rounded-xl border border-neutral-300 px-3.5 font-mono text-sm focus:border-neutral-950 focus:outline-none"
+              />
+              <span className="mt-1 block text-[11px] text-neutral-500">
+                Jab customer Pickup OTP verify karega, uske phone par exact order bill ka UPI QR isi ID ke liye banega (e.g. ₹100 ke order par sirf ₹100 pay ho sakega).
+              </span>
+              {upiId.includes('@') && upiId.length >= 5 && (
+                <div className="mt-3 flex flex-col items-center rounded-2xl border border-emerald-200 bg-emerald-50/70 p-4 text-center">
+                  <p className="mb-2 text-xs font-bold text-emerald-800">
+                    Live Merchant QR Preview (Test ₹100 locked amount)
+                  </p>
+                  <SimulatedQR
+                    value={`upi://pay?pa=${encodeURIComponent(upiId)}&pn=${encodeURIComponent(shopName || 'DukanGo Shop')}&am=100.00&cu=INR&tn=TEST`}
+                    size={136}
+                    label={upiId}
+                  />
+                </div>
+              )}
+            </label>
+            <label className="block sm:col-span-2">
+              <span className="text-xs font-semibold text-neutral-700">Shop Full Address (Rewari) *</span>
+              <textarea
+                rows={2}
+                required
+                minLength={3}
+                maxLength={260}
+                value={address}
+                onChange={(e) => setAddress(e.target.value)}
+                placeholder="Market, Road, Rewari, Haryana"
+                className="mt-1 w-full rounded-xl border border-neutral-300 px-3.5 py-2.5 text-sm focus:border-neutral-950 focus:outline-none"
+              />
+            </label>
+            <label className="block sm:col-span-2">
+              <span className="text-xs font-semibold text-neutral-700">Landmark</span>
+              <input
+                type="text"
+                maxLength={160}
+                value={landmark}
+                onChange={(e) => setLandmark(e.target.value)}
+                placeholder="Near Gandhi Chowk"
+                className="mt-1 min-h-[44px] w-full rounded-xl border border-neutral-300 px-3.5 text-base sm:text-sm focus:border-neutral-950 focus:outline-none"
+              />
+            </label>
+
+            <div className="sm:col-span-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
+              <button
+                type="button"
+                onClick={handleCaptureLocation}
+                disabled={locating}
+                className="flex min-h-[42px] w-full items-center justify-center gap-2 rounded-xl border border-neutral-300 bg-neutral-50 text-xs font-bold text-neutral-800 hover:bg-neutral-100 cursor-pointer"
+              >
+                <LocateFixed className="h-4 w-4 text-orange-600" />
+                <span>{locating ? 'Detecting GPS...' : 'Auto-Detect Shop GPS'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setMapPickerOpen(true)}
+                className="flex min-h-[42px] w-full items-center justify-center gap-2 rounded-xl border border-orange-300 bg-orange-50 text-xs font-bold text-orange-700 hover:bg-orange-100 cursor-pointer"
+              >
+                <MapPin className="h-4 w-4" />
+                <span>Pick Shop on Map</span>
+              </button>
+            </div>
+
+            <div className="sm:col-span-2 border-t border-neutral-100 pt-3">
+              <p className="text-xs font-bold text-neutral-950">
+                KYC Documents &amp; Licenses (Private — Admin Review Only)
+              </p>
+            </div>
+
+            <label className="block">
+              <span className="text-xs font-semibold text-neutral-700">Aadhaar Card Number *</span>
+              <input
+                type="text"
+                required
+                inputMode="numeric"
+                maxLength={20}
+                value={aadhaarNumber}
+                onChange={(e) => setAadhaarNumber(e.target.value)}
+                placeholder="1234 5678 9012"
+                className="mt-1 min-h-[44px] w-full rounded-xl border border-neutral-300 px-3.5 font-mono text-sm"
+              />
+            </label>
+            <label className="block">
+              <span className="text-xs font-semibold text-neutral-700">PAN Card Number *</span>
+              <input
+                type="text"
+                required
+                maxLength={16}
+                value={panNumber}
+                onChange={(e) => setPanNumber(e.target.value.toUpperCase())}
+                placeholder="ABCDE1234F"
+                className="mt-1 min-h-[44px] w-full rounded-xl border border-neutral-300 px-3.5 font-mono text-sm uppercase"
+              />
+            </label>
+
+            <CameraPhotoCapture
+              label="Aadhaar Card Photo"
+              value={aadhaarPhotoUrl}
+              onChange={setAadhaarPhotoUrl}
+              required
+              maxDimension={520}
+              maxChars={54000}
+            />
+            <CameraPhotoCapture
+              label="PAN Card Photo"
+              value={panPhotoUrl}
+              onChange={setPanPhotoUrl}
+              required
+              maxDimension={520}
+              maxChars={54000}
+            />
+
+            <label className="block">
+              <span className="text-xs font-semibold text-neutral-700">Shop License Type *</span>
+              <select
+                value={cardType}
+                onChange={(e) => setCardType(e.target.value)}
+                className="mt-1 min-h-[44px] w-full rounded-xl border border-neutral-300 bg-white px-3 text-sm"
+              >
+                {CARD_TYPES.map((ct) => (
+                  <option key={ct} value={ct}>
+                    {ct}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="block">
+              <span className="text-xs font-semibold text-neutral-700">Shop License / Reg. No. *</span>
+              <input
+                type="text"
+                required
+                minLength={4}
+                maxLength={60}
+                value={shopLicenseNumber}
+                onChange={(e) => {
+                  setShopLicenseNumber(e.target.value);
+                  setCardNumber(e.target.value);
+                }}
+                placeholder="e.g. UDYAM-HR-19-0012345"
+                className="mt-1 min-h-[44px] w-full rounded-xl border border-neutral-300 px-3.5 font-mono text-sm"
+              />
+            </label>
+
+            <div className="sm:col-span-2">
+              <CameraPhotoCapture
+                label="Shop License / Registration Photo"
+                value={shopLicensePhotoUrl}
+                onChange={setShopLicensePhotoUrl}
+                required
+                maxDimension={540}
+                maxChars={54000}
+              />
+            </div>
+
+            {category === 'Medical' && (
+              <>
+                <label className="block sm:col-span-2">
+                  <span className="text-xs font-semibold text-rose-700">
+                    Drug License Number (Required for Medical Shop) *
+                  </span>
+                  <input
+                    type="text"
+                    required
+                    maxLength={60}
+                    value={drugLicenseNumber}
+                    onChange={(e) => setDrugLicenseNumber(e.target.value)}
+                    placeholder="e.g. HR/RWR/DL-2024-00123"
+                    className="mt-1 min-h-[44px] w-full rounded-xl border border-rose-300 px-3.5 font-mono text-sm"
+                  />
+                </label>
+                <div className="sm:col-span-2">
+                  <CameraPhotoCapture
+                    label="Drug License Photo"
+                    helperText="Mandatory for Medical / Pharmacy stores"
+                    value={drugLicensePhotoUrl}
+                    onChange={setDrugLicensePhotoUrl}
+                    required
+                    maxDimension={540}
+                    maxChars={54000}
+                  />
+                </div>
+              </>
+            )}
+
+            {category === 'Food' && (
+              <>
+                <label className="block sm:col-span-2">
+                  <span className="text-xs font-semibold text-orange-700">
+                    FSSAI License Number (Required for Food Shop) *
+                  </span>
+                  <input
+                    type="text"
+                    required
+                    maxLength={60}
+                    value={fssaiNumber}
+                    onChange={(e) => setFssaiNumber(e.target.value)}
+                    placeholder="14-digit FSSAI registration number"
+                    className="mt-1 min-h-[44px] w-full rounded-xl border border-orange-300 px-3.5 font-mono text-sm"
+                  />
+                </label>
+                <div className="sm:col-span-2">
+                  <CameraPhotoCapture
+                    label="FSSAI License Photo"
+                    helperText="Mandatory for Food / Restaurant stores"
+                    value={fssaiPhotoUrl}
+                    onChange={setFssaiPhotoUrl}
+                    required
+                    maxDimension={540}
+                    maxChars={54000}
+                  />
+                </div>
+              </>
+            )}
+          </div>
+
+          <div className="flex flex-wrap gap-3">
+            {editingRejected && (
+              <button
+                type="button"
+                onClick={() => setEditingRejected(false)}
+                className="min-h-[50px] rounded-2xl border border-neutral-300 px-6 text-sm font-bold text-neutral-800 cursor-pointer"
+              >
+                Cancel
+              </button>
+            )}
+            <button
+              type="submit"
+              disabled={submittingKyc}
+              className="min-h-[50px] flex-1 rounded-2xl bg-gradient-to-r from-[#ff7a3d] to-[#ff5a1f] px-6 text-sm font-bold text-white shadow-md shadow-orange-500/20 hover:brightness-105 active:scale-[0.97] disabled:bg-none disabled:bg-neutral-300 disabled:shadow-none transition cursor-pointer"
+            >
+              {submittingKyc ? 'Submitting KYC...' : 'Submit Shop for Admin Approval'}
+            </button>
+          </div>
+        </form>
+      </div>
+    );
+  }
+
+  // Instant full-screen notice if Admin removed/deleted the shop live
+  if (removedByAdmin && !shop) {
+    return (
+      <div className="flex h-[100dvh] w-full flex-col overflow-y-auto overflow-x-hidden [-webkit-overflow-scrolling:touch] bg-[#f9f2e8]/45 px-4 py-10 pt-safe pb-safe pl-safe pr-safe">
+        <div className="dg-slide-up mx-auto my-auto w-full max-w-md rounded-3xl border border-rose-200 bg-white/95 backdrop-blur-md p-6 sm:p-7 text-center shadow-xl space-y-4">
+          <div className="flex justify-center">
+            <DukanGoLogo size="sm" showWordmark wordmarkSuffix="Partner" />
+          </div>
+          <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-2xl bg-rose-50 text-rose-700">
+            <Trash2 className="h-8 w-8" />
+          </div>
+          <h1 className="text-2xl font-extrabold text-neutral-950">
+            Account Removed by Admin
+          </h1>
+          <p className="text-sm text-neutral-600 leading-relaxed">
+            Aapki shop ko DukanGo Admin ne remove / delete kar diya hai. Ab aap naye orders receive nahi kar sakte. Zyada jaankari ke liye Admin support se sampark karein.
+          </p>
+          <div className="grid grid-cols-1 gap-2.5 pt-2">
+            <button
+              type="button"
+              onClick={() => {
+                hadShopRef.current = false;
+                setRemovedByAdmin(false);
+              }}
+              className="min-h-[46px] w-full rounded-2xl bg-orange-600 text-sm font-bold text-white cursor-pointer"
+            >
+              Register Again
+            </button>
+            <button
+              type="button"
+              onClick={() => void signOutUser()}
+              className="min-h-[42px] w-full rounded-xl border border-neutral-200 text-xs font-bold text-neutral-700 cursor-pointer"
+            >
+              Sign Out
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // Waiting / Paused / Rejected status gate (auto-flips live when Admin approves!)
+  if (shop.approvalStatus !== 'APPROVED') {
+    const isRejected = shop.approvalStatus === 'REJECTED';
+    const isPaused = shop.approvalStatus === 'PAUSED';
+    return (
+      <div className="flex h-[100dvh] w-full flex-col overflow-y-auto overflow-x-hidden [-webkit-overflow-scrolling:touch] bg-[#f9f2e8]/45 px-4 py-10 pt-safe pb-safe pl-safe pr-safe">
+        <div className="dg-slide-up mx-auto my-auto w-full max-w-md rounded-3xl border border-neutral-200 bg-white/95 backdrop-blur-md p-6 sm:p-7 text-center shadow-xl space-y-4">
+          <div className="flex justify-center">
+            <DukanGoLogo size="sm" showWordmark wordmarkSuffix="Partner" />
+          </div>
+          <div
+            className={`mx-auto flex h-16 w-16 items-center justify-center rounded-2xl ${
+              isRejected || isPaused
+                ? 'bg-rose-50 text-rose-700'
+                : 'bg-orange-50 text-orange-700'
+            }`}
+          >
+            {isRejected || isPaused ? (
+              <AlertTriangle className="h-8 w-8" />
+            ) : (
+              <Clock className="h-8 w-8" />
+            )}
+          </div>
+          <h1 className="text-2xl font-extrabold text-neutral-950">
+            {isRejected
+              ? 'Shop Blocked / KYC Rejected'
+              : isPaused
+                ? 'Shop Paused by Admin'
+                : 'Verification Pending'}
+          </h1>
+          <p className="text-sm text-neutral-600 leading-relaxed">
+            {isRejected
+              ? 'Admin ne aapki shop block / reject kar di hai. Kripya apni shop & KYC details update karke resubmit karein ya Admin se sampark karein.'
+              : isPaused
+                ? 'Admin ne aapki shop ko temporarily pause kar diya hai. Jab tak Admin dobara activate nahi karega, naye orders nahi aayenge.'
+                : `${shop.name} has been submitted for KYC verification. This screen will unlock automatically the instant Admin approves your shop.`}
+          </p>
+          <div className="rounded-2xl bg-neutral-50 p-4 text-left text-xs space-y-1.5 border border-neutral-100">
+            <p>
+              <strong>Shop:</strong> {shop.name} ({shop.category})
+            </p>
+            <p>
+              <strong>Address:</strong> {shop.address}
+            </p>
+            {kyc && (
+              <>
+                <p>
+                  <strong>Owner:</strong> {kyc.ownerName} · {kyc.phone}
+                </p>
+                <p>
+                  <strong>KYC:</strong> {kyc.cardType} ·{' '}
+                  <span className="font-mono">{kyc.cardNumber}</span>
+                </p>
+              </>
+            )}
+          </div>
+          {isRejected && (
+            <button
+              type="button"
+              onClick={() => setEditingRejected(true)}
+              className="min-h-[46px] w-full rounded-2xl bg-orange-600 text-sm font-bold text-white cursor-pointer"
+            >
+              Update &amp; Resubmit KYC
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => void signOutUser()}
+            className="min-h-[42px] w-full rounded-xl border border-neutral-200 text-xs font-bold text-neutral-700 hover:bg-neutral-50 cursor-pointer"
+          >
+            Sign Out
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="h-[100dvh] w-full flex flex-col overflow-hidden bg-white text-neutral-950">
+      {/* Standalone Shopkeeper Header — NO links to Customer/Rider/Admin */}
+      <header className="shrink-0 z-30 border-b border-neutral-200/80 dg-glass-strong pt-safe pl-safe pr-safe">
+        <div className="mx-auto flex h-14 max-w-6xl items-center justify-between gap-2 px-3 sm:px-6">
+          <div className="flex items-center gap-2 min-w-0">
+            <DukanGoLogo size="xs" showWordmark wordmarkSuffix="Partner" />
+            <span className="hidden md:inline text-xs font-semibold text-neutral-500 truncate">
+              · {shop.name}
+            </span>
+          </div>
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+            <ThemeToggleButton />
+            <PWAInstallButton compact />
+            <button
+              type="button"
+              onClick={() => {
+                updateShopOpenToggle(shop.id, !shop.isOpen)
+                  .then(() => notify(shop.isOpen ? 'Shop marked closed' : 'Shop is now OPEN', 'info'))
+                  .catch(() => notify('Could not update status', 'error'));
+              }}
+              className={`inline-flex min-h-[34px] items-center gap-1.5 rounded-xl px-3 text-xs font-bold whitespace-nowrap active:scale-[0.97] transition cursor-pointer ${
+                shop.isOpen ? 'bg-emerald-700 text-white shadow-sm' : 'bg-neutral-200 text-neutral-700'
+              }`}
+            >
+              {shop.isOpen && (
+                <span className="relative flex h-2 w-2">
+                  <span className="dg-pulse-ring h-2 w-2 rounded-full bg-emerald-300" />
+                </span>
+              )}
+              <span>{shop.isOpen ? 'Open' : 'Closed'}</span>
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <main className="dg-scroll-body w-full pl-safe pr-safe">
+        <div className="mx-auto w-full max-w-6xl px-3 sm:px-6 pt-4 pb-[calc(96px+env(safe-area-inset-bottom))] lg:pb-12">
+        {/* Desktop tabs */}
+        <div className="mb-6 hidden lg:flex items-center justify-between border-b border-neutral-200 pb-3">
+          <div className="flex items-center gap-1">
+            {(
+              [
+                { id: 'incoming', label: pendingCount > 0 ? `Orders (${pendingCount} new)` : 'Orders' },
+                {
+                  id: 'handover',
+                  label: activeOtpCount > 0 ? `Handover / OTP (${activeOtpCount})` : 'Handover & Returns',
+                },
+                { id: 'inventory', label: `Inventory (${products.length})` },
+                { id: 'profile', label: 'Shop & KYC' },
+              ] as const
+            ).map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setTab(item.id)}
+                className={`min-h-[40px] rounded-xl px-4 text-sm font-semibold whitespace-nowrap shrink-0 cursor-pointer ${
+                  tab === item.id
+                    ? 'bg-neutral-950 text-white'
+                    : 'text-neutral-600 hover:bg-neutral-100 hover:text-neutral-950'
+                }`}
+              >
+                {item.label}
+              </button>
+            ))}
+          </div>
+          <span className="inline-flex items-center gap-1 text-xs font-bold text-emerald-700">
+            <UserCheck className="h-4 w-4" /> Approved Partner
+          </span>
+        </div>
+
+        {/* Return alert banner */}
+        {returningCount > 0 && tab !== 'handover' && (
+          <button
+            type="button"
+            onClick={() => setTab('handover')}
+            className="mb-5 flex w-full items-center justify-between gap-3 rounded-2xl bg-rose-700 px-4 py-3.5 text-left text-white cursor-pointer"
+          >
+            <div className="flex items-center gap-2.5 min-w-0">
+              <AlertTriangle className="h-5 w-5 shrink-0" />
+              <div className="min-w-0">
+                <p className="text-sm font-bold truncate">
+                  {returningCount} cancelled order{returningCount > 1 ? 's' : ''} returning to shop
+                </p>
+                <p className="text-xs text-rose-100">Tap to view the 4-digit Return OTP</p>
+              </div>
+            </div>
+            <span className="text-xs font-bold underline shrink-0">View OTP</span>
+          </button>
+        )}
+
+        {/* KPI row */}
+        <div className="mb-6 grid grid-cols-3 gap-2 sm:gap-4 dg-fade-up">
+          <div className="min-w-0 rounded-2xl border border-neutral-200 bg-white p-3 sm:p-4 shadow-xs">
+            <p className="text-[11px] sm:text-xs font-medium text-neutral-500 truncate">New Alerts</p>
+            <p className="mt-1 font-mono text-xl sm:text-2xl font-extrabold text-orange-700 tabular-nums">
+              {pendingCount}
+            </p>
+          </div>
+          <div className="min-w-0 rounded-2xl border border-neutral-200 bg-white p-3 sm:p-4 shadow-xs">
+            <p className="text-[11px] sm:text-xs font-medium text-neutral-500 truncate">Active OTPs</p>
+            <p className="mt-1 font-mono text-xl sm:text-2xl font-extrabold text-neutral-950 tabular-nums">
+              {activeOtpCount}
+            </p>
+          </div>
+          <div className="min-w-0 rounded-2xl border border-neutral-200 bg-white p-3 sm:p-4 shadow-xs">
+            <p className="text-[11px] sm:text-xs font-medium text-neutral-500 truncate">In Stock</p>
+            <p className="mt-1 font-mono text-xl sm:text-2xl font-extrabold text-emerald-700 tabular-nums">
+              {products.filter((p) => p.inStock).length}
+            </p>
+          </div>
+        </div>
+
+        {/* INCOMING ORDERS */}
+        {tab === 'incoming' && (
+          <div className="space-y-4">
+            <h1 className="text-2xl font-extrabold tracking-tight text-neutral-950">
+              Incoming Prepaid Orders
+            </h1>
+            {incomingOrders.length === 0 ? (
+              <div className="rounded-3xl border border-neutral-200 bg-neutral-50 py-14 text-center px-4">
+                <Store className="mx-auto h-8 w-8 text-neutral-400" />
+                <p className="mt-3 text-base font-bold text-neutral-900">No incoming alerts yet</p>
+                <p className="mt-1 text-sm text-neutral-600">
+                  New prepaid orders placed for {shop.name} will pop up here in real time.
+                </p>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+                {incomingOrders.map((order) => {
+                  const isPickingPrep = acceptingOrderId === order.id;
+                  return (
+                    <article
+                      key={order.id}
+                      className="flex flex-col justify-between rounded-3xl border border-neutral-200 bg-white p-5"
+                    >
+                      <div>
+                        <div className="flex items-start justify-between gap-3">
+                          <div>
+                            <p className="font-mono text-xs font-semibold text-neutral-500">
+                              {order.orderNumber} · {formatTime(order.createdAt || order.timeline[0]?.timestamp)}
+                            </p>
+                            <h2 className="mt-1 text-lg font-extrabold text-neutral-950">
+                              {order.customerName}
+                            </h2>
+                            <p className="text-xs text-neutral-600">{order.deliveryAddress}</p>
+                          </div>
+                          <div className="text-right shrink-0">
+                            <p className="font-mono text-lg font-extrabold text-neutral-950 tabular-nums">
+                              {formatINR(order.totalAmount)}
+                            </p>
+                            <span className="mt-1 inline-flex items-center gap-1 rounded-lg bg-emerald-50 px-2 py-1 text-[11px] font-bold text-emerald-800 whitespace-nowrap">
+                              <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-700" />
+                              PAID ONLINE (Prepaid)
+                            </span>
+                          </div>
+                        </div>
+
+                        <ul className="mt-4 divide-y divide-neutral-100 rounded-2xl bg-neutral-50 px-4 py-1">
+                          {order.items.map((item) => (
+                            <li
+                              key={item.productId}
+                              className="flex items-center justify-between gap-3 py-2.5 text-sm"
+                            >
+                              <span className="text-neutral-900">
+                                <span className="font-mono font-bold">{item.quantity}×</span>{' '}
+                                {item.name}{' '}
+                                <span className="text-xs text-neutral-500">({item.unit})</span>
+                              </span>
+                              <span className="font-mono font-medium text-neutral-700 tabular-nums">
+                                {formatINR(item.price * item.quantity)}
+                              </span>
+                            </li>
+                          ))}
+                        </ul>
+
+                        <div className="mt-3 flex items-center justify-between text-xs text-neutral-600">
+                          {order.customerPhone ? (
+                            <a
+                              href={`tel:${order.customerPhone}`}
+                              className="inline-flex items-center gap-1 font-semibold text-neutral-800 hover:underline"
+                            >
+                              <Phone className="h-3.5 w-3.5" /> {order.customerPhone}
+                            </a>
+                          ) : (
+                            <span />
+                          )}
+                          <span>{order.distanceKm} km drop</span>
+                        </div>
+                      </div>
+
+                      <div className="mt-5 border-t border-neutral-100 pt-4">
+                        {order.status === 'PLACED' ? (
+                          isPickingPrep ? (
+                            <div className="space-y-3 rounded-2xl bg-neutral-50 p-4 border border-neutral-200">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="flex items-center gap-1.5 text-xs font-bold text-neutral-950">
+                                  <Clock className="h-4 w-4 text-orange-600" />
+                                  Ready / Preparation Time
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => setAcceptingOrderId(null)}
+                                  className="text-xs font-semibold text-neutral-500 cursor-pointer"
+                                >
+                                  Cancel
+                                </button>
+                              </div>
+                              <div className="grid grid-cols-4 gap-2">
+                                {PREP_TIME_OPTIONS.map((mins) => (
+                                  <button
+                                    key={mins}
+                                    type="button"
+                                    onClick={() => setSelectedPrepTime(mins)}
+                                    className={`min-h-[42px] rounded-xl font-mono text-xs font-bold cursor-pointer ${
+                                      selectedPrepTime === mins
+                                        ? 'bg-neutral-950 text-white'
+                                        : 'border border-neutral-300 bg-white text-neutral-800'
+                                    }`}
+                                  >
+                                    {mins} min
+                                  </button>
+                                ))}
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => void handleConfirmAccept(order)}
+                                className="min-h-[46px] w-full rounded-xl bg-gradient-to-r from-[#ff7a3d] to-[#ff5a1f] text-sm font-bold text-white shadow-sm hover:brightness-105 active:scale-[0.97] transition cursor-pointer"
+                              >
+                                Confirm ({selectedPrepTime} min) &amp; Broadcast to Riders
+                              </button>
+                            </div>
+                          ) : (
+                            <div className="grid grid-cols-2 gap-3">
+                              <button
+                                type="button"
+                                onClick={() => void handleReject(order)}
+                                className="min-h-[46px] rounded-xl border border-rose-200 bg-white text-sm font-bold text-rose-700 hover:bg-rose-50 active:scale-[0.97] transition cursor-pointer"
+                              >
+                                Reject Order
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setSelectedPrepTime(15);
+                                  setAcceptingOrderId(order.id);
+                                }}
+                                className="min-h-[46px] rounded-xl bg-gradient-to-r from-[#ff7a3d] to-[#ff5a1f] text-sm font-bold text-white shadow-sm hover:brightness-105 active:scale-[0.97] transition cursor-pointer"
+                              >
+                                Accept Order
+                              </button>
+                            </div>
+                          )
+                        ) : (
+                          <div className="rounded-2xl bg-orange-50 px-4 py-3">
+                            <p className="text-xs font-bold text-orange-950">
+                              Ready in {order.prepTimeMinutes || 15} min · Broadcast live to riders
+                            </p>
+                            <p className="text-xs text-orange-800">
+                              {order.matchedRiderName
+                                ? `Nearest rider: ${order.matchedRiderName} (${order.matchedRiderDistanceKm} km away)`
+                                : 'Pickup OTP appears here automatically once a rider accepts.'}
+                            </p>
+                          </div>
+                        )}
+                      </div>
+                    </article>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* HANDOVER & RETURNS */}
+        {tab === 'handover' && (
+          <div className="space-y-4">
+            <h1 className="text-2xl font-extrabold tracking-tight text-neutral-950">
+              Pickup OTP &amp; Returns
+            </h1>
+            {handoverOrders.length === 0 ? (
+              <div className="rounded-3xl border border-neutral-200 bg-neutral-50 py-14 text-center">
+                <p className="text-sm font-semibold text-neutral-600">
+                  No rider-assigned, returning, or handed-over orders yet.
+                </p>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+                {handoverOrders.map((order) => {
+                  const isReturning = order.status === 'RETURNING_TO_SHOP';
+                  const isReturned = order.status === 'RETURNED_TO_SHOP';
+                  const isHandedOver = order.pickupVerified;
+                  return (
+                    <article
+                      key={order.id}
+                      className={`rounded-3xl border bg-white p-5 space-y-4 ${
+                        isReturning ? 'border-rose-400' : 'border-neutral-200'
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-3">
+                        <div>
+                          <p className="font-mono text-xs font-semibold text-neutral-500">
+                            {order.orderNumber}
+                          </p>
+                          <h2 className="mt-1 text-lg font-extrabold text-neutral-950">
+                            {order.customerName}
+                          </h2>
+                          <p className="text-xs text-neutral-600">
+                            Rider: <strong className="text-neutral-900">{order.riderName || 'Assigned'}</strong>
+                            {order.prepTimeMinutes && <span> · Prep {order.prepTimeMinutes} min</span>}
+                          </p>
+                        </div>
+                        <div className="text-right shrink-0 space-y-1">
+                          <span
+                            className={`block text-xs font-bold ${
+                              isReturning
+                                ? 'text-rose-700'
+                                : isReturned
+                                  ? 'text-neutral-700'
+                                  : isHandedOver
+                                    ? 'text-emerald-700'
+                                    : 'text-orange-700'
+                            }`}
+                          >
+                            {order.status === 'DELIVERED'
+                              ? 'Delivered'
+                              : isReturning
+                                ? 'Returning to Shop'
+                                : isReturned
+                                  ? 'Returned to Shop'
+                                  : isHandedOver
+                                    ? 'Ready / Handed Over'
+                                    : 'Awaiting Pickup OTP'}
+                          </span>
+                          <span className="inline-flex items-center gap-1 rounded-lg bg-emerald-50 px-2 py-0.5 text-[11px] font-bold text-emerald-800">
+                            PAID ONLINE (Prepaid)
+                          </span>
+                        </div>
+                      </div>
+
+                      {isReturning && order.returnOtp && (
+                        <div className="rounded-2xl bg-rose-700 p-4 text-white">
+                          <div className="flex flex-wrap items-center justify-between gap-3">
+                            <div>
+                              <div className="flex items-center gap-1.5 text-rose-100">
+                                <RotateCcw className="h-4 w-4" />
+                                <span className="text-xs font-bold">Return OTP (Cancelled Order)</span>
+                              </div>
+                              <p className="mt-0.5 text-xs text-rose-100">
+                                Share when rider hands the package back.
+                              </p>
+                            </div>
+                            <div className="flex items-center gap-1.5">
+                              {order.returnOtp.split('').map((d, i) => (
+                                <span
+                                  key={i}
+                                  className="inline-flex h-11 w-9 items-center justify-center rounded-xl bg-white font-mono text-xl font-bold text-rose-900 tabular-nums"
+                                >
+                                  {d}
+                                </span>
+                              ))}
+                            </div>
+                          </div>
+                        </div>
+                      )}
+
+                      {isReturned && (
+                        <div className="flex items-center gap-2.5 rounded-2xl bg-neutral-100 px-4 py-3">
+                          <CheckCircle2 className="h-5 w-5 text-emerald-700" />
+                          <p className="text-sm font-bold text-neutral-900">Returned to Shop (OTP Verified)</p>
+                        </div>
+                      )}
+
+                      {!isHandedOver && !isReturning && !isReturned && (
+                        <div className="rounded-2xl bg-neutral-950 p-4 text-white">
+                          <div className="flex flex-wrap items-center justify-between gap-3">
+                            <div>
+                              <div className="flex items-center gap-1.5 text-orange-400">
+                                <KeyRound className="h-4 w-4" />
+                                <span className="text-xs font-bold">Pickup OTP</span>
+                              </div>
+                              <p className="mt-0.5 text-xs text-neutral-300">
+                                Share only with the assigned rider.
+                              </p>
+                            </div>
+                            <div className="flex items-center gap-1.5">
+                              {order.pickupOtp.split('').map((d, i) => (
+                                <span
+                                  key={i}
+                                  className="inline-flex h-11 w-9 items-center justify-center rounded-xl bg-white font-mono text-xl font-bold text-neutral-950 tabular-nums"
+                                >
+                                  {d}
+                                </span>
+                              ))}
+                            </div>
+                          </div>
+                        </div>
+                      )}
+
+                      {isHandedOver && !isReturning && !isReturned && (
+                        <div className="flex items-center gap-2.5 rounded-2xl bg-emerald-50 px-4 py-3 text-emerald-900">
+                          <CheckCircle2 className="h-5 w-5 text-emerald-700" />
+                          <div>
+                            <p className="text-sm font-bold">Ready / Handed Over</p>
+                            <p className="text-xs text-emerald-800">
+                              Pickup OTP verified by {order.riderName}
+                            </p>
+                          </div>
+                        </div>
+                      )}
+                    </article>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* INVENTORY */}
+        {tab === 'inventory' && (
+          <div className="space-y-5">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <h1 className="text-2xl font-extrabold tracking-tight text-neutral-950">
+                Menu &amp; Inventory
+              </h1>
+              <button
+                type="button"
+                onClick={() => setShowAddForm((v) => !v)}
+                className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-gradient-to-r from-[#ff7a3d] to-[#ff5a1f] px-4 text-sm font-bold text-white shadow-sm hover:brightness-105 active:scale-[0.97] transition cursor-pointer"
+              >
+                {showAddForm ? <X className="h-4 w-4" /> : <Plus className="h-4 w-4" />}
+                <span>{showAddForm ? 'Cancel' : 'Add Item'}</span>
+              </button>
+            </div>
+
+            {showAddForm && (
+              <form
+                onSubmit={handleAddProduct}
+                className="dg-slide-up rounded-3xl border border-neutral-200 bg-neutral-50 p-4 sm:p-5 space-y-4"
+              >
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                  <label className="block">
+                    <span className="text-xs font-medium text-neutral-600">Item Name *</span>
+                    <input
+                      required
+                      type="text"
+                      maxLength={120}
+                      value={newItemName}
+                      onChange={(e) => setNewItemName(e.target.value)}
+                      placeholder="e.g. Chakki Atta"
+                      className="mt-1 min-h-[44px] w-full rounded-xl border border-neutral-300 bg-white px-3 text-base sm:text-sm"
+                    />
+                  </label>
+                  <label className="block">
+                    <span className="text-xs font-medium text-neutral-600">Unit / Pack *</span>
+                    <input
+                      required
+                      type="text"
+                      maxLength={40}
+                      value={newItemUnit}
+                      onChange={(e) => setNewItemUnit(e.target.value)}
+                      placeholder="5 kg / 1 pc"
+                      className="mt-1 min-h-[44px] w-full rounded-xl border border-neutral-300 bg-white px-3 text-base sm:text-sm"
+                    />
+                  </label>
+                  <label className="block">
+                    <span className="text-xs font-medium text-neutral-600">Price (₹) *</span>
+                    <input
+                      required
+                      type="number"
+                      min={1}
+                      max={500000}
+                      value={newItemPrice}
+                      onChange={(e) => setNewItemPrice(e.target.value)}
+                      placeholder="245"
+                      className="mt-1 min-h-[44px] w-full rounded-xl border border-neutral-300 bg-white px-3 font-mono text-base sm:text-sm"
+                    />
+                  </label>
+                  <label className="block sm:col-span-3">
+                    <span className="text-xs font-medium text-neutral-600">Short Description</span>
+                    <input
+                      type="text"
+                      maxLength={300}
+                      value={newItemDesc}
+                      onChange={(e) => setNewItemDesc(e.target.value)}
+                      placeholder="Optional note for customers"
+                      className="mt-1 min-h-[44px] w-full rounded-xl border border-neutral-300 bg-white px-3 text-base sm:text-sm"
+                    />
+                  </label>
+                </div>
+                <button
+                  type="submit"
+                  className="min-h-[46px] rounded-xl bg-neutral-950 px-6 text-sm font-bold text-white active:scale-[0.97] transition cursor-pointer"
+                >
+                  Save to Live Catalog
+                </button>
+              </form>
+            )}
+
+            {products.length === 0 ? (
+              <div className="rounded-3xl border border-neutral-200 bg-neutral-50 py-14 text-center">
+                <p className="text-sm font-semibold text-neutral-700">
+                  No items added yet. Tap &quot;Add Item&quot; to publish your catalog live to customers.
+                </p>
+              </div>
+            ) : (
+              <div className="overflow-hidden rounded-3xl border border-neutral-200 bg-white divide-y divide-neutral-100">
+                {products.map((product) => {
+                  const isEditing = editingPriceId === product.id;
+                  return (
+                    <div
+                      key={product.id}
+                      className="flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <p className="text-sm font-bold text-neutral-950">{product.name}</p>
+                        <p className="text-xs text-neutral-500">
+                          {product.unit}
+                          {product.description ? ` · ${product.description}` : ''}
+                        </p>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2 shrink-0">
+                        {isEditing ? (
+                          <form
+                            onSubmit={(e) => {
+                              e.preventDefault();
+                              updateProductPrice(product.id, Number(editingPriceValue))
+                                .then(() => {
+                                  setEditingPriceId(null);
+                                  notify('Price updated', 'success');
+                                })
+                                .catch(() => notify('Update failed', 'error'));
+                            }}
+                            className="flex items-center gap-1.5"
+                          >
+                            <input
+                              type="number"
+                              min={1}
+                              autoFocus
+                              value={editingPriceValue}
+                              onChange={(e) => setEditingPriceValue(e.target.value)}
+                              className="min-h-[40px] w-24 rounded-xl border border-neutral-950 px-2.5 font-mono text-sm font-bold"
+                            />
+                            <button
+                              type="submit"
+                              className="min-h-[40px] rounded-xl bg-neutral-950 px-3 text-xs font-bold text-white cursor-pointer"
+                            >
+                              Save
+                            </button>
+                          </form>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingPriceId(product.id);
+                              setEditingPriceValue(String(product.price));
+                            }}
+                            className="min-h-[40px] rounded-xl border border-neutral-200 px-3.5 font-mono text-sm font-bold text-neutral-950 tabular-nums cursor-pointer"
+                          >
+                            {formatINR(product.price)}
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            toggleProductStock(product.id, !product.inStock)
+                              .then(() =>
+                                notify(
+                                  product.inStock ? 'Marked Out of Stock' : 'Marked In Stock',
+                                  'info'
+                                )
+                              )
+                              .catch(() => notify('Failed to update stock', 'error'));
+                          }}
+                          className={`min-h-[40px] min-w-[112px] rounded-xl px-3.5 text-xs font-bold cursor-pointer ${
+                            product.inStock
+                              ? 'bg-emerald-50 text-emerald-800'
+                              : 'bg-rose-50 text-rose-800'
+                          }`}
+                        >
+                          {product.inStock ? 'In Stock' : 'Out of Stock'}
+                        </button>
+                        <button
+                          type="button"
+                          aria-label={`Delete ${product.name}`}
+                          onClick={() => {
+                            removeProduct(product.id)
+                              .then(() => notify('Item removed', 'info'))
+                              .catch(() => notify('Delete failed', 'error'));
+                          }}
+                          className="flex h-10 w-10 items-center justify-center rounded-xl border border-neutral-200 text-neutral-500 hover:bg-rose-50 hover:text-rose-700 cursor-pointer"
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* SHOP & KYC PROFILE */}
+        {tab === 'profile' && (
+          <div className="dg-fade-up mx-auto max-w-xl overflow-hidden rounded-3xl border border-neutral-200 bg-white shadow-xs">
+            {sanitizeUrl(kyc?.bannerPhotoUrl || shop.image) && (
+              <div className="h-36 w-full overflow-hidden bg-neutral-100">
+                <img
+                  src={sanitizeUrl(kyc?.bannerPhotoUrl || shop.image)}
+                  alt={shop.name}
+                  referrerPolicy="no-referrer"
+                  className="h-full w-full object-cover"
+                />
+              </div>
+            )}
+            <div className="p-5 sm:p-6 space-y-4">
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex items-center gap-3 min-w-0">
+                  {sanitizeUrl(kyc?.profilePhotoUrl || user.photoURL) ? (
+                    <img
+                      src={sanitizeUrl(kyc?.profilePhotoUrl || user.photoURL)}
+                      alt="Owner"
+                      referrerPolicy="no-referrer"
+                      className="h-14 w-14 shrink-0 rounded-2xl object-cover border border-neutral-200"
+                    />
+                  ) : (
+                    <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl bg-neutral-100">
+                      <Store className="h-6 w-6 text-neutral-600" />
+                    </div>
+                  )}
+                  <div className="min-w-0">
+                    <h1 className="text-lg sm:text-xl font-extrabold text-neutral-950 truncate">{shop.name}</h1>
+                    <p className="inline-flex items-center gap-1 text-xs text-emerald-700 font-semibold">
+                      <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                      {shop.category} · Approved Partner
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void signOutUser()}
+                  className="inline-flex min-h-[40px] shrink-0 items-center gap-1.5 rounded-xl border border-neutral-200 px-3 text-xs font-bold text-neutral-700 hover:bg-neutral-50 active:scale-[0.97] transition cursor-pointer"
+                >
+                  <LogOut className="h-3.5 w-3.5" />
+                  <span>Sign Out</span>
+                </button>
+              </div>
+              <div className="divide-y divide-neutral-100 text-sm">
+                <div className="py-2.5 flex justify-between gap-3">
+                  <span className="text-neutral-500 shrink-0">Address</span>
+                  <span className="font-semibold text-right">{shop.address}</span>
+                </div>
+                <div className="py-2.5 flex justify-between gap-3">
+                  <span className="text-neutral-500 shrink-0">Payout UPI</span>
+                  <span className="font-mono font-semibold truncate">{shop.upiId}</span>
+                </div>
+                {kyc && (
+                  <>
+                    <div className="py-2.5 flex justify-between gap-3">
+                      <span className="text-neutral-500 shrink-0">Owner</span>
+                      <span className="font-semibold text-right">{kyc.ownerName}</span>
+                    </div>
+                    <div className="py-2.5 flex justify-between gap-3">
+                      <span className="text-neutral-500 shrink-0">Phone</span>
+                      <span className="font-mono font-semibold">{kyc.phone}</span>
+                    </div>
+                    <div className="py-2.5 flex justify-between gap-3">
+                      <span className="text-neutral-500 shrink-0">Shop Number</span>
+                      <span className="font-semibold text-right">{kyc.shopNumber}</span>
+                    </div>
+                    <div className="py-2.5 flex justify-between gap-3">
+                      <span className="text-neutral-500 shrink-0">Verified Card</span>
+                      <span className="font-mono text-xs font-semibold text-right">
+                        {kyc.cardType} · {kyc.cardNumber}
+                      </span>
+                    </div>
+                    <div className="py-2.5 flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-neutral-500">KYC Docs</span>
+                      <div className="flex flex-wrap justify-end gap-1.5 text-[11px] font-bold">
+                        {kyc.aadhaarPhotoUrl && (
+                          <span className="rounded-lg bg-emerald-50 px-2 py-0.5 text-emerald-800">Aadhaar ✓</span>
+                        )}
+                        {kyc.panPhotoUrl && (
+                          <span className="rounded-lg bg-emerald-50 px-2 py-0.5 text-emerald-800">PAN ✓</span>
+                        )}
+                        {(kyc.shopLicensePhotoUrl || kyc.cardImageUrl) && (
+                          <span className="rounded-lg bg-emerald-50 px-2 py-0.5 text-emerald-800">License ✓</span>
+                        )}
+                        {kyc.drugLicensePhotoUrl && (
+                          <span className="rounded-lg bg-emerald-50 px-2 py-0.5 text-emerald-800">Drug Lic ✓</span>
+                        )}
+                        {kyc.fssaiPhotoUrl && (
+                          <span className="rounded-lg bg-emerald-50 px-2 py-0.5 text-emerald-800">FSSAI ✓</span>
+                        )}
+                      </div>
+                    </div>
+                  </>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+        </div>
+      </main>
+
+      {/* Floating Mobile bottom nav */}
+      <nav
+        aria-label="Shopkeeper Navigation"
+        className="fixed left-3 right-3 bottom-0 z-50 mb-[max(12px,env(safe-area-inset-bottom))] grid grid-cols-4 items-center rounded-2xl border border-neutral-200/80 dg-glass-strong py-1 shadow-[0_8px_30px_rgba(10,10,10,0.12)] lg:hidden"
+      >
+        {(
+          [
+            { id: 'incoming', label: 'Orders', icon: ClipboardList, badge: pendingCount },
+            { id: 'handover', label: 'Handover', icon: PackageCheck, badge: activeOtpCount },
+            { id: 'inventory', label: 'Inventory', icon: Store, badge: 0 },
+            { id: 'profile', label: 'Shop', icon: UserCheck, badge: 0 },
+          ] as const
+        ).map(({ id, label, icon: Icon, badge }) => (
+          <button
+            key={id}
+            type="button"
+            onClick={() => setTab(id)}
+            className={`relative flex min-h-[54px] min-w-0 flex-col items-center justify-center gap-0.5 px-1 text-[10px] font-semibold cursor-pointer transition ${
+              tab === id ? 'text-[#ff5a1f]' : 'text-neutral-500'
+            }`}
+          >
+            <span className="relative">
+              <Icon className="h-5 w-5" />
+              {badge > 0 && (
+                <span className="dg-pop absolute -top-1.5 -right-2.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-neutral-950 px-1 font-mono text-[10px] font-bold text-white tabular-nums">
+                  {badge}
+                </span>
+              )}
+            </span>
+            <span className="truncate max-w-full">{label}</span>
+          </button>
+        ))}
+      </nav>
+
+      <LocationPickerModal
+        open={mapPickerOpen}
+        initialLat={lat}
+        initialLng={lng}
+        initialAddress={address}
+        title="Pin Exact Shop Location"
+        subtitle="Riders will navigate straight to this pin for pickup."
+        onConfirm={(loc) => {
+          setLat(Number(loc.lat.toFixed(6)));
+          setLng(Number(loc.lng.toFixed(6)));
+          if (loc.address) setAddress(loc.address);
+          setMapPickerOpen(false);
+          notify('Exact shop location pinned!', 'success');
+        }}
+        onClose={() => setMapPickerOpen(false)}
+      />
+    </div>
+  );
+};

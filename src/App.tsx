@@ -1,0 +1,140 @@
+import React, { useEffect, useState } from 'react';
+import { LayoutGrid } from 'lucide-react';
+import { AppUpdateBanner } from './components/AppUpdateBanner';
+import { DailyFunnyBanner } from './components/DailyFunnyBanner';
+import { ErrorBoundary } from './components/ErrorBoundary';
+import { FourAppsShowcase } from './components/FourAppsShowcase';
+import { OfflineIndicator } from './components/OfflineIndicator';
+import { ToastBar } from './components/ToastBar';
+import {
+  HAS_FIXED_PORTAL,
+  IS_PACKAGED_APK,
+  resolveIsolatedPortal,
+} from './config/appRelease';
+import { ThemeProvider } from './context/ThemeContext';
+import { ToastProvider } from './context/ToastContext';
+import { AuthProvider } from './firebase/AuthContext';
+import {
+  PoliciesPage,
+  POLICY_META,
+  PolicySlug,
+  resolvePolicySlug,
+} from './pages/PoliciesPage';
+import { AdminPortal } from './portals/AdminPortal';
+import { CustomerPortal } from './portals/CustomerPortal';
+import { RiderPortal } from './portals/RiderPortal';
+import { ShopkeeperPortal } from './portals/ShopkeeperPortal';
+import { UserRole } from './types/domain';
+
+const ALLOW_PREVIEW_SHOWCASE = !IS_PACKAGED_APK && !HAS_FIXED_PORTAL;
+
+function isShowcaseRoute(pathname: string): boolean {
+  if (!ALLOW_PREVIEW_SHOWCASE) return false;
+  const clean = pathname.toLowerCase().replace(/\/+$/, '') || '/';
+  return clean === '/' || clean === '/preview';
+}
+
+function isEmbedMode(): boolean {
+  try {
+    return new URLSearchParams(window.location.search).get('embed') === '1';
+  } catch {
+    return false;
+  }
+}
+
+export default function App() {
+  const [pathname, setPathname] = useState<string>(() => window.location.pathname);
+  const [policySlug, setPolicySlug] = useState<PolicySlug | null>(() =>
+    resolvePolicySlug(window.location.pathname)
+  );
+  const embedded = isEmbedMode();
+  const showingShowcase = !embedded && isShowcaseRoute(pathname);
+  const portal = resolveIsolatedPortal();
+
+  useEffect(() => {
+    const onPopState = () => {
+      setPathname(window.location.pathname);
+      setPolicySlug(resolvePolicySlug(window.location.pathname));
+    };
+    const onOpenPolicy = (evt: Event) => {
+      const slug = (evt as CustomEvent<PolicySlug>).detail;
+      if (!slug || !POLICY_META[slug]) return;
+      try {
+        window.history.pushState({ policy: slug }, '', POLICY_META[slug].path);
+      } catch {
+        // Ignore history restrictions in sandboxed webviews
+      }
+      setPathname(POLICY_META[slug].path);
+      setPolicySlug(slug);
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    };
+    window.addEventListener('popstate', onPopState);
+    window.addEventListener('dukango:open-policy', onOpenPolicy);
+    return () => {
+      window.removeEventListener('popstate', onPopState);
+      window.removeEventListener('dukango:open-policy', onOpenPolicy);
+    };
+  }, []);
+
+  const navigateToPath = (nextPath: string) => {
+    try {
+      window.history.pushState({}, '', nextPath);
+    } catch {
+      // Ignore history restrictions in sandboxed webviews
+    }
+    setPathname(nextPath);
+    setPolicySlug(null);
+    window.scrollTo({ top: 0 });
+  };
+
+  const handleOpenPortal = (target: UserRole) => {
+    navigateToPath(`/${target}`);
+  };
+
+  const handleClosePolicies = () => {
+    const fallbackPath = ALLOW_PREVIEW_SHOWCASE
+      ? `/${portal}`
+      : portal === 'admin'
+        ? '/'
+        : `/${portal}`;
+    navigateToPath(fallbackPath);
+  };
+
+  return (
+    <ErrorBoundary>
+      <ThemeProvider>
+        <ToastProvider>
+          <AuthProvider>
+            {policySlug ? (
+              <PoliciesPage initialSlug={policySlug} onClose={handleClosePolicies} />
+            ) : showingShowcase ? (
+              <FourAppsShowcase onOpenPortal={handleOpenPortal} />
+            ) : (
+              <>
+                {portal === 'shopkeeper' && <ShopkeeperPortal />}
+                {portal === 'rider' && <RiderPortal />}
+                {portal === 'admin' && <AdminPortal />}
+                {portal === 'customer' && <CustomerPortal />}
+                {!embedded && <AppUpdateBanner portal={portal} />}
+                {!embedded && <DailyFunnyBanner portal={portal} />}
+                {ALLOW_PREVIEW_SHOWCASE && !embedded && (
+                  <button
+                    type="button"
+                    onClick={() => navigateToPath('/')}
+                    className="fixed bottom-4 left-4 z-40 inline-flex items-center gap-1.5 rounded-full border border-neutral-200/90 bg-neutral-950/90 px-3.5 py-2 text-xs font-bold text-white shadow-lg backdrop-blur-md transition-transform hover:scale-105 active:scale-95 cursor-pointer dark:border-white/20 dark:bg-white/95 dark:text-neutral-950"
+                    title="View all 4 DukanGo apps side by side"
+                  >
+                    <LayoutGrid className="h-3.5 w-3.5" />
+                    <span>4 Apps</span>
+                  </button>
+                )}
+              </>
+            )}
+            <ToastBar />
+            <OfflineIndicator />
+          </AuthProvider>
+        </ToastProvider>
+      </ThemeProvider>
+    </ErrorBoundary>
+  );
+}

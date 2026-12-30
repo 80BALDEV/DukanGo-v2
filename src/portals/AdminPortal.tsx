@@ -1,0 +1,2446 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { AnimatePresence, motion, MotionConfig } from 'framer-motion';
+import {
+  ArrowUpRight,
+  BarChart3,
+  Bell,
+  Bike,
+  CalendarDays,
+  Check,
+  CheckCircle2,
+  ClipboardList,
+  Download,
+  LayoutDashboard,
+  LogOut,
+  Moon,
+  Palette,
+  Search,
+  Settings,
+  ShieldAlert,
+  ShieldCheck,
+  SlidersHorizontal,
+  Smartphone,
+  Store,
+  Sun,
+  UserCircle2,
+  Users,
+  Wallet,
+  X,
+} from 'lucide-react';
+import { calculateTripEarnings, RIDER_PAY_CONFIG } from '../config/pricing';
+import { useTheme } from '../context/ThemeContext';
+import { useToast } from '../context/ToastContext';
+import { useAuth } from '../firebase/AuthContext';
+import {
+  markOrdersRiderPayoutPaid,
+  markOrdersShopPayoutPaid,
+  setRiderApprovalStatus,
+  setShopApprovalStatus,
+  subscribeAllCustomers,
+  subscribeAllOrdersAdmin,
+  subscribeAllRiderKyc,
+  subscribeAllRiders,
+  subscribeAllShopKyc,
+  subscribeAllShops,
+  subscribeRateCard,
+  updateRateCard,
+} from '../firebase/firestoreService';
+import { RateCardConfig } from '../types/domain';
+import {
+  CustomerProfileDoc,
+  OrderDoc,
+  RiderDoc,
+  RiderKycDoc,
+  ShopDoc,
+  ShopKycDoc,
+} from '../types/firebase';
+import { formatINR, formatTime, sanitizeUrl } from '../utils/format';
+import { AdminAuthCard } from '../components/admin/AdminAuthCard';
+import { AdminCalendarView } from '../components/admin/AdminCalendarView';
+import { AdminNotificationsCard } from '../components/admin/AdminNotificationsCard';
+import { AdminOrdersKanban } from '../components/admin/AdminOrdersKanban';
+import { AdminProfileDrawer } from '../components/admin/AdminProfileDrawer';
+import { AdminTeamView } from '../components/admin/AdminTeamView';
+import {
+  BreakdownDonutChart,
+  FulfillmentGauge,
+  OrderAnalyticsBars,
+  ShiftTimerCard,
+  ThroughputAreaChart,
+} from '../components/admin/AdminWidgets';
+import {
+  ACCENT_PRESETS,
+  AdminAccent,
+  AdminTab,
+  ConfirmActionState,
+  getAvatarTone,
+  getInitials,
+  ORDER_STATUS_LABEL,
+  ProfileDrawerTarget,
+  SettingsSubTab,
+  TeamRoleTab,
+  WeekStart,
+} from '../components/admin/adminTypes';
+import { AppReleasesCard } from '../components/admin/AppReleasesCard';
+import { DukanGoLogo } from '../components/DukanGoLogo';
+import { ImageLightbox } from '../components/media/ImageLightbox';
+
+const MENU_ITEMS: {
+  id: AdminTab;
+  label: string;
+  shortLabel: string;
+  icon: React.ComponentType<{ className?: string }>;
+}[] = [
+  { id: 'overview', label: 'Dashboard', shortLabel: 'Home', icon: LayoutDashboard },
+  { id: 'orders', label: 'Live Orders', shortLabel: 'Orders', icon: ClipboardList },
+  { id: 'calendar', label: 'Calendar', shortLabel: 'Calendar', icon: CalendarDays },
+  { id: 'analytics', label: 'Analytics', shortLabel: 'Stats', icon: BarChart3 },
+  { id: 'team', label: 'Team', shortLabel: 'Team', icon: Users },
+];
+
+const GENERAL_ITEMS: {
+  id: AdminTab;
+  label: string;
+  shortLabel: string;
+  icon: React.ComponentType<{ className?: string }>;
+}[] = [
+  { id: 'kyc', label: 'KYC Queue', shortLabel: 'KYC', icon: ShieldCheck },
+  { id: 'payouts', label: 'Payouts', shortLabel: 'Pay', icon: Wallet },
+  { id: 'settings', label: 'Settings', shortLabel: 'Settings', icon: Settings },
+];
+
+const TABLET_NAV_ITEMS = [...MENU_ITEMS, ...GENERAL_ITEMS];
+
+const MOBILE_DOCK_ITEMS: {
+  id: AdminTab;
+  label: string;
+  icon: React.ComponentType<{ className?: string }>;
+}[] = [
+  { id: 'overview', label: 'Home', icon: LayoutDashboard },
+  { id: 'orders', label: 'Orders', icon: ClipboardList },
+  { id: 'calendar', label: 'Calendar', icon: CalendarDays },
+  { id: 'team', label: 'Team', icon: Users },
+  { id: 'settings', label: 'Settings', icon: Settings },
+];
+
+export const AdminPortal: React.FC = () => {
+  const { user, authReady, isAdmin, signOutUser } = useAuth();
+  const { notify } = useToast();
+
+  const { isDark, toggleTheme } = useTheme();
+  const [accent, setAccent] = useState<AdminAccent>(() => {
+    try {
+      const saved = localStorage.getItem('dukango_admin_accent');
+      if (saved === 'forest' || saved === 'ocean' || saved === 'plum' || saved === 'ember') {
+        return saved;
+      }
+    } catch {
+      // Ignore storage errors
+    }
+    return 'forest';
+  });
+  const [weekStart, setWeekStart] = useState<WeekStart>(() => {
+    try {
+      const saved = localStorage.getItem('dukango_admin_week_start');
+      if (saved === 'sunday' || saved === 'monday') {
+        return saved;
+      }
+    } catch {
+      // Ignore storage errors
+    }
+    return 'monday';
+  });
+
+  const changeAccent = (next: AdminAccent) => {
+    setAccent(next);
+    try {
+      localStorage.setItem('dukango_admin_accent', next);
+    } catch {
+      // Ignore storage errors
+    }
+  };
+
+  const changeWeekStart = (next: WeekStart) => {
+    setWeekStart(next);
+    try {
+      localStorage.setItem('dukango_admin_week_start', next);
+    } catch {
+      // Ignore storage errors
+    }
+  };
+
+  const [tab, setTab] = useState<AdminTab>('overview');
+  const [teamRoleTab, setTeamRoleTab] = useState<TeamRoleTab>('ALL');
+  const [settingsSubTab, setSettingsSubTab] = useState<SettingsSubTab>('appearance');
+  const [payoutSubTab, setPayoutSubTab] = useState<'shops' | 'riders'>('shops');
+  const [profileTarget, setProfileTarget] = useState<ProfileDrawerTarget | null>(null);
+  const [confirmAction, setConfirmAction] = useState<ConfirmActionState | null>(null);
+  const [confirmBusy, setConfirmBusy] = useState(false);
+
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [notifOpen, setNotifOpen] = useState(false);
+  const [profileOpen, setProfileOpen] = useState(false);
+
+  const notifRef = useRef<HTMLDivElement | null>(null);
+  const profileRef = useRef<HTMLDivElement | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+
+  const [orders, setOrders] = useState<OrderDoc[]>([]);
+  const [customers, setCustomers] = useState<CustomerProfileDoc[]>([]);
+  const [shops, setShops] = useState<ShopDoc[]>([]);
+  const [shopKycMap, setShopKycMap] = useState<Record<string, ShopKycDoc>>({});
+  const [riders, setRiders] = useState<RiderDoc[]>([]);
+  const [riderKycMap, setRiderKycMap] = useState<Record<string, RiderKycDoc>>({});
+  const [lightbox, setLightbox] = useState<{ src: string; title: string } | null>(null);
+
+  const [basePay, setBasePay] = useState(String(RIDER_PAY_CONFIG.BASE_PAY));
+  const [baseDistKm, setBaseDistKm] = useState(String(RIDER_PAY_CONFIG.BASE_DISTANCE_KM));
+  const [perKmRate, setPerKmRate] = useState(String(RIDER_PAY_CONFIG.PER_KM_RATE));
+  const [returnPerKmRate, setReturnPerKmRate] = useState(String(RIDER_PAY_CONFIG.RETURN_PER_KM_RATE));
+  const [savingRates, setSavingRates] = useState(false);
+
+  const [loadedFlags, setLoadedFlags] = useState({
+    orders: false,
+    shops: false,
+    riders: false,
+    customers: false,
+  });
+
+  // Keyboard shortcuts & outside click handlers
+  useEffect(() => {
+    const onDown = (e: MouseEvent) => {
+      if (notifRef.current && !notifRef.current.contains(e.target as Node)) {
+        setNotifOpen(false);
+      }
+      if (profileRef.current && !profileRef.current.contains(e.target as Node)) {
+        setProfileOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'f') {
+        e.preventDefault();
+        setSearchOpen(true);
+        window.setTimeout(() => searchInputRef.current?.focus(), 40);
+      }
+      if (e.key === 'Escape') {
+        setSearchOpen(false);
+        setNotifOpen(false);
+        setProfileOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onDown);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDown);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, []);
+
+  const adminUid = user?.uid;
+
+  useEffect(() => {
+    if (!authReady || !adminUid || !isAdmin) return;
+    setLoadedFlags({ orders: false, shops: false, riders: false, customers: false });
+
+    const markLoaded = (key: keyof typeof loadedFlags) =>
+      setLoadedFlags((prev) => (prev[key] ? prev : { ...prev, [key]: true }));
+
+    const u1 = subscribeAllOrdersAdmin(
+      (data) => {
+        setOrders(data);
+        markLoaded('orders');
+      },
+      () => markLoaded('orders')
+    );
+    const u2 = subscribeAllShops(
+      (data) => {
+        setShops(data);
+        markLoaded('shops');
+      },
+      () => markLoaded('shops')
+    );
+    const u3 = subscribeAllShopKyc(setShopKycMap);
+    const u4 = subscribeAllRiders(
+      (data) => {
+        setRiders(data);
+        markLoaded('riders');
+      },
+      () => markLoaded('riders')
+    );
+    const u5 = subscribeAllRiderKyc(setRiderKycMap);
+    const u6 = subscribeAllCustomers(
+      (data) => {
+        setCustomers(data);
+        markLoaded('customers');
+      },
+      () => markLoaded('customers')
+    );
+    const u7 = subscribeRateCard((card: RateCardConfig) => {
+      setBasePay(String(card.BASE_PAY));
+      setBaseDistKm(String(card.BASE_DISTANCE_KM));
+      setPerKmRate(String(card.PER_KM_RATE));
+      setReturnPerKmRate(String(card.RETURN_PER_KM_RATE));
+    });
+    return () => {
+      u1();
+      u2();
+      u3();
+      u4();
+      u5();
+      u6();
+      u7();
+    };
+  }, [authReady, adminUid, isAdmin]);
+
+  // Keep open profile drawer live-synced with latest Firestore snapshots
+  const liveProfileTarget = useMemo<ProfileDrawerTarget | null>(() => {
+    if (!profileTarget) return null;
+    if (profileTarget.kind === 'rider') {
+      const fresh = riders.find((r) => r.uid === profileTarget.data.uid);
+      return fresh ? { kind: 'rider', data: fresh } : null;
+    }
+    if (profileTarget.kind === 'shop') {
+      const fresh = shops.find((s) => s.id === profileTarget.data.id);
+      return fresh ? { kind: 'shop', data: fresh } : null;
+    }
+    const fresh = customers.find((c) => c.uid === profileTarget.data.uid);
+    return fresh ? { kind: 'customer', data: fresh } : null;
+  }, [profileTarget, riders, shops, customers]);
+
+  const initialLoading =
+    !loadedFlags.orders || !loadedFlags.shops || !loadedFlags.riders || !loadedFlags.customers;
+
+  const onTheWayOrders = useMemo(
+    () =>
+      orders.filter(
+        (o) =>
+          o.status === 'RIDER_ASSIGNED' ||
+          o.status === 'PICKED_UP' ||
+          o.status === 'RETURNING_TO_SHOP'
+      ),
+    [orders]
+  );
+
+  const onTheWayRiderIds = useMemo(
+    () => new Set(onTheWayOrders.map((o) => o.riderId).filter(Boolean) as string[]),
+    [onTheWayOrders]
+  );
+
+  const pendingRidersList = useMemo(
+    () => riders.filter((r) => r.approvalStatus === 'PENDING_KYC'),
+    [riders]
+  );
+
+  const pendingShopsList = useMemo(
+    () => shops.filter((s) => s.approvalStatus === 'PENDING_KYC'),
+    [shops]
+  );
+
+  const metrics = useMemo(() => {
+    const totalOrders = orders.length;
+    const deliveredOrders = orders.filter((o) => o.status === 'DELIVERED').length;
+    const inProgressOrders = orders.filter(
+      (o) =>
+        o.status === 'ACCEPTED' ||
+        o.status === 'RIDER_ASSIGNED' ||
+        o.status === 'PICKED_UP' ||
+        o.status === 'RETURNING_TO_SHOP'
+    ).length;
+    const placedPending = orders.filter((o) => o.status === 'PLACED').length;
+    const cancelledOrReturned = orders.filter(
+      (o) =>
+        o.status === 'CANCELLED_BY_CUSTOMER' ||
+        o.status === 'RETURNED_TO_SHOP' ||
+        o.status === 'REJECTED'
+    ).length;
+    const totalRevenue = orders
+      .filter((o) => o.status !== 'REJECTED' && o.status !== 'CANCELLED_BY_CUSTOMER')
+      .reduce((sum, o) => sum + o.totalAmount, 0);
+    const avgOrder = totalOrders > 0 ? Math.round(totalRevenue / totalOrders) : 0;
+    const completionRate =
+      totalOrders > 0 ? Math.round((deliveredOrders / totalOrders) * 100) : 0;
+
+    const approvedShops = shops.filter((s) => s.approvalStatus === 'APPROVED');
+    const onlineShops = approvedShops.filter((s) => s.isOpen).length;
+    const approvedRiders = riders.filter((r) => r.approvalStatus === 'APPROVED');
+    const onlineRiders = approvedRiders.filter((r) => r.isOnline).length;
+    const offlineRiders = approvedRiders.filter((r) => !r.isOnline).length;
+
+    return {
+      totalOrders,
+      deliveredOrders,
+      inProgressOrders,
+      placedPending,
+      activeOrders: inProgressOrders + placedPending,
+      cancelledOrReturned,
+      totalRevenue,
+      avgOrder,
+      completionRate,
+      totalShops: shops.length,
+      onlineShops,
+      pendingShops: pendingShopsList.length,
+      totalRiders: riders.length,
+      onlineRiders,
+      offlineRiders,
+      pendingRiders: pendingRidersList.length,
+      pendingKyc: pendingShopsList.length + pendingRidersList.length,
+    };
+  }, [orders, shops, riders, pendingShopsList, pendingRidersList]);
+
+  const shopPayoutRows = useMemo(() => {
+    return shops.map((shop) => {
+      const shopOrders = orders.filter((o) => o.shopId === shop.id && o.status === 'DELIVERED');
+      const unpaidOrders = shopOrders.filter((o) => !o.shopPayoutSettled);
+      const totalSubtotal = shopOrders.reduce((s, o) => s + o.subtotal, 0);
+      const dueAmount = unpaidOrders.reduce((s, o) => s + o.subtotal, 0);
+      return { shop, orderCount: shopOrders.length, unpaidOrders, totalSubtotal, dueAmount };
+    });
+  }, [shops, orders]);
+
+  const riderPayoutRows = useMemo(() => {
+    return riders.map((rider) => {
+      const riderOrders = orders.filter(
+        (o) =>
+          o.riderId === rider.uid &&
+          (o.status === 'DELIVERED' || o.status === 'RETURNED_TO_SHOP')
+      );
+      const unpaidOrders = riderOrders.filter((o) => !o.riderPayoutSettled);
+      const totalEarned = riderOrders.reduce((s, o) => s + o.riderEarning, 0);
+      const dueAmount = unpaidOrders.reduce((s, o) => s + o.riderEarning, 0);
+      return { rider, completedTrips: riderOrders.length, unpaidOrders, totalEarned, dueAmount };
+    });
+  }, [riders, orders]);
+
+  const searchResults = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return { orders: [], shops: [], riders: [], customers: [] };
+    return {
+      orders: orders
+        .filter((o) =>
+          `${o.orderNumber} ${o.shopName} ${o.customerName} ${o.riderName || ''}`
+            .toLowerCase()
+            .includes(q)
+        )
+        .slice(0, 4),
+      shops: shops
+        .filter((s) => `${s.name} ${s.category} ${s.address}`.toLowerCase().includes(q))
+        .slice(0, 4),
+      riders: riders
+        .filter((r) => `${r.name} ${r.vehicle} ${r.area}`.toLowerCase().includes(q))
+        .slice(0, 4),
+      customers: customers
+        .filter((c) => `${c.name} ${c.phone} ${c.email || ''}`.toLowerCase().includes(q))
+        .slice(0, 4),
+    };
+  }, [searchQuery, orders, shops, riders, customers]);
+
+  const previewRateCard: RateCardConfig = {
+    BASE_PAY: Math.max(0, Number(basePay) || 0),
+    BASE_DISTANCE_KM: Math.max(0, Number(baseDistKm) || 0),
+    PER_KM_RATE: Math.max(0, Number(perKmRate) || 0),
+    RETURN_PER_KM_RATE: Math.max(0, Number(returnPerKmRate) || 0),
+  };
+  const sampleDelivery = calculateTripEarnings(4, 0, 18, previewRateCard);
+  const sampleReturn = calculateTripEarnings(2, 2, 16, previewRateCard);
+
+  const handleSaveRates = async (e?: React.FormEvent) => {
+    e?.preventDefault();
+    setSavingRates(true);
+    try {
+      await updateRateCard({
+        BASE_PAY: Number(basePay),
+        BASE_DISTANCE_KM: Number(baseDistKm),
+        PER_KM_RATE: Number(perKmRate),
+        RETURN_PER_KM_RATE: Number(returnPerKmRate),
+      });
+      notify('Live Rate Card saved to Firestore!', 'success');
+    } catch {
+      notify('Could not save rate card.', 'error');
+    } finally {
+      setSavingRates(false);
+    }
+  };
+
+  const handleExportCsv = () => {
+    const header = ['Order #', 'Shop', 'Customer', 'Rider', 'Status', 'Subtotal (INR)', 'Total (INR)'];
+    const rows = orders.map((o) => [
+      o.orderNumber,
+      o.shopName,
+      o.customerName,
+      o.riderName || '-',
+      o.status,
+      String(o.subtotal),
+      String(o.totalAmount),
+    ]);
+    const csv = [header, ...rows]
+      .map((line) => line.map((c) => `"${String(c).replace(/"/g, '""')}"`).join(','))
+      .join('\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `dukango-orders-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+    notify(`Exported ${orders.length} orders to CSV.`, 'success');
+  };
+
+  const openProfile = (target: ProfileDrawerTarget) => {
+    setProfileTarget(target);
+  };
+
+  if (!authReady) {
+    return (
+      <div className={isDark ? 'dark' : ''}>
+        <div className="dg-admin-root dg-admin-canvas flex h-[100dvh] w-full flex-col items-center justify-center gap-3 overflow-hidden px-4" data-admin-accent={accent}>
+          <DukanGoLogo size="xl" variant="admin" />
+          <p className="text-sm font-bold text-slate-700 dark:text-slate-200">
+            Loading DukanGo Admin...
+          </p>
+        </div>
+      </div>
+    );
+  }
+
+  if (!user) {
+    return (
+      <div className={isDark ? 'dark' : ''}>
+        <div className="dg-admin-root" data-admin-accent={accent}>
+          <AdminAuthCard isDark={isDark} />
+        </div>
+      </div>
+    );
+  }
+
+  if (!isAdmin) {
+    return (
+      <div className={isDark ? 'dark' : ''}>
+        <div
+          className="dg-admin-root dg-admin-canvas flex h-[100dvh] w-full flex-col items-center justify-center overflow-y-auto px-4 py-10"
+          data-admin-accent={accent}
+        >
+          <div className="dg-admin-surface mx-auto w-full max-w-md rounded-3xl p-7 text-center space-y-4">
+            <div className="flex justify-center">
+              <DukanGoLogo size="md" variant="admin" />
+            </div>
+            <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-rose-50 text-rose-600 dark:bg-rose-950/50 dark:text-rose-400">
+              <ShieldAlert className="h-7 w-7" />
+            </div>
+            <h1 className="text-xl font-extrabold text-slate-900 dark:text-white">
+              Admin Access Restricted
+            </h1>
+            <p className="text-sm text-slate-600 dark:text-slate-400">
+              Signed in as{' '}
+              <strong className="text-slate-900 dark:text-white">
+                {user.email || user.phoneNumber || user.uid}
+              </strong>
+              . This console is restricted to authorized DukanGo administrators.
+            </p>
+            <button
+              type="button"
+              onClick={() => void signOutUser()}
+              className="dg-admin-btn-primary min-h-[46px] w-full rounded-2xl text-sm font-bold cursor-pointer"
+            >
+              Sign Out &amp; Switch Account
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (initialLoading) {
+    return (
+      <div className={isDark ? 'dark' : ''}>
+        <div
+          className="dg-admin-root dg-admin-canvas flex h-[100dvh] w-full flex-col items-center justify-center gap-4 overflow-hidden px-4"
+          data-admin-accent={accent}
+        >
+          <div className="animate-pulse">
+            <DukanGoLogo size="xl" variant="admin" />
+          </div>
+          <div className="text-center space-y-1">
+            <p className="text-sm font-extrabold text-slate-900 dark:text-white">
+              Syncing Live Rewari Data...
+            </p>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              Connecting orders, shops, riders &amp; customers
+            </p>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  const alertCount = metrics.pendingKyc + onTheWayOrders.length;
+  const adminAvatar = sanitizeUrl(user.photoURL);
+  const adminDisplay = user.displayName || 'DukanGo Admin';
+  const adminEmail = user.email || user.phoneNumber || 'Authorized Admin';
+
+  // Top 5 mixed roster for Overview "Team & Partners" card
+  const overviewRoster: {
+    id: string;
+    name: string;
+    subtitle: string;
+    status: string;
+    tone: 'emerald' | 'amber' | 'slate' | 'rose';
+    avatar: string;
+    target: ProfileDrawerTarget;
+  }[] = [
+    ...riders.slice(0, 3).map((r) => ({
+      id: `ov-r-${r.uid}`,
+      name: r.name,
+      subtitle: `Rider · ${r.vehicle}`,
+      status:
+        r.approvalStatus === 'PENDING_KYC'
+          ? 'Pending'
+          : onTheWayRiderIds.has(r.uid)
+            ? 'On Trip'
+            : r.approvalStatus === 'APPROVED' && r.isOnline
+              ? 'Online'
+              : 'Offline',
+      tone:
+        r.approvalStatus === 'PENDING_KYC'
+          ? ('amber' as const)
+          : r.approvalStatus === 'APPROVED' && r.isOnline
+            ? ('emerald' as const)
+            : r.approvalStatus === 'BLOCKED' || r.approvalStatus === 'REJECTED'
+              ? ('rose' as const)
+              : ('slate' as const),
+      avatar: sanitizeUrl(riderKycMap[r.uid]?.profilePhotoUrl || r.photoUrl),
+      target: { kind: 'rider' as const, data: r },
+    })),
+    ...shops.slice(0, 2).map((s) => ({
+      id: `ov-s-${s.id}`,
+      name: s.name,
+      subtitle: `Shop · ${s.category}`,
+      status:
+        s.approvalStatus === 'PENDING_KYC'
+          ? 'Pending'
+          : s.approvalStatus === 'APPROVED' && s.isOpen
+            ? 'Open'
+            : s.approvalStatus === 'PAUSED'
+              ? 'Paused'
+              : 'Closed',
+      tone:
+        s.approvalStatus === 'PENDING_KYC' || s.approvalStatus === 'PAUSED'
+          ? ('amber' as const)
+          : s.approvalStatus === 'APPROVED' && s.isOpen
+            ? ('emerald' as const)
+            : s.approvalStatus === 'REJECTED'
+              ? ('rose' as const)
+              : ('slate' as const),
+      avatar: sanitizeUrl(shopKycMap[s.id]?.profilePhotoUrl || s.image),
+      target: { kind: 'shop' as const, data: s },
+    })),
+  ].slice(0, 4);
+
+  return (
+    <MotionConfig reducedMotion="user">
+      <div className={isDark ? 'dark' : ''}>
+        <div
+          data-admin-accent={accent}
+          className="dg-admin-root dg-admin-canvas flex h-[100dvh] w-full overflow-hidden text-slate-900 dark:text-white"
+        >
+          {/* ================================================================ */}
+          {/* DESKTOP ONLY (lg+): Left Vertical Sidebar (matching video)       */}
+          {/* ================================================================ */}
+          <aside className="hidden lg:flex w-60 xl:w-64 shrink-0 flex-col justify-between border-r border-slate-200/80 bg-white px-4 py-5 dark:border-white/10 dark:bg-[#0f1714] overflow-y-auto no-scrollbar">
+            <div className="space-y-6">
+              {/* Brand */}
+              <button
+                type="button"
+                onClick={() => setTab('overview')}
+                className="flex items-center gap-2.5 px-2 text-left cursor-pointer"
+              >
+                <DukanGoLogo size="sm" variant="admin" />
+                <div className="min-w-0">
+                  <p className="text-lg font-extrabold tracking-tight text-slate-900 dark:text-white leading-none">
+                    Dukan<span className="dg-admin-accent-text">Go</span>
+                  </p>
+                  <p className="mt-0.5 text-[11px] font-medium text-slate-400">
+                    Admin · Rewari
+                  </p>
+                </div>
+              </button>
+
+              {/* MENU */}
+              <div className="space-y-1">
+                <p className="px-3 pb-1 text-[10px] font-bold tracking-wider text-slate-400 uppercase">
+                  Menu
+                </p>
+                {MENU_ITEMS.map((item) => {
+                  const Icon = item.icon;
+                  const active = tab === item.id;
+                  const badge = item.id === 'orders' && metrics.activeOrders > 0 ? metrics.activeOrders : 0;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => setTab(item.id)}
+                      className={`relative flex w-full items-center justify-between rounded-xl px-3 py-2.5 text-sm font-semibold transition cursor-pointer ${
+                        active
+                          ? 'text-slate-900 dark:text-white font-bold'
+                          : 'text-slate-500 hover:bg-slate-50 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-white/5 dark:hover:text-white'
+                      }`}
+                    >
+                      {active && (
+                        <motion.span
+                          layoutId="dg-sidebar-active-bg"
+                          transition={{ type: 'spring', stiffness: 420, damping: 32 }}
+                          className="absolute inset-0 rounded-xl bg-[var(--dg-accent-soft)]"
+                        />
+                      )}
+                      {active && (
+                        <motion.span
+                          layoutId="dg-sidebar-active-bar"
+                          transition={{ type: 'spring', stiffness: 420, damping: 32 }}
+                          className="absolute -left-4 top-2 bottom-2 w-1 rounded-r-full dg-admin-accent-bg"
+                        />
+                      )}
+                      <span className="relative z-10 flex items-center gap-3">
+                        <Icon
+                          className={`h-[18px] w-[18px] ${active ? 'dg-admin-accent-text' : ''}`}
+                        />
+                        {item.label}
+                      </span>
+                      {badge > 0 && (
+                        <span className="relative z-10 rounded-md px-1.5 py-0.5 text-[10px] font-bold dg-admin-accent-bg tabular-nums">
+                          {badge}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* GENERAL */}
+              <div className="space-y-1">
+                <p className="px-3 pb-1 text-[10px] font-bold tracking-wider text-slate-400 uppercase">
+                  General
+                </p>
+                {GENERAL_ITEMS.map((item) => {
+                  const Icon = item.icon;
+                  const active = tab === item.id;
+                  const badge = item.id === 'kyc' && metrics.pendingKyc > 0 ? metrics.pendingKyc : 0;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => setTab(item.id)}
+                      className={`relative flex w-full items-center justify-between rounded-xl px-3 py-2.5 text-sm font-semibold transition cursor-pointer ${
+                        active
+                          ? 'text-slate-900 dark:text-white font-bold'
+                          : 'text-slate-500 hover:bg-slate-50 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-white/5 dark:hover:text-white'
+                      }`}
+                    >
+                      {active && (
+                        <motion.span
+                          layoutId="dg-sidebar-active-bg"
+                          transition={{ type: 'spring', stiffness: 420, damping: 32 }}
+                          className="absolute inset-0 rounded-xl bg-[var(--dg-accent-soft)]"
+                        />
+                      )}
+                      {active && (
+                        <motion.span
+                          layoutId="dg-sidebar-active-bar"
+                          transition={{ type: 'spring', stiffness: 420, damping: 32 }}
+                          className="absolute -left-4 top-2 bottom-2 w-1 rounded-r-full dg-admin-accent-bg"
+                        />
+                      )}
+                      <span className="relative z-10 flex items-center gap-3">
+                        <Icon
+                          className={`h-[18px] w-[18px] ${active ? 'dg-admin-accent-text' : ''}`}
+                        />
+                        {item.label}
+                      </span>
+                      {badge > 0 && (
+                        <span className="relative z-10 rounded-md bg-amber-500 px-1.5 py-0.5 text-[10px] font-bold text-white tabular-nums">
+                          {badge}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+                <button
+                  type="button"
+                  onClick={() => void signOutUser()}
+                  className="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-semibold text-slate-500 transition hover:bg-rose-50 hover:text-rose-600 dark:text-slate-400 dark:hover:bg-rose-950/30 dark:hover:text-rose-400 cursor-pointer"
+                >
+                  <LogOut className="h-[18px] w-[18px]" />
+                  Logout
+                </button>
+              </div>
+            </div>
+
+            {/* Bottom Dark Promo Card (matching video bottom-left card) */}
+            <div className="dg-admin-timer-card relative mt-6 overflow-hidden rounded-2xl p-4 space-y-3">
+              <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-white/15">
+                <Smartphone className="h-4 w-4 text-white" />
+              </div>
+              <div>
+                <p className="text-xs font-bold leading-snug text-white">
+                  Push DukanGo APK Updates
+                </p>
+                <p className="mt-0.5 text-[11px] text-white/70">
+                  Sync GitHub builds to all 4 apps
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setSettingsSubTab('releases');
+                  setTab('settings');
+                }}
+                className="keep-light w-full rounded-xl bg-white py-2 text-xs font-extrabold text-slate-900 transition hover:bg-slate-100 cursor-pointer"
+              >
+                Open Releases
+              </button>
+            </div>
+          </aside>
+
+          {/* ================================================================ */}
+          {/* RIGHT CONTENT COLUMN (Header + Tablet Nav + Scrollable Main)     */}
+          {/* ================================================================ */}
+          <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
+            {/* Top Utility Header */}
+            <header className="shrink-0 border-b border-slate-200/70 bg-white/90 px-4 sm:px-6 backdrop-blur-md dark:border-white/10 dark:bg-[#0f1714]/90 pt-safe z-30">
+              <div className="mx-auto flex h-16 max-w-[1440px] items-center justify-between gap-3">
+                {/* Mobile / Tablet brand */}
+                <button
+                  type="button"
+                  onClick={() => setTab('overview')}
+                  className="flex lg:hidden items-center gap-2 shrink-0 cursor-pointer"
+                >
+                  <DukanGoLogo size="sm" variant="admin" />
+                  <span className="text-base font-extrabold tracking-tight text-slate-900 dark:text-white">
+                    Dukan<span className="dg-admin-accent-text">Go</span>
+                  </span>
+                </button>
+
+                {/* Desktop pill search bar */}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSearchOpen(true);
+                    window.setTimeout(() => searchInputRef.current?.focus(), 40);
+                  }}
+                  className="hidden lg:flex h-10 w-full max-w-sm items-center justify-between gap-2 rounded-full border border-slate-200 bg-slate-50/80 px-3.5 text-xs text-slate-400 transition hover:border-slate-300 dark:border-white/10 dark:bg-white/[0.04] cursor-pointer"
+                >
+                  <span className="inline-flex items-center gap-2">
+                    <Search className="h-4 w-4" />
+                    Search riders, shops, orders...
+                  </span>
+                  <kbd className="rounded-md border border-slate-200 bg-white px-1.5 py-0.5 font-mono text-[10px] font-bold text-slate-500 dark:border-white/10 dark:bg-white/10 dark:text-slate-300">
+                    ⌘F
+                  </kbd>
+                </button>
+
+                {/* Right controls */}
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSearchOpen(true);
+                      window.setTimeout(() => searchInputRef.current?.focus(), 40);
+                    }}
+                    aria-label="Search"
+                    className="flex lg:hidden h-9 w-9 items-center justify-center rounded-full border border-slate-200 bg-white text-slate-600 dark:border-white/10 dark:bg-white/5 dark:text-slate-300 cursor-pointer"
+                  >
+                    <Search className="h-4 w-4" />
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={toggleTheme}
+                    aria-label={isDark ? 'Switch to light mode' : 'Switch to dark mode'}
+                    className="flex h-9 w-9 items-center justify-center rounded-full border border-slate-200 bg-white text-slate-600 transition hover:bg-slate-50 dark:border-white/10 dark:bg-white/5 dark:text-slate-300 cursor-pointer"
+                  >
+                    {isDark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+                  </button>
+
+                  {/* Notifications */}
+                  <div ref={notifRef} className="relative">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setNotifOpen((v) => !v);
+                        setProfileOpen(false);
+                      }}
+                      aria-label="Notifications"
+                      className="relative flex h-9 w-9 items-center justify-center rounded-full border border-slate-200 bg-white text-slate-600 transition hover:bg-slate-50 dark:border-white/10 dark:bg-white/5 dark:text-slate-300 cursor-pointer"
+                    >
+                      <Bell className="h-4 w-4" />
+                      {alertCount > 0 && (
+                        <span className="absolute -top-0.5 -right-0.5 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-rose-500 px-1 text-[9px] font-bold text-white tabular-nums">
+                          {alertCount > 9 ? '9+' : alertCount}
+                        </span>
+                      )}
+                    </button>
+
+                    <AnimatePresence>
+                      {notifOpen && (
+                        <motion.div
+                          key="admin-notif-dropdown"
+                          initial={{ opacity: 0, y: 8, scale: 0.96 }}
+                          animate={{ opacity: 1, y: 0, scale: 1 }}
+                          exit={{ opacity: 0, y: 6, scale: 0.96 }}
+                          transition={{ duration: 0.16 }}
+                          className="absolute right-0 mt-2 w-72 sm:w-80 rounded-2xl border border-slate-200 bg-white p-3 shadow-2xl dark:border-white/10 dark:bg-[#131c18] z-50"
+                        >
+                          <div className="flex items-center justify-between px-2 pb-2 border-b border-slate-100 dark:border-white/5">
+                            <span className="text-xs font-extrabold text-slate-900 dark:text-white">
+                              Live Alerts
+                            </span>
+                            <span className="text-[11px] font-semibold text-slate-400 tabular-nums">
+                              {alertCount} active
+                            </span>
+                          </div>
+                          <div className="mt-2 max-h-64 overflow-y-auto space-y-1.5">
+                            {pendingRidersList.map((r) => (
+                              <button
+                                key={`nr-${r.uid}`}
+                                type="button"
+                                onClick={() => {
+                                  setNotifOpen(false);
+                                  openProfile({ kind: 'rider', data: r });
+                                }}
+                                className="flex w-full items-center gap-2.5 rounded-xl p-2 text-left hover:bg-slate-50 dark:hover:bg-white/5 cursor-pointer"
+                              >
+                                <Bike className="h-4 w-4 text-amber-500 shrink-0" />
+                                <div className="min-w-0">
+                                  <p className="truncate text-xs font-bold text-slate-900 dark:text-white">
+                                    Rider KYC: {r.name}
+                                  </p>
+                                  <p className="text-[11px] text-slate-500">Tap to review profile</p>
+                                </div>
+                              </button>
+                            ))}
+                            {pendingShopsList.map((s) => (
+                              <button
+                                key={`ns-${s.id}`}
+                                type="button"
+                                onClick={() => {
+                                  setNotifOpen(false);
+                                  openProfile({ kind: 'shop', data: s });
+                                }}
+                                className="flex w-full items-center gap-2.5 rounded-xl p-2 text-left hover:bg-slate-50 dark:hover:bg-white/5 cursor-pointer"
+                              >
+                                <Store className="h-4 w-4 text-amber-500 shrink-0" />
+                                <div className="min-w-0">
+                                  <p className="truncate text-xs font-bold text-slate-900 dark:text-white">
+                                    Shop KYC: {s.name}
+                                  </p>
+                                  <p className="text-[11px] text-slate-500">Tap to review profile</p>
+                                </div>
+                              </button>
+                            ))}
+                            {onTheWayOrders.slice(0, 4).map((o) => (
+                              <button
+                                key={`no-${o.id}`}
+                                type="button"
+                                onClick={() => {
+                                  setNotifOpen(false);
+                                  setTab('orders');
+                                }}
+                                className="flex w-full items-center gap-2.5 rounded-xl p-2 text-left hover:bg-slate-50 dark:hover:bg-white/5 cursor-pointer"
+                              >
+                                <ClipboardList className="h-4 w-4 dg-admin-accent-text shrink-0" />
+                                <div className="min-w-0">
+                                  <p className="truncate text-xs font-bold text-slate-900 dark:text-white">
+                                    Order #{o.orderNumber}
+                                  </p>
+                                  <p className="text-[11px] text-slate-500">
+                                    {ORDER_STATUS_LABEL[o.status]}
+                                  </p>
+                                </div>
+                              </button>
+                            ))}
+                            {alertCount === 0 && (
+                              <p className="py-6 text-center text-xs text-slate-400">
+                                All clear — no pending alerts.
+                              </p>
+                            )}
+                          </div>
+                        </motion.div>
+                      )}
+                    </AnimatePresence>
+                  </div>
+
+                  {/* Profile Menu */}
+                  <div ref={profileRef} className="relative">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setProfileOpen((v) => !v);
+                        setNotifOpen(false);
+                      }}
+                      className="flex items-center gap-2.5 rounded-full border border-slate-200 bg-white py-1 pl-1 pr-2.5 transition hover:bg-slate-50 dark:border-white/10 dark:bg-white/5 cursor-pointer"
+                    >
+                      {adminAvatar ? (
+                        <img
+                          src={adminAvatar}
+                          alt={adminDisplay}
+                          referrerPolicy="no-referrer"
+                          className="h-7 w-7 rounded-full object-cover"
+                        />
+                      ) : (
+                        <div className="flex h-7 w-7 items-center justify-center rounded-full dg-admin-accent-bg text-xs font-extrabold">
+                          {getInitials(adminDisplay)}
+                        </div>
+                      )}
+                      <div className="hidden sm:block text-left leading-tight">
+                        <p className="max-w-[120px] truncate text-xs font-bold text-slate-900 dark:text-white">
+                          {adminDisplay}
+                        </p>
+                        <p className="max-w-[120px] truncate text-[10px] text-slate-400">
+                          {adminEmail}
+                        </p>
+                      </div>
+                    </button>
+
+                    <AnimatePresence>
+                      {profileOpen && (
+                        <motion.div
+                          key="admin-profile-dropdown"
+                          initial={{ opacity: 0, y: 8, scale: 0.96 }}
+                          animate={{ opacity: 1, y: 0, scale: 1 }}
+                          exit={{ opacity: 0, y: 6, scale: 0.96 }}
+                          transition={{ duration: 0.16 }}
+                          className="absolute right-0 mt-2 w-56 rounded-2xl border border-slate-200 bg-white p-2 shadow-2xl dark:border-white/10 dark:bg-[#131c18] z-50"
+                        >
+                          <div className="px-3 py-2 border-b border-slate-100 dark:border-white/5">
+                            <p className="truncate text-xs font-bold text-slate-900 dark:text-white">
+                              {adminDisplay}
+                            </p>
+                            <p className="truncate text-[11px] text-slate-400">{adminEmail}</p>
+                          </div>
+                          {/* Mobile quick links to views not in 5-icon bottom dock */}
+                          <div className="md:hidden py-1 border-b border-slate-100 dark:border-white/5">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setProfileOpen(false);
+                                setTab('analytics');
+                              }}
+                              className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:text-slate-200 dark:hover:bg-white/5 cursor-pointer"
+                            >
+                              <BarChart3 className="h-3.5 w-3.5" /> Analytics
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setProfileOpen(false);
+                                setTab('kyc');
+                              }}
+                              className="flex w-full items-center justify-between rounded-xl px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:text-slate-200 dark:hover:bg-white/5 cursor-pointer"
+                            >
+                              <span className="inline-flex items-center gap-2">
+                                <ShieldCheck className="h-3.5 w-3.5" /> KYC Queue
+                              </span>
+                              {metrics.pendingKyc > 0 && (
+                                <span className="rounded-md bg-amber-500 px-1.5 py-0.5 text-[10px] font-bold text-white">
+                                  {metrics.pendingKyc}
+                                </span>
+                              )}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setProfileOpen(false);
+                                setTab('payouts');
+                              }}
+                              className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:text-slate-200 dark:hover:bg-white/5 cursor-pointer"
+                            >
+                              <Wallet className="h-3.5 w-3.5" /> Payouts
+                            </button>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setProfileOpen(false);
+                              setSettingsSubTab('appearance');
+                              setTab('settings');
+                            }}
+                            className="mt-1 flex w-full items-center gap-2 rounded-xl px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:text-slate-200 dark:hover:bg-white/5 cursor-pointer"
+                          >
+                            <Palette className="h-3.5 w-3.5" /> Appearance &amp; Settings
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setProfileOpen(false);
+                              void signOutUser();
+                            }}
+                            className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-xs font-semibold text-rose-600 hover:bg-rose-50 dark:text-rose-400 dark:hover:bg-rose-950/30 cursor-pointer"
+                          >
+                            <LogOut className="h-3.5 w-3.5" /> Logout
+                          </button>
+                        </motion.div>
+                      )}
+                    </AnimatePresence>
+                  </div>
+                </div>
+              </div>
+            </header>
+
+            {/* ============================================================== */}
+            {/* TABLET ONLY (md to <lg): Single Top Sliding Pill Bar           */}
+            {/* ============================================================== */}
+            <nav className="hidden md:flex lg:hidden shrink-0 justify-center px-4 pt-3">
+              <div className="inline-flex items-center gap-1 overflow-x-auto no-scrollbar rounded-full border border-slate-200 bg-white p-1 shadow-sm dark:border-white/10 dark:bg-[#131c18]">
+                {TABLET_NAV_ITEMS.map((item) => {
+                  const active = tab === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => setTab(item.id)}
+                      className={`relative whitespace-nowrap rounded-full px-3.5 py-1.5 text-xs font-bold transition cursor-pointer ${
+                        active
+                          ? 'text-white'
+                          : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
+                      }`}
+                    >
+                      {active && (
+                        <motion.span
+                          layoutId="dg-tablet-pill"
+                          transition={{ type: 'spring', stiffness: 420, damping: 32 }}
+                          className="absolute inset-0 rounded-full dg-admin-accent-bg"
+                        />
+                      )}
+                      <span className="relative z-10">{item.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </nav>
+
+            {/* ============================================================== */}
+            {/* MAIN SCROLLABLE VIEWPORT                                       */}
+            {/* ============================================================== */}
+            <main className="dg-scroll-body px-4 sm:px-6 lg:px-8 pt-5 pb-[calc(88px+env(safe-area-inset-bottom))] md:pb-8 lg:pb-10">
+              <div className="mx-auto max-w-[1440px]">
+                <AnimatePresence mode="wait">
+                  {/* ---------------------- 1. DASHBOARD OVERVIEW ---------------------- */}
+                  {tab === 'overview' && (
+                    <motion.div
+                      key="tab-overview"
+                      initial={{ opacity: 0, y: 10 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      exit={{ opacity: 0, y: -6 }}
+                      transition={{ duration: 0.24, ease: [0.16, 1, 0.3, 1] }}
+                      className="space-y-5"
+                    >
+                      {/* Title & Actions Row */}
+                      <div className="flex flex-wrap items-center justify-between gap-3">
+                        <div>
+                          <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-slate-900 dark:text-white">
+                            Dashboard
+                          </h1>
+                          <p className="mt-0.5 text-sm text-slate-500 dark:text-slate-400">
+                            Monitor live Rewari orders, riders, shops &amp; KYC at a glance.
+                          </p>
+                        </div>
+
+                        <div className="flex items-center gap-2.5">
+                          <button
+                            type="button"
+                            onClick={() => setTab(metrics.pendingKyc > 0 ? 'kyc' : 'orders')}
+                            className="dg-admin-btn-primary inline-flex min-h-[40px] items-center gap-1.5 rounded-full px-4 text-xs font-bold cursor-pointer"
+                          >
+                            <ShieldCheck className="h-3.5 w-3.5" />
+                            {metrics.pendingKyc > 0
+                              ? `Review KYC (${metrics.pendingKyc})`
+                              : 'View Live Orders'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={handleExportCsv}
+                            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-full border border-slate-200 bg-white px-4 text-xs font-bold text-slate-800 transition hover:bg-slate-50 dark:border-white/10 dark:bg-[#131c18] dark:text-white dark:hover:bg-white/5 cursor-pointer"
+                          >
+                            <Download className="h-3.5 w-3.5" />
+                            Export CSV
+                          </button>
+                        </div>
+                      </div>
+
+                      {/* 4 KPI Bento Row (Card 1 solid Forest Emerald hero!) */}
+                      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+                        <button
+                          type="button"
+                          onClick={() => setTab('orders')}
+                          className="dg-admin-hero-card group rounded-3xl p-5 text-left transition hover:scale-[1.01] cursor-pointer"
+                        >
+                          <div className="flex items-start justify-between">
+                            <span className="text-sm font-semibold text-white/90">
+                              Total Orders
+                            </span>
+                            <span className="keep-light flex h-8 w-8 items-center justify-center rounded-full bg-white text-slate-900 transition group-hover:rotate-12">
+                              <ArrowUpRight className="h-4 w-4" />
+                            </span>
+                          </div>
+                          <p className="mt-4 text-4xl font-extrabold tracking-tight tabular-nums leading-none">
+                            {metrics.totalOrders}
+                          </p>
+                          <p className="mt-3 text-xs font-medium text-white/80 font-mono tabular-nums">
+                            {formatINR(metrics.totalRevenue)} prepaid revenue
+                          </p>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setTeamRoleTab('riders');
+                            setTab('team');
+                          }}
+                          className="dg-admin-surface group rounded-3xl p-5 text-left transition hover:border-slate-300 dark:hover:border-white/20 cursor-pointer"
+                        >
+                          <div className="flex items-start justify-between">
+                            <span className="text-sm font-semibold text-slate-700 dark:text-slate-300">
+                              Active Riders
+                            </span>
+                            <span className="flex h-8 w-8 items-center justify-center rounded-full border border-slate-200 text-slate-700 transition group-hover:bg-slate-50 dark:border-white/15 dark:text-white">
+                              <ArrowUpRight className="h-4 w-4" />
+                            </span>
+                          </div>
+                          <p className="mt-4 text-4xl font-extrabold tracking-tight text-slate-900 dark:text-white tabular-nums leading-none">
+                            {metrics.onlineRiders}
+                          </p>
+                          <p className="mt-3 text-xs font-medium text-slate-500 dark:text-slate-400 tabular-nums">
+                            {metrics.totalRiders} total · {metrics.offlineRiders} offline
+                          </p>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setTeamRoleTab('shops');
+                            setTab('team');
+                          }}
+                          className="dg-admin-surface group rounded-3xl p-5 text-left transition hover:border-slate-300 dark:hover:border-white/20 cursor-pointer"
+                        >
+                          <div className="flex items-start justify-between">
+                            <span className="text-sm font-semibold text-slate-700 dark:text-slate-300">
+                              Open Shops
+                            </span>
+                            <span className="flex h-8 w-8 items-center justify-center rounded-full border border-slate-200 text-slate-700 transition group-hover:bg-slate-50 dark:border-white/15 dark:text-white">
+                              <ArrowUpRight className="h-4 w-4" />
+                            </span>
+                          </div>
+                          <p className="mt-4 text-4xl font-extrabold tracking-tight text-slate-900 dark:text-white tabular-nums leading-none">
+                            {metrics.onlineShops}
+                          </p>
+                          <p className="mt-3 text-xs font-medium text-slate-500 dark:text-slate-400 tabular-nums">
+                            {metrics.totalShops} registered shops
+                          </p>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => setTab('kyc')}
+                          className={`dg-admin-surface group rounded-3xl p-5 text-left transition hover:border-slate-300 dark:hover:border-white/20 cursor-pointer ${
+                            metrics.pendingKyc > 0 ? 'ring-1 ring-amber-400/60' : ''
+                          }`}
+                        >
+                          <div className="flex items-start justify-between">
+                            <span className="text-sm font-semibold text-slate-700 dark:text-slate-300">
+                              Pending KYC
+                            </span>
+                            <span className="flex h-8 w-8 items-center justify-center rounded-full border border-slate-200 text-slate-700 transition group-hover:bg-slate-50 dark:border-white/15 dark:text-white">
+                              <ArrowUpRight className="h-4 w-4" />
+                            </span>
+                          </div>
+                          <p
+                            className={`mt-4 text-4xl font-extrabold tracking-tight tabular-nums leading-none ${
+                              metrics.pendingKyc > 0
+                                ? 'text-amber-600 dark:text-amber-400'
+                                : 'text-slate-900 dark:text-white'
+                            }`}
+                          >
+                            {metrics.pendingKyc}
+                          </p>
+                          <p className="mt-3 text-xs font-medium text-slate-500 dark:text-slate-400 tabular-nums">
+                            {metrics.pendingRiders} riders · {metrics.pendingShops} shops
+                          </p>
+                        </button>
+                      </div>
+
+                      {/* Middle Bento Row (5 / 4 / 3 matching video) */}
+                      <div className="grid grid-cols-1 gap-4 lg:grid-cols-12 items-stretch">
+                        <div className="lg:col-span-5">
+                          <OrderAnalyticsBars orders={orders} />
+                        </div>
+
+                        {/* Reminders / Priority Action Card */}
+                        <div className="dg-admin-surface rounded-3xl p-5 lg:col-span-4 flex flex-col justify-between">
+                          <div>
+                            <h3 className="text-base font-bold text-slate-900 dark:text-white tracking-tight">
+                              Reminders
+                            </h3>
+                            {pendingRidersList[0] ? (
+                              <div className="mt-4 space-y-2">
+                                <p className="text-lg font-extrabold leading-snug text-slate-900 dark:text-white">
+                                  Verify Rider KYC: {pendingRidersList[0].name}
+                                </p>
+                                <p className="text-xs text-slate-500 dark:text-slate-400">
+                                  Vehicle: {pendingRidersList[0].vehicle} · {pendingRidersList[0].area}
+                                </p>
+                              </div>
+                            ) : pendingShopsList[0] ? (
+                              <div className="mt-4 space-y-2">
+                                <p className="text-lg font-extrabold leading-snug text-slate-900 dark:text-white">
+                                  Approve Shop KYC: {pendingShopsList[0].name}
+                                </p>
+                                <p className="text-xs text-slate-500 dark:text-slate-400">
+                                  Category: {pendingShopsList[0].category}
+                                </p>
+                              </div>
+                            ) : (
+                              <div className="mt-4 space-y-2">
+                                <p className="text-lg font-extrabold leading-snug text-slate-900 dark:text-white">
+                                  All Partner KYCs Verified
+                                </p>
+                                <p className="text-xs text-slate-500 dark:text-slate-400">
+                                  {metrics.activeOrders} active orders running smoothly right now.
+                                </p>
+                              </div>
+                            )}
+                          </div>
+
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (pendingRidersList[0]) {
+                                openProfile({ kind: 'rider', data: pendingRidersList[0] });
+                              } else if (pendingShopsList[0]) {
+                                openProfile({ kind: 'shop', data: pendingShopsList[0] });
+                              } else {
+                                setTab('calendar');
+                              }
+                            }}
+                            className="dg-admin-btn-primary mt-5 inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-full text-xs font-bold cursor-pointer"
+                          >
+                            {pendingRidersList[0] || pendingShopsList[0]
+                              ? 'Open Profile & Verify'
+                              : 'Open Calendar'}
+                          </button>
+                        </div>
+
+                        {/* Recent Queue Card */}
+                        <div className="dg-admin-surface rounded-3xl p-5 lg:col-span-3 flex flex-col">
+                          <div className="flex items-center justify-between gap-2 mb-3">
+                            <h3 className="text-base font-bold text-slate-900 dark:text-white tracking-tight">
+                              Recent Orders
+                            </h3>
+                            <button
+                              type="button"
+                              onClick={() => setTab('orders')}
+                              className="rounded-full border border-slate-200 px-2.5 py-1 text-[11px] font-bold text-slate-700 hover:bg-slate-50 dark:border-white/10 dark:text-slate-300 cursor-pointer"
+                            >
+                              + All
+                            </button>
+                          </div>
+
+                          {orders.length === 0 ? (
+                            <p className="my-auto text-center text-xs text-slate-400 py-8">
+                              No orders placed yet.
+                            </p>
+                          ) : (
+                            <div className="space-y-2.5 flex-1">
+                              {orders.slice(0, 4).map((o) => (
+                                <button
+                                  key={o.id}
+                                  type="button"
+                                  onClick={() => setTab('orders')}
+                                  className="flex w-full items-center gap-2.5 rounded-xl p-1.5 text-left transition hover:bg-slate-50 dark:hover:bg-white/5 cursor-pointer"
+                                >
+                                  <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg dg-admin-accent-soft">
+                                    <ClipboardList className="h-3.5 w-3.5" />
+                                  </span>
+                                  <div className="min-w-0 flex-1">
+                                    <p className="truncate text-xs font-bold text-slate-900 dark:text-white">
+                                      #{o.orderNumber} · {o.shopName}
+                                    </p>
+                                    <p className="truncate text-[10px] text-slate-500 tabular-nums">
+                                      {formatINR(o.totalAmount)} · {formatTime(o.createdAt)}
+                                    </p>
+                                  </div>
+                                </button>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+
+                      {/* Bottom Bento Row (5 / 4 / 3 matching video) */}
+                      <div className="grid grid-cols-1 gap-4 lg:grid-cols-12 items-stretch">
+                        {/* Team Collaboration / Partner Roster (clickable → Profile Drawer!) */}
+                        <div className="dg-admin-surface rounded-3xl p-5 lg:col-span-5 flex flex-col">
+                          <div className="flex items-center justify-between gap-2 mb-3.5">
+                            <h3 className="text-base font-bold text-slate-900 dark:text-white tracking-tight">
+                              Team &amp; Partners
+                            </h3>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setTeamRoleTab('ALL');
+                                setTab('team');
+                              }}
+                              className="rounded-full border border-slate-200 px-3 py-1 text-[11px] font-bold text-slate-700 hover:bg-slate-50 dark:border-white/10 dark:text-slate-300 cursor-pointer"
+                            >
+                              + Open Team
+                            </button>
+                          </div>
+
+                          {overviewRoster.length === 0 ? (
+                            <p className="my-auto py-8 text-center text-xs text-slate-400">
+                              Registered riders and shops appear here.
+                            </p>
+                          ) : (
+                            <div className="divide-y divide-slate-100 dark:divide-white/5 flex-1">
+                              {overviewRoster.map((item) => (
+                                <button
+                                  key={item.id}
+                                  type="button"
+                                  onClick={() => openProfile(item.target)}
+                                  className="flex w-full items-center gap-3 py-2.5 text-left transition hover:bg-slate-50/70 rounded-xl px-1.5 dark:hover:bg-white/[0.03] cursor-pointer"
+                                >
+                                  {item.avatar ? (
+                                    <img
+                                      src={item.avatar}
+                                      alt={item.name}
+                                      referrerPolicy="no-referrer"
+                                      className="h-9 w-9 rounded-full object-cover shrink-0"
+                                    />
+                                  ) : (
+                                    <div
+                                      className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-xs font-extrabold ${getAvatarTone(item.id)}`}
+                                    >
+                                      {getInitials(item.name)}
+                                    </div>
+                                  )}
+                                  <div className="min-w-0 flex-1">
+                                    <p className="truncate text-sm font-bold text-slate-900 dark:text-white">
+                                      {item.name}
+                                    </p>
+                                    <p className="truncate text-[11px] text-slate-500 dark:text-slate-400">
+                                      {item.subtitle}
+                                    </p>
+                                  </div>
+                                  <span
+                                    className={`shrink-0 rounded-full px-2.5 py-0.5 text-[10px] font-bold ${
+                                      item.tone === 'emerald'
+                                        ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
+                                        : item.tone === 'amber'
+                                          ? 'bg-amber-50 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300'
+                                          : item.tone === 'rose'
+                                            ? 'bg-rose-50 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300'
+                                            : 'bg-slate-100 text-slate-600 dark:bg-white/10 dark:text-slate-300'
+                                    }`}
+                                  >
+                                    {item.status}
+                                  </span>
+                                </button>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+
+                        {/* Semi-circular Order Progress Gauge */}
+                        <div className="lg:col-span-4">
+                          <FulfillmentGauge
+                            delivered={metrics.deliveredOrders}
+                            inProgress={metrics.inProgressOrders}
+                            pending={metrics.placedPending}
+                          />
+                        </div>
+
+                        {/* Dark Wavy Live Shift Time Tracker */}
+                        <div className="lg:col-span-3">
+                          <ShiftTimerCard />
+                        </div>
+                      </div>
+                    </motion.div>
+                  )}
+
+                  {/* ---------------------- 2. LIVE ORDERS KANBAN ---------------------- */}
+                  {tab === 'orders' && (
+                    <AdminOrdersKanban
+                      key="tab-orders"
+                      orders={orders}
+                      shops={shops}
+                      riders={riders}
+                      onOpenProfile={openProfile}
+                    />
+                  )}
+
+                  {/* ---------------------- 3. CALENDAR VIEW ---------------------- */}
+                  {tab === 'calendar' && (
+                    <AdminCalendarView
+                      key="tab-calendar"
+                      orders={orders}
+                      riders={riders}
+                      shops={shops}
+                      customers={customers}
+                      weekStart={weekStart}
+                      onOpenProfile={openProfile}
+                      onOpenOrders={() => setTab('orders')}
+                    />
+                  )}
+
+                  {/* ---------------------- 4. ANALYTICS VIEW ---------------------- */}
+                  {tab === 'analytics' && (
+                    <motion.div
+                      key="tab-analytics"
+                      initial={{ opacity: 0, y: 10 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      exit={{ opacity: 0, y: -6 }}
+                      transition={{ duration: 0.24 }}
+                      className="space-y-5"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-3">
+                        <div>
+                          <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-slate-900 dark:text-white">
+                            Analytics
+                          </h1>
+                          <p className="mt-0.5 text-sm text-slate-500 dark:text-slate-400">
+                            Order throughput, fulfillment ratio, and revenue breakdown.
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={handleExportCsv}
+                          className="inline-flex min-h-[40px] items-center gap-1.5 rounded-full border border-slate-200 bg-white px-4 text-xs font-bold text-slate-800 hover:bg-slate-50 dark:border-white/10 dark:bg-[#131c18] dark:text-white cursor-pointer"
+                        >
+                          <Download className="h-3.5 w-3.5" /> Export CSV
+                        </button>
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-4 xl:grid-cols-4">
+                        <div className="dg-admin-surface rounded-2xl p-4 sm:p-5">
+                          <p className="text-xs font-semibold text-slate-500">Total Revenue</p>
+                          <p className="mt-1.5 text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white font-mono tabular-nums">
+                            {formatINR(metrics.totalRevenue)}
+                          </p>
+                        </div>
+                        <div className="dg-admin-surface rounded-2xl p-4 sm:p-5">
+                          <p className="text-xs font-semibold text-slate-500">Orders Delivered</p>
+                          <p className="mt-1.5 text-2xl sm:text-3xl font-extrabold dg-admin-accent-text tabular-nums">
+                            {metrics.deliveredOrders}
+                          </p>
+                        </div>
+                        <div className="dg-admin-surface rounded-2xl p-4 sm:p-5">
+                          <p className="text-xs font-semibold text-slate-500">Completion Rate</p>
+                          <p className="mt-1.5 text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tabular-nums">
+                            {metrics.completionRate}%
+                          </p>
+                        </div>
+                        <div className="dg-admin-surface rounded-2xl p-4 sm:p-5">
+                          <p className="text-xs font-semibold text-slate-500">Avg Order Value</p>
+                          <p className="mt-1.5 text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white font-mono tabular-nums">
+                            {formatINR(metrics.avgOrder)}
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+                        <div className="lg:col-span-8">
+                          <ThroughputAreaChart orders={orders} />
+                        </div>
+                        <div className="lg:col-span-4">
+                          <BreakdownDonutChart
+                            centerValue={String(metrics.totalOrders)}
+                            centerLabel="Total Orders"
+                            slices={[
+                              {
+                                label: 'Delivered',
+                                value: metrics.deliveredOrders,
+                                color: 'var(--dg-accent)',
+                              },
+                              {
+                                label: 'In Progress',
+                                value: metrics.inProgressOrders,
+                                color: '#0ea5e9',
+                              },
+                              {
+                                label: 'Placed',
+                                value: metrics.placedPending,
+                                color: '#f59e0b',
+                              },
+                              {
+                                label: 'Cancelled / Return',
+                                value: metrics.cancelledOrReturned,
+                                color: '#ef4444',
+                              },
+                            ]}
+                          />
+                        </div>
+                      </div>
+                    </motion.div>
+                  )}
+
+                  {/* ---------------------- 5. TEAM DIRECTORY ---------------------- */}
+                  {tab === 'team' && (
+                    <AdminTeamView
+                      key="tab-team"
+                      riders={riders}
+                      shops={shops}
+                      customers={customers}
+                      orders={orders}
+                      riderKycMap={riderKycMap}
+                      shopKycMap={shopKycMap}
+                      onTheWayRiderIds={onTheWayRiderIds}
+                      roleTab={teamRoleTab}
+                      onChangeRoleTab={setTeamRoleTab}
+                      onOpenProfile={openProfile}
+                    />
+                  )}
+
+                  {/* ---------------------- 6. KYC QUEUE ---------------------- */}
+                  {tab === 'kyc' && (
+                    <motion.div
+                      key="tab-kyc"
+                      initial={{ opacity: 0, y: 10 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      exit={{ opacity: 0, y: -6 }}
+                      transition={{ duration: 0.24 }}
+                      className="space-y-5"
+                    >
+                      <div>
+                        <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-slate-900 dark:text-white">
+                          KYC Verification Queue
+                        </h1>
+                        <p className="mt-0.5 text-sm text-slate-500 dark:text-slate-400">
+                          Review submitted Aadhaar, PAN, RC, License, and FSSAI documents.
+                        </p>
+                      </div>
+
+                      {metrics.pendingKyc === 0 ? (
+                        <div className="dg-admin-surface rounded-3xl py-16 text-center px-4">
+                          <CheckCircle2 className="mx-auto h-10 w-10 dg-admin-accent-text" />
+                          <p className="mt-3 text-base font-extrabold text-slate-900 dark:text-white">
+                            All KYC submissions are reviewed
+                          </p>
+                          <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                            New rider and shop signups appear here automatically.
+                          </p>
+                        </div>
+                      ) : (
+                        <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+                          {pendingRidersList.map((rider) => {
+                            const kyc = riderKycMap[rider.uid];
+                            return (
+                              <div
+                                key={`kyc-r-${rider.uid}`}
+                                className="dg-admin-surface rounded-3xl p-5 space-y-4"
+                              >
+                                <div className="flex items-start justify-between gap-3">
+                                  <div>
+                                    <span className="text-[11px] font-bold text-amber-600 dark:text-amber-400">
+                                      Rider KYC · Pending
+                                    </span>
+                                    <h3 className="text-lg font-extrabold text-slate-900 dark:text-white">
+                                      {rider.name}
+                                    </h3>
+                                    <p className="text-xs text-slate-500">
+                                      {rider.vehicle} · {rider.area}
+                                      {kyc?.phone ? ` · ${kyc.phone}` : ''}
+                                    </p>
+                                  </div>
+                                  <button
+                                    type="button"
+                                    onClick={() => openProfile({ kind: 'rider', data: rider })}
+                                    className="rounded-full border border-slate-200 px-3 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-50 dark:border-white/10 dark:text-slate-200 cursor-pointer"
+                                  >
+                                    Profile
+                                  </button>
+                                </div>
+                                <div className="flex gap-2">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      void setRiderApprovalStatus(rider.uid, 'APPROVED')
+                                        .then(() => notify(`${rider.name} approved live!`, 'success'))
+                                        .catch(() => notify('Approval failed', 'error'))
+                                    }
+                                    className="flex-1 dg-admin-btn-primary min-h-[40px] rounded-xl text-xs font-bold cursor-pointer"
+                                  >
+                                    Approve Live
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setConfirmAction({
+                                        title: `Reject ${rider.name}?`,
+                                        message: 'Rider ko turant "KYC Rejected" notice milega.',
+                                        confirmLabel: 'Reject KYC',
+                                        tone: 'warn',
+                                        onConfirm: async () => {
+                                          await setRiderApprovalStatus(rider.uid, 'REJECTED');
+                                          notify(`${rider.name} rejected.`, 'info');
+                                        },
+                                      })
+                                    }
+                                    className="flex-1 min-h-[40px] rounded-xl border border-rose-200 bg-rose-50 text-xs font-bold text-rose-700 hover:bg-rose-100 dark:border-rose-500/35 dark:bg-rose-950/40 dark:text-rose-300 cursor-pointer"
+                                  >
+                                    Reject
+                                  </button>
+                                </div>
+                              </div>
+                            );
+                          })}
+
+                          {pendingShopsList.map((shop) => {
+                            const kyc = shopKycMap[shop.id];
+                            return (
+                              <div
+                                key={`kyc-s-${shop.id}`}
+                                className="dg-admin-surface rounded-3xl p-5 space-y-4"
+                              >
+                                <div className="flex items-start justify-between gap-3">
+                                  <div>
+                                    <span className="text-[11px] font-bold text-amber-600 dark:text-amber-400">
+                                      Shop KYC · Pending
+                                    </span>
+                                    <h3 className="text-lg font-extrabold text-slate-900 dark:text-white">
+                                      {shop.name}
+                                    </h3>
+                                    <p className="text-xs text-slate-500">
+                                      {shop.category} · {shop.address}
+                                      {kyc?.phone ? ` · ${kyc.phone}` : ''}
+                                    </p>
+                                  </div>
+                                  <button
+                                    type="button"
+                                    onClick={() => openProfile({ kind: 'shop', data: shop })}
+                                    className="rounded-full border border-slate-200 px-3 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-50 dark:border-white/10 dark:text-slate-200 cursor-pointer"
+                                  >
+                                    Profile
+                                  </button>
+                                </div>
+                                <div className="flex gap-2">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      void setShopApprovalStatus(shop.id, 'APPROVED')
+                                        .then(() => notify(`${shop.name} approved live!`, 'success'))
+                                        .catch(() => notify('Approval failed', 'error'))
+                                    }
+                                    className="flex-1 dg-admin-btn-primary min-h-[40px] rounded-xl text-xs font-bold cursor-pointer"
+                                  >
+                                    Approve Live
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setConfirmAction({
+                                        title: `Reject ${shop.name}?`,
+                                        message: 'Shopkeeper ko turant "KYC Rejected" notice milega.',
+                                        confirmLabel: 'Reject KYC',
+                                        tone: 'warn',
+                                        onConfirm: async () => {
+                                          await setShopApprovalStatus(shop.id, 'REJECTED');
+                                          notify(`${shop.name} rejected.`, 'info');
+                                        },
+                                      })
+                                    }
+                                    className="flex-1 min-h-[40px] rounded-xl border border-rose-200 bg-rose-50 text-xs font-bold text-rose-700 hover:bg-rose-100 dark:border-rose-500/35 dark:bg-rose-950/40 dark:text-rose-300 cursor-pointer"
+                                  >
+                                    Reject
+                                  </button>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </motion.div>
+                  )}
+
+                  {/* ---------------------- 7. PAYOUTS ---------------------- */}
+                  {tab === 'payouts' && (
+                    <motion.div
+                      key="tab-payouts"
+                      initial={{ opacity: 0, y: 10 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      exit={{ opacity: 0, y: -6 }}
+                      transition={{ duration: 0.24 }}
+                      className="space-y-5"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-3">
+                        <div>
+                          <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-slate-900 dark:text-white">
+                            Payouts
+                          </h1>
+                          <p className="mt-0.5 text-sm text-slate-500 dark:text-slate-400">
+                            Settle completed shop subtotals and rider delivery earnings.
+                          </p>
+                        </div>
+
+                        <div className="inline-flex rounded-xl border border-slate-200 bg-white p-1 dark:border-white/10 dark:bg-[#131c18]">
+                          <button
+                            type="button"
+                            onClick={() => setPayoutSubTab('shops')}
+                            className={`rounded-lg px-4 py-1.5 text-xs font-bold transition cursor-pointer ${
+                              payoutSubTab === 'shops'
+                                ? 'dg-admin-accent-bg'
+                                : 'text-slate-600 dark:text-slate-400'
+                            }`}
+                          >
+                            Shops
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setPayoutSubTab('riders')}
+                            className={`rounded-lg px-4 py-1.5 text-xs font-bold transition cursor-pointer ${
+                              payoutSubTab === 'riders'
+                                ? 'dg-admin-accent-bg'
+                                : 'text-slate-600 dark:text-slate-400'
+                            }`}
+                          >
+                            Riders
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="dg-admin-surface rounded-3xl overflow-hidden divide-y divide-slate-100 dark:divide-white/5">
+                        {payoutSubTab === 'shops'
+                          ? shopPayoutRows.map(({ shop, orderCount, unpaidOrders, dueAmount }) => (
+                              <div
+                                key={shop.id}
+                                className="flex flex-wrap items-center justify-between gap-3 p-4 sm:p-5"
+                              >
+                                <button
+                                  type="button"
+                                  onClick={() => openProfile({ kind: 'shop', data: shop })}
+                                  className="text-left cursor-pointer"
+                                >
+                                  <p className="text-sm font-bold text-slate-900 dark:text-white hover:underline">
+                                    {shop.name}
+                                  </p>
+                                  <p className="text-xs text-slate-500">
+                                    {orderCount} delivered · UPI: {shop.upiId || 'Not set'}
+                                  </p>
+                                </button>
+                                <div className="flex items-center gap-3">
+                                  <span className="font-mono text-sm font-extrabold text-slate-900 dark:text-white tabular-nums">
+                                    {formatINR(dueAmount)}
+                                  </span>
+                                  {dueAmount > 0 ? (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        void markOrdersShopPayoutPaid(unpaidOrders)
+                                          .then(() =>
+                                            notify(`Settled ${shop.name} payout!`, 'success')
+                                          )
+                                          .catch(() => notify('Settlement failed', 'error'))
+                                      }
+                                      className="dg-admin-btn-primary rounded-xl px-3.5 py-2 text-xs font-bold cursor-pointer"
+                                    >
+                                      Mark Paid
+                                    </button>
+                                  ) : (
+                                    <span className="text-xs font-bold text-emerald-600 dark:text-emerald-400">
+                                      Settled
+                                    </span>
+                                  )}
+                                </div>
+                              </div>
+                            ))
+                          : riderPayoutRows.map(
+                              ({ rider, completedTrips, unpaidOrders, dueAmount }) => (
+                                <div
+                                  key={rider.uid}
+                                  className="flex flex-wrap items-center justify-between gap-3 p-4 sm:p-5"
+                                >
+                                  <button
+                                    type="button"
+                                    onClick={() => openProfile({ kind: 'rider', data: rider })}
+                                    className="text-left cursor-pointer"
+                                  >
+                                    <p className="text-sm font-bold text-slate-900 dark:text-white hover:underline">
+                                      {rider.name}
+                                    </p>
+                                    <p className="text-xs text-slate-500">
+                                      {completedTrips} trips · {rider.vehicle}
+                                    </p>
+                                  </button>
+                                  <div className="flex items-center gap-3">
+                                    <span className="font-mono text-sm font-extrabold text-slate-900 dark:text-white tabular-nums">
+                                      {formatINR(dueAmount)}
+                                    </span>
+                                    {dueAmount > 0 ? (
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          void markOrdersRiderPayoutPaid(unpaidOrders)
+                                            .then(() =>
+                                              notify(`Settled ${rider.name} payout!`, 'success')
+                                            )
+                                            .catch(() => notify('Settlement failed', 'error'))
+                                        }
+                                        className="dg-admin-btn-primary rounded-xl px-3.5 py-2 text-xs font-bold cursor-pointer"
+                                      >
+                                        Mark Paid
+                                      </button>
+                                    ) : (
+                                      <span className="text-xs font-bold text-emerald-600 dark:text-emerald-400">
+                                        Settled
+                                      </span>
+                                    )}
+                                  </div>
+                                </div>
+                              )
+                            )}
+                      </div>
+                    </motion.div>
+                  )}
+
+                  {/* ---------------------- 8. SETTINGS (matching video 0:23–0:28) ---------------------- */}
+                  {tab === 'settings' && (
+                    <motion.div
+                      key="tab-settings"
+                      initial={{ opacity: 0, y: 10 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      exit={{ opacity: 0, y: -6 }}
+                      transition={{ duration: 0.24 }}
+                      className="space-y-5"
+                    >
+                      <div>
+                        <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-slate-900 dark:text-white">
+                          Settings
+                        </h1>
+                        <p className="mt-0.5 text-sm text-slate-500 dark:text-slate-400">
+                          Customize theme accent, calendar week start, delivery rates, and APK updates.
+                        </p>
+                      </div>
+
+                      <div className="grid grid-cols-1 gap-5 lg:grid-cols-12 items-start">
+                        {/* Left Vertical Sub-Nav */}
+                        <div className="dg-admin-surface rounded-3xl p-2 lg:col-span-3 flex lg:flex-col gap-1 overflow-x-auto no-scrollbar">
+                          {(
+                            [
+                              { id: 'appearance', label: 'Appearance', icon: Palette },
+                              { id: 'rates', label: 'Rates & Config', icon: SlidersHorizontal },
+                              { id: 'notifications', label: 'Notifications', icon: Bell },
+                              { id: 'releases', label: 'App Releases', icon: Smartphone },
+                              { id: 'profile', label: 'Profile', icon: UserCircle2 },
+                            ] as {
+                              id: SettingsSubTab;
+                              label: string;
+                              icon: React.ComponentType<{ className?: string }>;
+                            }[]
+                          ).map((sub) => {
+                            const Icon = sub.icon;
+                            const active = settingsSubTab === sub.id;
+                            return (
+                              <button
+                                key={sub.id}
+                                type="button"
+                                onClick={() => setSettingsSubTab(sub.id)}
+                                className={`flex items-center gap-2.5 whitespace-nowrap rounded-2xl px-3.5 py-2.5 text-xs font-bold transition cursor-pointer ${
+                                  active
+                                    ? 'dg-admin-accent-soft'
+                                    : 'text-slate-600 hover:bg-slate-50 dark:text-slate-400 dark:hover:bg-white/5'
+                                }`}
+                              >
+                                <Icon className="h-4 w-4 shrink-0" />
+                                {sub.label}
+                              </button>
+                            );
+                          })}
+                        </div>
+
+                        {/* Right Panel */}
+                        <div className="lg:col-span-9">
+                          {settingsSubTab === 'appearance' && (
+                            <div className="dg-admin-surface rounded-3xl p-6 space-y-6">
+                              <div>
+                                <h2 className="text-lg font-extrabold text-slate-900 dark:text-white">
+                                  Appearance
+                                </h2>
+                                <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                                  The accent re-tints the entire Admin console and is saved on this device.
+                                </p>
+                              </div>
+
+                              {/* Accent Swatches (matching video 0:25–0:27!) */}
+                              <div className="space-y-2.5">
+                                <p className="text-[11px] font-bold tracking-wider text-slate-400 uppercase">
+                                  Accent
+                                </p>
+                                <div className="flex flex-wrap gap-2.5">
+                                  {ACCENT_PRESETS.map((preset) => {
+                                    const active = accent === preset.id;
+                                    return (
+                                      <button
+                                        key={preset.id}
+                                        type="button"
+                                        onClick={() => changeAccent(preset.id)}
+                                        className={`inline-flex min-h-[44px] items-center gap-2.5 rounded-xl border px-3.5 text-xs font-bold transition cursor-pointer ${
+                                          active
+                                            ? 'border-slate-900 bg-slate-50 text-slate-900 dark:border-white dark:bg-white/10 dark:text-white shadow-sm'
+                                            : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-white/10 dark:bg-white/[0.02] dark:text-slate-300'
+                                        }`}
+                                      >
+                                        <span
+                                          className="flex h-5 w-5 items-center justify-center rounded-md"
+                                          style={{ backgroundColor: preset.swatch }}
+                                        >
+                                          {active && <Check className="h-3 w-3 text-white" />}
+                                        </span>
+                                        {preset.label}
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              </div>
+
+                              {/* Week starts on */}
+                              <div className="space-y-2.5">
+                                <p className="text-[11px] font-bold tracking-wider text-slate-400 uppercase">
+                                  Week Starts On
+                                </p>
+                                <div className="inline-flex rounded-full border border-slate-200 bg-slate-50 p-1 dark:border-white/10 dark:bg-white/5">
+                                  {(['sunday', 'monday'] as WeekStart[]).map((day) => (
+                                    <button
+                                      key={day}
+                                      type="button"
+                                      onClick={() => changeWeekStart(day)}
+                                      className={`rounded-full px-4 py-1.5 text-xs font-bold capitalize transition cursor-pointer ${
+                                        weekStart === day
+                                          ? 'dg-admin-accent-bg'
+                                          : 'text-slate-600 dark:text-slate-400'
+                                      }`}
+                                    >
+                                      {day}
+                                    </button>
+                                  ))}
+                                </div>
+                              </div>
+
+                              {/* Surface mode */}
+                              <div className="space-y-2.5 border-t border-slate-100 pt-5 dark:border-white/5">
+                                <p className="text-[11px] font-bold tracking-wider text-slate-400 uppercase">
+                                  Theme Mode
+                                </p>
+                                <div className="inline-flex rounded-full border border-slate-200 bg-slate-50 p-1 dark:border-white/10 dark:bg-white/5">
+                                  <button
+                                    type="button"
+                                    onClick={() => isDark && toggleTheme()}
+                                    className={`inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-xs font-bold transition cursor-pointer ${
+                                      !isDark ? 'dg-admin-accent-bg' : 'text-slate-400'
+                                    }`}
+                                  >
+                                    <Sun className="h-3.5 w-3.5" /> Light
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => !isDark && toggleTheme()}
+                                    className={`inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-xs font-bold transition cursor-pointer ${
+                                      isDark ? 'dg-admin-accent-bg' : 'text-slate-600'
+                                    }`}
+                                  >
+                                    <Moon className="h-3.5 w-3.5" /> Dark
+                                  </button>
+                                </div>
+                              </div>
+                            </div>
+                          )}
+
+                          {settingsSubTab === 'rates' && (
+                            <form
+                              onSubmit={(e) => void handleSaveRates(e)}
+                              className="dg-admin-surface rounded-3xl p-6 space-y-5"
+                            >
+                              <div>
+                                <h2 className="text-lg font-extrabold text-slate-900 dark:text-white">
+                                  Live Rider Rate Card
+                                </h2>
+                                <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                                  Changes sync immediately to Rider and Customer delivery calculations.
+                                </p>
+                              </div>
+
+                              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                                <label className="block">
+                                  <span className="text-xs font-bold text-slate-700 dark:text-slate-200">
+                                    Base Pay (₹)
+                                  </span>
+                                  <input
+                                    type="number"
+                                    min={0}
+                                    required
+                                    value={basePay}
+                                    onChange={(e) => setBasePay(e.target.value)}
+                                    className="mt-1.5 min-h-[44px] w-full rounded-xl border border-slate-200 bg-white px-3.5 font-mono text-sm font-bold text-slate-900 focus:border-[var(--dg-accent)] focus:outline-none dark:border-white/15 dark:bg-white/5 dark:text-white"
+                                  />
+                                </label>
+                                <label className="block">
+                                  <span className="text-xs font-bold text-slate-700 dark:text-slate-200">
+                                    Base Distance (km)
+                                  </span>
+                                  <input
+                                    type="number"
+                                    step="0.1"
+                                    min={0}
+                                    required
+                                    value={baseDistKm}
+                                    onChange={(e) => setBaseDistKm(e.target.value)}
+                                    className="mt-1.5 min-h-[44px] w-full rounded-xl border border-slate-200 bg-white px-3.5 font-mono text-sm font-bold text-slate-900 focus:border-[var(--dg-accent)] focus:outline-none dark:border-white/15 dark:bg-white/5 dark:text-white"
+                                  />
+                                </label>
+                                <label className="block">
+                                  <span className="text-xs font-bold text-slate-700 dark:text-slate-200">
+                                    Extra Per km Rate (₹)
+                                  </span>
+                                  <input
+                                    type="number"
+                                    min={0}
+                                    required
+                                    value={perKmRate}
+                                    onChange={(e) => setPerKmRate(e.target.value)}
+                                    className="mt-1.5 min-h-[44px] w-full rounded-xl border border-slate-200 bg-white px-3.5 font-mono text-sm font-bold text-slate-900 focus:border-[var(--dg-accent)] focus:outline-none dark:border-white/15 dark:bg-white/5 dark:text-white"
+                                  />
+                                </label>
+                                <label className="block">
+                                  <span className="text-xs font-bold text-slate-700 dark:text-slate-200">
+                                    Return Per km Rate (₹)
+                                  </span>
+                                  <input
+                                    type="number"
+                                    min={0}
+                                    required
+                                    value={returnPerKmRate}
+                                    onChange={(e) => setReturnPerKmRate(e.target.value)}
+                                    className="mt-1.5 min-h-[44px] w-full rounded-xl border border-slate-200 bg-white px-3.5 font-mono text-sm font-bold text-slate-900 focus:border-[var(--dg-accent)] focus:outline-none dark:border-white/15 dark:bg-white/5 dark:text-white"
+                                  />
+                                </label>
+                              </div>
+
+                              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 rounded-2xl border border-slate-100 bg-slate-50/70 p-4 text-xs dark:border-white/5 dark:bg-white/[0.03]">
+                                <div>
+                                  <p className="text-slate-500">Preview: 4 km Normal Delivery</p>
+                                  <p className="mt-0.5 text-lg font-extrabold font-mono text-slate-900 dark:text-white tabular-nums">
+                                    {formatINR(sampleDelivery.totalEarning)}
+                                  </p>
+                                </div>
+                                <div>
+                                  <p className="text-slate-500">Preview: 2 km + 2 km Return</p>
+                                  <p className="mt-0.5 text-lg font-extrabold font-mono text-slate-900 dark:text-white tabular-nums">
+                                    {formatINR(sampleReturn.totalEarning)}
+                                  </p>
+                                </div>
+                              </div>
+
+                              <button
+                                type="submit"
+                                disabled={savingRates}
+                                className="dg-admin-btn-primary inline-flex min-h-[46px] items-center justify-center rounded-xl px-6 text-xs font-bold disabled:opacity-50 cursor-pointer"
+                              >
+                                {savingRates ? 'Saving...' : 'Save Live Config'}
+                              </button>
+                            </form>
+                          )}
+
+                          {settingsSubTab === 'notifications' && <AdminNotificationsCard />}
+
+                          {settingsSubTab === 'releases' && <AppReleasesCard />}
+
+                          {settingsSubTab === 'profile' && (
+                            <div className="dg-admin-surface rounded-3xl p-6 space-y-5">
+                              <div className="flex items-center gap-4">
+                                {adminAvatar ? (
+                                  <img
+                                    src={adminAvatar}
+                                    alt={adminDisplay}
+                                    referrerPolicy="no-referrer"
+                                    className="h-16 w-16 rounded-full object-cover"
+                                  />
+                                ) : (
+                                  <div className="flex h-16 w-16 items-center justify-center rounded-full dg-admin-accent-bg text-xl font-extrabold">
+                                    {getInitials(adminDisplay)}
+                                  </div>
+                                )}
+                                <div>
+                                  <h2 className="text-lg font-extrabold text-slate-900 dark:text-white">
+                                    {adminDisplay}
+                                  </h2>
+                                  <p className="text-xs text-slate-500">{adminEmail}</p>
+                                </div>
+                              </div>
+                              <div className="border-t border-slate-100 pt-4 dark:border-white/5">
+                                <button
+                                  type="button"
+                                  onClick={() => void signOutUser()}
+                                  className="inline-flex min-h-[42px] items-center gap-2 rounded-xl border border-rose-200 bg-rose-50 px-5 text-xs font-bold text-rose-700 hover:bg-rose-100 dark:border-rose-500/35 dark:bg-rose-950/40 dark:text-rose-300 cursor-pointer"
+                                >
+                                  <LogOut className="h-4 w-4" /> Sign Out
+                                </button>
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    </motion.div>
+                  )}
+                </AnimatePresence>
+              </div>
+            </main>
+          </div>
+
+          {/* ================================================================ */}
+          {/* MOBILE ONLY (< md): Bottom Navigation Dock                       */}
+          {/* ================================================================ */}
+          <nav className="md:hidden fixed inset-x-3 bottom-[max(10px,env(safe-area-inset-bottom))] z-40">
+            <div className="flex items-center justify-around rounded-2xl border border-slate-200/90 bg-white/95 px-1.5 py-1.5 shadow-xl backdrop-blur-md dark:border-white/10 dark:bg-[#131c18]/95">
+              {MOBILE_DOCK_ITEMS.map((item) => {
+                const Icon = item.icon;
+                const active = tab === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => setTab(item.id)}
+                    className={`relative flex min-w-[54px] flex-col items-center justify-center gap-0.5 rounded-xl py-1.5 text-[10px] font-bold transition cursor-pointer ${
+                      active ? 'dg-admin-accent-text' : 'text-slate-400'
+                    }`}
+                  >
+                    <Icon className="h-[18px] w-[18px]" />
+                    <span>{item.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </nav>
+
+          {/* ================================================================ */}
+          {/* SLIDE-OVER PROFILE DETAIL DRAWER (matching video 0:13–0:14)      */}
+          {/* ================================================================ */}
+          <AdminProfileDrawer
+            target={liveProfileTarget}
+            orders={orders}
+            riderKycMap={riderKycMap}
+            shopKycMap={shopKycMap}
+            onTheWayRiderIds={onTheWayRiderIds}
+            onClose={() => setProfileTarget(null)}
+            onOpenLightbox={(src, title) => setLightbox({ src, title })}
+            onRequestConfirm={(action) => setConfirmAction(action)}
+          />
+
+          {/* ================================================================ */}
+          {/* GLOBAL SEARCH MODAL (⌘F / Ctrl+F)                                */}
+          {/* ================================================================ */}
+          {typeof document !== 'undefined' &&
+            createPortal(
+              <AnimatePresence>
+                {searchOpen && (
+                  <div
+                    key="admin-search-modal"
+                    className="fixed inset-0 z-[130] flex items-start justify-center px-4 pt-20"
+                    role="dialog"
+                    aria-modal="true"
+                  >
+                    <motion.div
+                      initial={{ opacity: 0 }}
+                      animate={{ opacity: 1 }}
+                      exit={{ opacity: 0 }}
+                      onClick={() => setSearchOpen(false)}
+                      className="absolute inset-0 bg-slate-950/35 backdrop-blur-xs"
+                    />
+                    <motion.div
+                      initial={{ opacity: 0, y: -12, scale: 0.97 }}
+                      animate={{ opacity: 1, y: 0, scale: 1 }}
+                      exit={{ opacity: 0, y: -8, scale: 0.97 }}
+                      transition={{ duration: 0.16 }}
+                      className="relative z-10 w-full max-w-lg rounded-3xl border border-slate-200 bg-white p-4 shadow-2xl dark:border-white/10 dark:bg-[#131c18]"
+                    >
+                      <div className="flex items-center gap-2 border-b border-slate-100 pb-3 dark:border-white/10">
+                        <Search className="h-4 w-4 text-slate-400" />
+                        <input
+                          ref={searchInputRef}
+                          type="text"
+                          value={searchQuery}
+                          onChange={(e) => setSearchQuery(e.target.value)}
+                          placeholder="Search orders, riders, shops, customers..."
+                          className="w-full bg-transparent text-sm font-semibold text-slate-900 placeholder:text-slate-400 focus:outline-none dark:text-white"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setSearchOpen(false)}
+                          className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 dark:hover:bg-white/10 cursor-pointer"
+                        >
+                          <X className="h-4 w-4" />
+                        </button>
+                      </div>
+
+                      <div className="mt-3 max-h-80 overflow-y-auto space-y-2">
+                        {!searchQuery.trim() ? (
+                          <p className="py-8 text-center text-xs text-slate-400">
+                            Type a name, phone number, shop, or order #.
+                          </p>
+                        ) : (
+                          <>
+                            {searchResults.riders.map((r) => (
+                              <button
+                                key={`sr-r-${r.uid}`}
+                                type="button"
+                                onClick={() => {
+                                  setSearchOpen(false);
+                                  openProfile({ kind: 'rider', data: r });
+                                }}
+                                className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left hover:bg-slate-50 dark:hover:bg-white/5 cursor-pointer"
+                              >
+                                <Bike className="h-4 w-4 dg-admin-accent-text" />
+                                <span className="text-xs font-bold text-slate-900 dark:text-white">
+                                  {r.name}
+                                </span>
+                                <span className="ml-auto text-[11px] text-slate-400">Rider</span>
+                              </button>
+                            ))}
+                            {searchResults.shops.map((s) => (
+                              <button
+                                key={`sr-s-${s.id}`}
+                                type="button"
+                                onClick={() => {
+                                  setSearchOpen(false);
+                                  openProfile({ kind: 'shop', data: s });
+                                }}
+                                className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left hover:bg-slate-50 dark:hover:bg-white/5 cursor-pointer"
+                              >
+                                <Store className="h-4 w-4 dg-admin-accent-text" />
+                                <span className="text-xs font-bold text-slate-900 dark:text-white">
+                                  {s.name}
+                                </span>
+                                <span className="ml-auto text-[11px] text-slate-400">Shop</span>
+                              </button>
+                            ))}
+                            {searchResults.customers.map((c) => (
+                              <button
+                                key={`sr-c-${c.uid}`}
+                                type="button"
+                                onClick={() => {
+                                  setSearchOpen(false);
+                                  openProfile({ kind: 'customer', data: c });
+                                }}
+                                className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left hover:bg-slate-50 dark:hover:bg-white/5 cursor-pointer"
+                              >
+                                <Users className="h-4 w-4 dg-admin-accent-text" />
+                                <span className="text-xs font-bold text-slate-900 dark:text-white">
+                                  {c.name || c.phone}
+                                </span>
+                                <span className="ml-auto text-[11px] text-slate-400">Customer</span>
+                              </button>
+                            ))}
+                            {searchResults.orders.map((o) => (
+                              <button
+                                key={`sr-o-${o.id}`}
+                                type="button"
+                                onClick={() => {
+                                  setSearchOpen(false);
+                                  setTab('orders');
+                                }}
+                                className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left hover:bg-slate-50 dark:hover:bg-white/5 cursor-pointer"
+                              >
+                                <ClipboardList className="h-4 w-4 dg-admin-accent-text" />
+                                <span className="text-xs font-bold text-slate-900 dark:text-white">
+                                  #{o.orderNumber} · {o.shopName}
+                                </span>
+                                <span className="ml-auto font-mono text-[11px] text-slate-400">
+                                  {formatINR(o.totalAmount)}
+                                </span>
+                              </button>
+                            ))}
+                          </>
+                        )}
+                      </div>
+                    </motion.div>
+                  </div>
+                )}
+              </AnimatePresence>,
+              document.body
+            )}
+
+          {/* ================================================================ */}
+          {/* IN-APP CONFIRMATION MODAL (No window.confirm!)                   */}
+          {/* ================================================================ */}
+          {typeof document !== 'undefined' &&
+            createPortal(
+              <AnimatePresence>
+                {confirmAction && (
+                  <div
+                    key="admin-confirm-modal"
+                    className="fixed inset-0 z-[140] flex items-center justify-center px-4"
+                    role="alertdialog"
+                    aria-modal="true"
+                  >
+                    <motion.div
+                      initial={{ opacity: 0 }}
+                      animate={{ opacity: 1 }}
+                      exit={{ opacity: 0 }}
+                      onClick={() => !confirmBusy && setConfirmAction(null)}
+                      className="absolute inset-0 bg-slate-950/40 backdrop-blur-xs"
+                    />
+                    <motion.div
+                      initial={{ opacity: 0, scale: 0.95 }}
+                      animate={{ opacity: 1, scale: 1 }}
+                      exit={{ opacity: 0, scale: 0.95 }}
+                      transition={{ duration: 0.16 }}
+                      className="relative z-10 w-full max-w-sm rounded-3xl border border-slate-200 bg-white p-6 shadow-2xl dark:border-white/10 dark:bg-[#131c18] space-y-4"
+                    >
+                      <h3 className="text-lg font-extrabold text-slate-900 dark:text-white">
+                        {confirmAction.title}
+                      </h3>
+                      <p className="text-xs leading-relaxed text-slate-600 dark:text-slate-300">
+                        {confirmAction.message}
+                      </p>
+                      <div className="flex gap-2.5 pt-1">
+                        <button
+                          type="button"
+                          disabled={confirmBusy}
+                          onClick={() => setConfirmAction(null)}
+                          className="flex-1 min-h-[42px] rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-700 hover:bg-slate-50 dark:border-white/10 dark:bg-white/5 dark:text-slate-200 cursor-pointer"
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="button"
+                          disabled={confirmBusy}
+                          onClick={() => {
+                            setConfirmBusy(true);
+                            void confirmAction
+                              .onConfirm()
+                              .then(() => setConfirmAction(null))
+                              .catch(() => notify('Action failed. Try again.', 'error'))
+                              .finally(() => setConfirmBusy(false));
+                          }}
+                          className={`flex-1 min-h-[42px] rounded-xl text-xs font-bold text-white cursor-pointer disabled:opacity-50 ${
+                            confirmAction.tone === 'danger' ? 'dg-rose-cta' : 'bg-amber-600 hover:bg-amber-700'
+                          }`}
+                        >
+                          {confirmBusy ? 'Working...' : confirmAction.confirmLabel}
+                        </button>
+                      </div>
+                    </motion.div>
+                  </div>
+                )}
+              </AnimatePresence>,
+              document.body
+            )}
+
+          {lightbox && (
+            <ImageLightbox
+              src={lightbox.src}
+              title={lightbox.title}
+              onClose={() => setLightbox(null)}
+            />
+          )}
+        </div>
+      </div>
+    </MotionConfig>
+  );
+};

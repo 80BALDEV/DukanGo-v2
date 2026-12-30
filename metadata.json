@@ -1,0 +1,8 @@
+{
+  "name": "Remix DukanGo",
+  "description": "Hyperlocal delivery platform for Rewari, Haryana connecting customers, local shops, and riders with dual-OTP verification and live tracking.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
