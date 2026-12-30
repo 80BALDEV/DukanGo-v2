@@ -77,6 +77,19 @@ service cloud.firestore {
       return cat in ['Kirana', 'Garments', 'Handloom', 'General Store', 'Food', 'Medical'];
     }
 
+    function isValidMainShopCategory(cat) {
+      return cat in [
+        'Kirana & Daily Needs',
+        'Vegetables & Fruits',
+        'Snacks & Drinks',
+        'Bakery & Sweets',
+        'Garments & Handloom',
+        'Medical & Pharmacy',
+        'Beauty & Personal Care',
+        'Household Essentials',
+      ];
+    }
+
     function isApprovedRider(uid) {
       return exists(/databases/$(database)/documents/riders/$(uid)) &&
         get(/databases/$(database)/documents/riders/$(uid)).data.approvalStatus == 'APPROVED';
@@ -209,7 +222,7 @@ service cloud.firestore {
     function isValidShop(data, shopId) {
       return data.keys().hasAll(['id', 'ownerUid', 'name', 'category', 'address', 'lat', 'lng', 'upiId', 'isOpen', 'approvalStatus', 'createdAt', 'updatedAt']) &&
         data.keys().hasOnly([
-          'id', 'ownerUid', 'name', 'category', 'address', 'landmark', 'lat', 'lng', 'image',
+          'id', 'ownerUid', 'name', 'category', 'shopCategory', 'address', 'landmark', 'lat', 'lng', 'image',
           'upiId', 'etaMinutes', 'rating', 'reviewCount', 'isOpen', 'approvalStatus',
           'storeSalePercent', 'storeSaleActive', 'offersDisabledByAdmin',
           'createdAt', 'updatedAt'
@@ -218,6 +231,7 @@ service cloud.firestore {
         isValidId(data.ownerUid) &&
         data.name is string && data.name.size() >= 2 && data.name.size() <= 120 &&
         isValidCategory(data.category) &&
+        (!('shopCategory' in data) || isValidMainShopCategory(data.shopCategory)) &&
         data.address is string && data.address.size() >= 3 && data.address.size() <= 260 &&
         isOptString(data, 'landmark', 160) &&
         isValidCoord(data.lat, data.lng) &&
@@ -274,7 +288,9 @@ service cloud.firestore {
       return data.keys().hasAll(['id', 'shopId', 'ownerUid', 'name', 'price', 'unit', 'inStock', 'createdAt', 'updatedAt']) &&
         data.keys().hasOnly([
           'id', 'shopId', 'ownerUid', 'name', 'description', 'price', 'mrp', 'offerDisabledByAdmin',
-          'unit', 'inStock', 'isPopular', 'veg', 'createdAt', 'updatedAt'
+          'unit', 'inStock', 'isPopular', 'veg',
+          'shopCategory', 'subCategory', 'childCategory', 'color', 'requiresRx', 'isEggless', 'imageUrl', 'variants',
+          'createdAt', 'updatedAt'
         ]) &&
         isValidId(data.id) && data.id == productId &&
         isValidId(data.shopId) &&
@@ -288,6 +304,14 @@ service cloud.firestore {
         data.inStock is bool &&
         isOptBool(data, 'isPopular') &&
         isOptBool(data, 'veg') &&
+        (!('shopCategory' in data) || isValidMainShopCategory(data.shopCategory)) &&
+        isOptString(data, 'subCategory', 80) &&
+        isOptString(data, 'childCategory', 80) &&
+        isOptString(data, 'color', 32) &&
+        isOptBool(data, 'requiresRx') &&
+        isOptBool(data, 'isEggless') &&
+        isOptImage(data, 'imageUrl', 90000) &&
+        (!('variants' in data) || (data.variants is list && data.variants.size() <= 15)) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -660,7 +684,7 @@ service cloud.firestore {
           (
             existing().ownerUid == request.auth.uid &&
             incoming().diff(existing()).affectedKeys().hasOnly([
-              'name', 'category', 'address', 'landmark', 'lat', 'lng', 'image', 'upiId',
+              'name', 'category', 'shopCategory', 'address', 'landmark', 'lat', 'lng', 'image', 'upiId',
               'etaMinutes', 'isOpen', 'storeSalePercent', 'storeSaleActive', 'updatedAt'
             ]) &&
             (!existing().get('offersDisabledByAdmin', false) || !incoming().get('storeSaleActive', false))
@@ -669,7 +693,7 @@ service cloud.firestore {
             existing().ownerUid == request.auth.uid &&
             existing().approvalStatus == 'REJECTED' &&
             incoming().approvalStatus == 'PENDING_KYC' &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'category', 'address', 'landmark', 'lat', 'lng', 'image', 'upiId', 'etaMinutes', 'approvalStatus', 'updatedAt'])
+            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'category', 'shopCategory', 'address', 'landmark', 'lat', 'lng', 'image', 'upiId', 'etaMinutes', 'approvalStatus', 'updatedAt'])
           )
         );
       allow delete: if isAdmin();
@@ -719,7 +743,11 @@ service cloud.firestore {
         incoming().updatedAt == request.time && (
           isAdmin() || (
             existing().ownerUid == request.auth.uid &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'price', 'mrp', 'unit', 'inStock', 'isPopular', 'veg', 'updatedAt'])
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'description', 'price', 'mrp', 'unit', 'inStock', 'isPopular', 'veg',
+              'shopCategory', 'subCategory', 'childCategory', 'color', 'requiresRx', 'isEggless', 'imageUrl', 'variants',
+              'updatedAt'
+            ])
           )
         );
       allow delete: if isVerified() && isValidId(productId) && (existing().ownerUid == request.auth.uid || isAdmin());

@@ -9,6 +9,7 @@ import {
   MapPin,
   Minus,
   Package,
+  Pill,
   Plus,
   Search,
   ShoppingCart,
@@ -16,6 +17,15 @@ import {
   User,
 } from 'lucide-react';
 import { CATEGORY_IMAGES, REWARI_DEFAULT_COORDS, SHOP_CATEGORIES } from '../constants/categories';
+import {
+  buildCartItemKey,
+  calcPerUnitRate,
+  CATEGORY_GROUPS,
+  getEffectiveShopMainCategory,
+  getProductVariants,
+  getVariantDiscountPct,
+  MAIN_CATEGORIES,
+} from '../constants/catalogTree';
 import { ThemeToggleButton } from '../context/ThemeContext';
 import { useToast } from '../context/ToastContext';
 import { useAuth } from '../firebase/AuthContext';
@@ -30,7 +40,7 @@ import {
   subscribeMySupportTickets,
   subscribeRateCard,
 } from '../firebase/firestoreService';
-import { CartItem, RateCardConfig, ShopCategory } from '../types/domain';
+import { CartItem, MainShopCategory, ProductVariant, RateCardConfig, ShopCategory } from '../types/domain';
 import {
   CouponDoc,
   CustomerProfileDoc,
@@ -43,8 +53,10 @@ import { DEFAULT_MASTER_RATE_CARD } from '../utils/distanceFee';
 import { calcDistanceKm, formatINR, sanitizeUrl, sendLocalNotification } from '../utils/format';
 import { PhoneOtpLoginCard } from '../components/auth/PhoneOtpLoginCard';
 import { CameraPhotoCapture } from '../components/media/CameraPhotoCapture';
+import { CustomerCategoryView } from '../components/customer/CustomerCategoryView';
 import { CustomerCheckout } from '../components/customer/CustomerCheckout';
 import { OrderTrackingView } from '../components/customer/OrderTrackingView';
+import { ProductDetailSheet } from '../components/customer/ProductDetailSheet';
 import { DukanGoLogo } from '../components/DukanGoLogo';
 import { PortalSkeleton } from '../components/PortalSkeleton';
 import { LocationPickerModal } from '../components/LocationPickerModal';
@@ -89,11 +101,18 @@ export const CustomerPortal: React.FC = () => {
   // UI state
   const [tab, setTab] = useState<CustomerTab>('shops');
   const [selectedCategory, setSelectedCategory] = useState<ShopCategory | 'All'>('All');
+  const [selectedMainCategory, setSelectedMainCategory] = useState<MainShopCategory | null>(null);
+  const [selectedSubCategory, setSelectedSubCategory] = useState<string>('ALL');
+  const [detailProduct, setDetailProduct] = useState<ProductDoc | null>(null);
+  const [rowVariantByProd, setRowVariantByProd] = useState<Record<string, string>>({});
   const [searchQuery, setSearchQuery] = useState('');
   const debouncedSearchQuery = useDebouncedValue(searchQuery, 300);
   const [selectedShopId, setSelectedShopId] = useState<string | null>(null);
   const [cart, setCart] = useState<CartItem[]>([]);
-  const [conflictProduct, setConflictProduct] = useState<ProductDoc | null>(null);
+  const [conflictAdd, setConflictAdd] = useState<{
+    product: ProductDoc;
+    variant: ProductVariant;
+  } | null>(null);
   const [activeOrderId, setActiveOrderId] = useState<string | null>(null);
 
   // Load returning customer profile once authenticated
@@ -307,9 +326,34 @@ export const CustomerPortal: React.FC = () => {
     return products.filter(
       (p) =>
         approvedShopIds.has(p.shopId) &&
-        (p.name.toLowerCase().includes(q) || (p.description || '').toLowerCase().includes(q))
+        (p.name.toLowerCase().includes(q) ||
+          (p.description || '').toLowerCase().includes(q) ||
+          (p.subCategory || '').toLowerCase().includes(q) ||
+          (p.childCategory || '').toLowerCase().includes(q) ||
+          (p.shopCategory || '').toLowerCase().includes(q))
     );
   }, [products, approvedShopIds, debouncedSearchQuery]);
+
+  const categoryCounts = useMemo(() => {
+    const counts = new Map<MainShopCategory, { shops: number; items: number }>();
+    const shopMainMap = new Map<string, MainShopCategory>();
+    shops.forEach((s) => {
+      const m = getEffectiveShopMainCategory(s);
+      shopMainMap.set(s.id, m);
+      const cur = counts.get(m) || { shops: 0, items: 0 };
+      cur.shops += 1;
+      counts.set(m, cur);
+    });
+    products.forEach((p) => {
+      if (!approvedShopIds.has(p.shopId)) return;
+      const m = p.shopCategory || shopMainMap.get(p.shopId);
+      if (!m) return;
+      const cur = counts.get(m) || { shops: 0, items: 0 };
+      cur.items += 1;
+      counts.set(m, cur);
+    });
+    return counts;
+  }, [shops, products, approvedShopIds]);
 
   const selectedShop = useMemo(
     () => shopsWithDistance.find((s) => s.id === selectedShopId),
@@ -341,98 +385,196 @@ export const CustomerPortal: React.FC = () => {
 
   const activeOrder = orders.find((o) => o.id === activeOrderId) || orders[0];
 
-  const handleAddToCart = (product: ProductDoc, replace = false) => {
-    if (!product.inStock) return;
+  const handleAddVariant = (product: ProductDoc, variant: ProductVariant, replace = false) => {
+    if (!variant.inStock || variant.stock <= 0) return;
     const targetShop = shops.find((s) => s.id === product.shopId);
     if (targetShop && !targetShop.isOpen) {
       notify(`${targetShop.name} is currently closed. Please try another open shop.`, 'info');
       return;
     }
     if (cart.length > 0 && cart[0].shopId !== product.shopId && !replace) {
-      setConflictProduct(product);
+      setConflictAdd({ product, variant });
       return;
     }
+    const targetKey = buildCartItemKey(product.id, variant.id);
     setCart((prev) => {
       const base = replace ? [] : prev;
-      const existing = base.find((i) => i.productId === product.id);
+      const existing = base.find((i) => buildCartItemKey(i.productId, i.variantId) === targetKey);
       if (existing) {
         return base.map((i) =>
-          i.productId === product.id ? { ...i, quantity: i.quantity + 1 } : i
+          buildCartItemKey(i.productId, i.variantId) === targetKey
+            ? { ...i, quantity: i.quantity + 1 }
+            : i
         );
       }
       return [
         ...base,
         {
           productId: product.id,
+          variantId: variant.id,
+          variantLabel: variant.label,
           shopId: product.shopId,
           name: product.name,
-          unit: product.unit,
-          price: product.price,
+          unit: variant.label || product.unit,
+          price: variant.price,
+          mrp: variant.mrp > variant.price ? variant.mrp : undefined,
           quantity: 1,
         },
       ];
     });
-    notify(`Added ${product.name}`, 'success');
+    notify(`Added ${product.name} (${variant.label})`, 'success');
   };
 
-  const handleUpdateQty = (productId: string, delta: number) => {
+  const handleUpdateQty = (cartKey: string, delta: number) => {
     setCart((prev) =>
       prev
         .map((item) =>
-          item.productId === productId ? { ...item, quantity: item.quantity + delta } : item
+          buildCartItemKey(item.productId, item.variantId) === cartKey
+            ? { ...item, quantity: item.quantity + delta }
+            : item
         )
         .filter((item) => item.quantity > 0)
     );
   };
 
   const renderProductRow = (product: ProductDoc, showShopName = false) => {
-    const qty = cart.find((c) => c.productId === product.id)?.quantity ?? 0;
+    const variants = getProductVariants(product);
+    const chosenId = rowVariantByProd[product.id];
+    const activeVariant =
+      variants.find((v) => v.id === chosenId) ||
+      variants.find((v) => v.inStock && v.stock > 0) ||
+      variants[0];
+    const cartKey = buildCartItemKey(product.id, activeVariant?.id);
+    const qty =
+      cart.find((c) => buildCartItemKey(c.productId, c.variantId) === cartKey)?.quantity ?? 0;
     const shop = shops.find((s) => s.id === product.shopId);
     const isShopClosed = shop ? !shop.isOpen : false;
+    const offersBlocked = Boolean(product.offerDisabledByAdmin || shop?.offersDisabledByAdmin);
+    const isAvailable = Boolean(activeVariant?.inStock && (activeVariant?.stock ?? 0) > 0);
+    const hasDiscount =
+      !offersBlocked && activeVariant && activeVariant.mrp > activeVariant.price;
+    const offPct = hasDiscount
+      ? getVariantDiscountPct(activeVariant.mrp, activeVariant.price)
+      : 0;
+    const unitRate = activeVariant
+      ? calcPerUnitRate(activeVariant.quantity, activeVariant.unit, activeVariant.price)
+      : null;
+    const thumbSrc = sanitizeUrl(product.imageUrl);
+
     return (
       <div
         key={product.id}
-        className="flex items-center justify-between gap-3 sm:gap-4 border-b border-neutral-100 py-4 last:border-b-0"
+        className="flex items-start justify-between gap-3 border-b border-neutral-100 py-4 last:border-b-0"
       >
-        <div className="min-w-0 flex-1">
-          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-            <p className="text-sm font-bold text-neutral-950">{product.name}</p>
-            {!product.inStock ? (
-              <span className="text-xs font-semibold text-rose-700">Out of stock</span>
-            ) : isShopClosed ? (
-              <span className="text-[11px] font-semibold text-neutral-500">Shop closed</span>
-            ) : null}
-          </div>
-          {product.description && (
-            <p className="mt-0.5 text-xs text-neutral-600 line-clamp-2">{product.description}</p>
+        <div className="flex min-w-0 flex-1 items-start gap-3">
+          {thumbSrc && (
+            <button
+              type="button"
+              onClick={() => setDetailProduct(product)}
+              className="relative h-16 w-16 shrink-0 overflow-hidden rounded-xl border border-neutral-200 bg-neutral-50 cursor-pointer"
+            >
+              <img
+                src={thumbSrc}
+                alt={product.name}
+                referrerPolicy="no-referrer"
+                className="h-full w-full object-cover"
+              />
+              {hasDiscount && offPct > 0 && (
+                <span className="absolute top-1 left-1 rounded bg-emerald-600 px-1 py-0.5 text-[9px] font-extrabold text-white">
+                  {offPct}% OFF
+                </span>
+              )}
+            </button>
           )}
-          <p className="mt-1.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-neutral-500">
-            <span className="font-mono text-sm font-bold text-neutral-950 tabular-nums">
-              {formatINR(product.price)}
-            </span>
-            {(product.mrp ?? 0) > product.price &&
-              !product.offerDisabledByAdmin &&
-              !shop?.offersDisabledByAdmin && (
+          <div className="min-w-0 flex-1">
+            <button
+              type="button"
+              onClick={() => setDetailProduct(product)}
+              className="text-left cursor-pointer group"
+            >
+              <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                <p className="text-sm font-bold text-neutral-950 group-hover:text-orange-600 transition-colors">
+                  {product.name}
+                </p>
+                {product.requiresRx && (
+                  <span className="inline-flex items-center gap-0.5 rounded bg-rose-50 px-1.5 py-0.5 text-[10px] font-bold text-rose-700">
+                    <Pill className="h-2.5 w-2.5" /> Rx
+                  </span>
+                )}
+                {product.isEggless && (
+                  <span className="rounded bg-emerald-50 px-1.5 py-0.5 text-[10px] font-bold text-emerald-700">
+                    Eggless
+                  </span>
+                )}
+                {!isAvailable ? (
+                  <span className="text-[11px] font-semibold text-rose-700">Out of stock</span>
+                ) : isShopClosed ? (
+                  <span className="text-[11px] font-semibold text-neutral-500">Shop closed</span>
+                ) : null}
+              </div>
+              {product.description && (
+                <p className="mt-0.5 text-xs text-neutral-600 line-clamp-1">
+                  {product.description}
+                </p>
+              )}
+            </button>
+
+            {variants.length > 1 && (
+              <div className="mt-2 flex flex-wrap gap-1">
+                {variants.slice(0, 5).map((v) => {
+                  const isSelected = v.id === activeVariant?.id;
+                  const vAvail = v.inStock && v.stock > 0;
+                  return (
+                    <button
+                      key={v.id}
+                      type="button"
+                      onClick={() =>
+                        setRowVariantByProd((prev) => ({ ...prev, [product.id]: v.id }))
+                      }
+                      className={`rounded-lg border px-2 py-0.5 text-[10px] font-bold transition cursor-pointer ${
+                        isSelected
+                          ? 'border-neutral-950 bg-neutral-950 text-white'
+                          : vAvail
+                            ? 'border-neutral-200 bg-neutral-50 text-neutral-700 hover:border-neutral-400'
+                            : 'border-neutral-200 bg-neutral-100 text-neutral-400 line-through'
+                      }`}
+                    >
+                      {v.label}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            <p className="mt-1.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-neutral-500">
+              <span className="font-mono text-sm font-bold text-neutral-950 tabular-nums">
+                {formatINR(activeVariant?.price ?? product.price)}
+              </span>
+              {hasDiscount && (
                 <>
                   <span className="font-mono text-xs text-neutral-400 line-through tabular-nums">
-                    {formatINR(product.mrp ?? 0)}
+                    {formatINR(activeVariant.mrp)}
                   </span>
-                  <span className="rounded bg-emerald-50 px-1.5 py-0.5 text-[10px] font-bold text-emerald-700">
-                    {Math.round((((product.mrp ?? 0) - product.price) / (product.mrp ?? 1)) * 100)}% OFF
-                  </span>
+                  {!thumbSrc && (
+                    <span className="rounded bg-emerald-50 px-1.5 py-0.5 text-[10px] font-bold text-emerald-700">
+                      {offPct}% OFF
+                    </span>
+                  )}
                 </>
               )}
-            <span>· {product.unit}</span>
-            {showShopName && shop && <span>· {shop.name}</span>}
-          </p>
+              <span>· {activeVariant?.label || product.unit}</span>
+              {unitRate && <span className="text-[11px] text-neutral-400">({unitRate})</span>}
+              {showShopName && shop && <span>· {shop.name}</span>}
+            </p>
+          </div>
         </div>
 
-        <div className="shrink-0">
-          {!product.inStock ? (
+        <div className="shrink-0 pt-0.5">
+          {!isAvailable ? (
             <button
               type="button"
               disabled
-              className="min-h-[40px] rounded-xl bg-neutral-100 px-3.5 sm:px-4 text-xs font-semibold text-neutral-400"
+              className="min-h-[40px] rounded-xl bg-neutral-100 px-3.5 text-xs font-semibold text-neutral-400"
             >
               Sold out
             </button>
@@ -440,7 +582,7 @@ export const CustomerPortal: React.FC = () => {
             <button
               type="button"
               disabled
-              className="min-h-[40px] rounded-xl bg-neutral-100 px-3.5 sm:px-4 text-xs font-semibold text-neutral-500"
+              className="min-h-[40px] rounded-xl bg-neutral-100 px-3.5 text-xs font-semibold text-neutral-500"
             >
               Closed
             </button>
@@ -448,7 +590,7 @@ export const CustomerPortal: React.FC = () => {
             <div className="dg-pop flex items-center rounded-xl bg-neutral-950 text-white shadow-sm">
               <button
                 type="button"
-                onClick={() => handleUpdateQty(product.id, -1)}
+                onClick={() => handleUpdateQty(cartKey, -1)}
                 className="flex h-10 w-9 sm:w-10 items-center justify-center hover:bg-neutral-800 active:scale-[0.92] transition-transform rounded-l-xl cursor-pointer"
                 aria-label={`Decrease ${product.name}`}
               >
@@ -462,7 +604,7 @@ export const CustomerPortal: React.FC = () => {
               </span>
               <button
                 type="button"
-                onClick={() => handleUpdateQty(product.id, 1)}
+                onClick={() => handleUpdateQty(cartKey, 1)}
                 className="flex h-10 w-9 sm:w-10 items-center justify-center hover:bg-neutral-800 active:scale-[0.92] transition-transform rounded-r-xl cursor-pointer"
                 aria-label={`Increase ${product.name}`}
               >
@@ -472,10 +614,10 @@ export const CustomerPortal: React.FC = () => {
           ) : (
             <button
               type="button"
-              onClick={() => handleAddToCart(product)}
+              onClick={() => activeVariant && handleAddVariant(product, activeVariant)}
               className="min-h-[40px] rounded-xl border border-neutral-950 bg-white px-4 sm:px-5 text-xs font-bold text-neutral-950 transition-all hover:bg-neutral-950 hover:text-white active:scale-[0.97] cursor-pointer"
             >
-              Add
+              ADD
             </button>
           )}
         </div>
@@ -720,7 +862,10 @@ export const CustomerPortal: React.FC = () => {
                 type="button"
                 onClick={() => {
                   setTab(item.id);
-                  if (item.id === 'shops') setSelectedShopId(null);
+                  if (item.id === 'shops') {
+                    setSelectedShopId(null);
+                    setSelectedMainCategory(null);
+                  }
                 }}
                 className={`min-h-[40px] rounded-xl px-4 text-sm font-semibold whitespace-nowrap shrink-0 transition-all active:scale-[0.97] cursor-pointer ${
                   tab === item.id
@@ -738,8 +883,28 @@ export const CustomerPortal: React.FC = () => {
           </div>
         </div>
 
+        {/* CATEGORY BROWSE (Blinkit-style left sub-category sidebar + 2-col product grid) */}
+        {tab === 'shops' && !selectedShop && selectedMainCategory && (
+          <CustomerCategoryView
+            key={`${selectedMainCategory}-${selectedSubCategory}`}
+            category={selectedMainCategory}
+            initialSubCategory={selectedSubCategory}
+            shops={shopsWithDistance}
+            products={products}
+            cart={cart}
+            onBack={() => {
+              setSelectedMainCategory(null);
+              setSelectedSubCategory('ALL');
+            }}
+            onSelectProduct={(p) => setDetailProduct(p)}
+            onAddVariant={(p, v) => handleAddVariant(p, v)}
+            onUpdateQty={handleUpdateQty}
+            onOpenShop={(shopId) => setSelectedShopId(shopId)}
+          />
+        )}
+
         {/* SHOPS */}
-        {tab === 'shops' && !selectedShop && (
+        {tab === 'shops' && !selectedShop && !selectedMainCategory && (
           <div className="dg-fade-up space-y-5 sm:space-y-6">
             {/* Live Order Quick-Track Banner on Dashboard */}
             {latestLiveOrder && (
@@ -791,6 +956,90 @@ export const CustomerPortal: React.FC = () => {
                 />
               </div>
             </div>
+
+            {/* Grouped 4-Column Visual Category Grid (Blinkit-style balanced rows) */}
+            {!debouncedSearchQuery.trim() && (
+              <section className="space-y-5">
+                {CATEGORY_GROUPS.map((group) => {
+                  const groupCats = MAIN_CATEGORIES.filter((c) => c.group === group);
+                  const tiles = groupCats.flatMap((cat) =>
+                    cat.subCategories.map((sub) => ({
+                      key: `${cat.id}::${sub.name}`,
+                      mainId: cat.id,
+                      subName: sub.name,
+                      label: sub.name,
+                      emoji: sub.emoji,
+                      image: sub.image,
+                      tileBg: `${sub.thumbTint} border-neutral-200/80`,
+                    }))
+                  );
+                  return (
+                    <div key={group} className="space-y-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <h2 className="text-sm font-extrabold tracking-tight text-neutral-950 sm:text-base">
+                          {group}
+                        </h2>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {groupCats.map((cat) => {
+                            const cnt = categoryCounts.get(cat.id);
+                            return (
+                              <button
+                                key={cat.id}
+                                type="button"
+                                onClick={() => {
+                                  setSelectedMainCategory(cat.id);
+                                  setSelectedSubCategory('ALL');
+                                }}
+                                className="inline-flex items-center gap-1 rounded-lg border border-neutral-200 bg-neutral-50 px-2 py-1 text-[11px] font-bold text-neutral-700 hover:border-neutral-950 hover:text-neutral-950 transition cursor-pointer"
+                              >
+                                <span>{cat.shortLabel}</span>
+                                {cnt && cnt.items > 0 && (
+                                  <span className="font-mono text-[10px] text-orange-600">
+                                    ({cnt.items})
+                                  </span>
+                                )}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                      <div className="grid grid-cols-4 gap-2 sm:gap-3">
+                        {tiles.map((tile) => (
+                          <button
+                            key={tile.key}
+                            type="button"
+                            onClick={() => {
+                              setSelectedMainCategory(tile.mainId);
+                              setSelectedSubCategory(tile.subName);
+                            }}
+                            className="group flex flex-col items-center gap-1.5 text-center cursor-pointer active:scale-[0.96] transition-transform"
+                          >
+                            <div
+                              className={`relative flex aspect-square w-full items-center justify-center overflow-hidden rounded-2xl border p-1.5 shadow-2xs transition-all group-hover:border-neutral-950 group-hover:shadow-sm ${tile.tileBg}`}
+                            >
+                              <img
+                                src={tile.image}
+                                alt={tile.label}
+                                className="h-full w-full rounded-xl object-cover transition-transform duration-300 group-hover:scale-105"
+                              />
+                              <span
+                                aria-hidden="true"
+                                className="absolute right-1.5 bottom-1.5 flex h-5 w-5 sm:h-6 sm:w-6 items-center justify-center rounded-md bg-white/95 text-[11px] sm:text-xs shadow-xs"
+                              >
+                                {tile.emoji}
+                              </span>
+                            </div>
+                            <span className="line-clamp-2 text-[10.5px] font-bold leading-tight text-neutral-800 sm:text-xs">
+                              {tile.label}
+                            </span>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  );
+                })}
+              </section>
+            )}
 
             <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1">
               {(['All', ...SHOP_CATEGORIES] as const).map((cat) => (
@@ -1317,21 +1566,34 @@ export const CustomerPortal: React.FC = () => {
         </div>
       )}
 
+      {/* Product Detail Sheet with Select Unit Cards */}
+      <ProductDetailSheet
+        product={detailProduct}
+        shop={detailProduct ? shops.find((s) => s.id === detailProduct.shopId) : undefined}
+        cart={cart}
+        onClose={() => setDetailProduct(null)}
+        onAddVariant={(p, v) => handleAddVariant(p, v)}
+        onUpdateQty={handleUpdateQty}
+      />
+
       {/* Replace Cart Modal */}
-      {conflictProduct &&
+      {conflictAdd &&
         typeof document !== 'undefined' &&
         createPortal(
-          <div className="fixed inset-0 z-[75] flex items-center justify-center bg-black/50 p-4 pt-safe pb-safe pl-safe pr-safe backdrop-blur-sm">
+          <div className="fixed inset-0 z-[130] flex items-center justify-center bg-black/50 p-4 pt-safe pb-safe pl-safe pr-safe backdrop-blur-sm">
             <div className="w-full max-w-sm rounded-3xl border border-white/60 bg-white p-6 shadow-2xl dg-slide-up">
               <h3 className="text-lg font-bold text-neutral-950">Start a new cart?</h3>
               <p className="mt-2 text-sm text-neutral-600">
                 Your cart has items from another shop. Replace them with{' '}
-                <strong>{conflictProduct.name}</strong>?
+                <strong>
+                  {conflictAdd.product.name} ({conflictAdd.variant.label})
+                </strong>
+                ?
               </p>
               <div className="mt-5 grid grid-cols-2 gap-3">
                 <button
                   type="button"
-                  onClick={() => setConflictProduct(null)}
+                  onClick={() => setConflictAdd(null)}
                   className="min-h-[44px] rounded-xl border border-neutral-200 bg-white text-sm font-semibold text-neutral-800 transition-all hover:border-neutral-950 active:scale-[0.97] cursor-pointer"
                 >
                   Keep Current
@@ -1339,8 +1601,8 @@ export const CustomerPortal: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => {
-                    handleAddToCart(conflictProduct, true);
-                    setConflictProduct(null);
+                    handleAddVariant(conflictAdd.product, conflictAdd.variant, true);
+                    setConflictAdd(null);
                   }}
                   className="min-h-[44px] rounded-xl bg-gradient-to-r from-[#ff7a3d] to-[#ff5a1f] text-sm font-bold text-white shadow-md shadow-[#ff5a1f]/25 transition-all hover:brightness-105 active:scale-[0.97] cursor-pointer"
                 >
@@ -1373,7 +1635,10 @@ export const CustomerPortal: React.FC = () => {
               type="button"
               onClick={() => {
                 setTab(id);
-                if (id === 'shops') setSelectedShopId(null);
+                if (id === 'shops') {
+                  setSelectedShopId(null);
+                  setSelectedMainCategory(null);
+                }
               }}
               className={`relative flex min-h-[54px] min-w-0 flex-col items-center justify-center gap-0.5 px-1 text-[10px] font-semibold transition-all active:scale-[0.93] cursor-pointer ${
                 active ? 'text-[#ff5a1f]' : 'text-neutral-500'

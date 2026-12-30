@@ -16,11 +16,14 @@ import {
 } from 'firebase/firestore';
 import { calculateTripEarnings, RIDER_PAY_CONFIG } from '../config/pricing';
 import { CATEGORY_IMAGES, REWARI_DEFAULT_COORDS } from '../constants/categories';
+import { getCommissionCategoryForMain } from '../constants/catalogTree';
 import {
   CouponDiscountType,
+  MainShopCategory,
   OrderItem,
   OrderTimelineEvent,
   PaymentMode,
+  ProductVariant,
   RateCardConfig,
   ShopCategory,
   SupportTicketStatus,
@@ -414,6 +417,7 @@ export async function submitShopRegistration(
     shopName: string;
     shopNumber: string;
     category: ShopCategory;
+    shopCategory?: MainShopCategory;
     address: string;
     landmark?: string;
     lat: number;
@@ -474,10 +478,15 @@ export async function submitShopRegistration(
     updatedAt: serverTimestamp(),
   };
 
+  const resolvedCategory = input.shopCategory
+    ? getCommissionCategoryForMain(input.shopCategory)
+    : input.category;
+
   if (isResubmit) {
     batch.update(shopRef, {
       name: clampStr(input.shopName, 120),
-      category: input.category,
+      category: resolvedCategory,
+      ...(input.shopCategory ? { shopCategory: input.shopCategory } : {}),
       address: clampStr(input.address, 260),
       landmark: clampStr(input.landmark, 160),
       lat: safeLat(input.lat),
@@ -494,7 +503,8 @@ export async function submitShopRegistration(
       id: uid,
       ownerUid: uid,
       name: clampStr(input.shopName, 120),
-      category: input.category,
+      category: resolvedCategory,
+      ...(input.shopCategory ? { shopCategory: input.shopCategory } : {}),
       address: clampStr(input.address, 260),
       landmark: clampStr(input.landmark, 160),
       lat: safeLat(input.lat),
@@ -537,12 +547,19 @@ export async function updateShopOpenToggle(shopId: string, isOpen: boolean): Pro
 
 export async function setShopApprovalStatus(
   shopId: string,
-  approvalStatus: ShopApprovalStatus
+  approvalStatus: ShopApprovalStatus,
+  verifiedShopCategory?: MainShopCategory
 ): Promise<void> {
   const path = `shops/${shopId}`;
   try {
     await updateDoc(doc(db, 'shops', shopId), {
       approvalStatus,
+      ...(verifiedShopCategory
+        ? {
+            shopCategory: verifiedShopCategory,
+            category: getCommissionCategoryForMain(verifiedShopCategory),
+          }
+        : {}),
       ...(approvalStatus !== 'APPROVED' ? { isOpen: false } : {}),
       updatedAt: serverTimestamp(),
     });
@@ -643,6 +660,33 @@ export function subscribeShopProducts(
   );
 }
 
+function sanitizeProductVariants(variants?: ProductVariant[]): ProductVariant[] {
+  if (!Array.isArray(variants) || variants.length === 0) return [];
+  return variants.slice(0, 15).map((v, idx) => {
+    const cleanPrice = Math.max(1, safePositiveNumber(v.price, 1, 500000));
+    const cleanMrp =
+      Number(v.mrp) > cleanPrice ? safePositiveNumber(v.mrp, cleanPrice, 500000) : 0;
+    const cleanQty = Math.max(0.01, Math.min(10000, Number(v.quantity) || 1));
+    const cleanUnit = clampStr(v.unit, 24) || 'piece';
+    const cleanStock = Math.max(0, Math.min(100000, Math.floor(Number(v.stock) || 0)));
+    const cleanLabel = clampStr(v.label, 40) || `${cleanQty} ${cleanUnit}`.trim();
+    const out: ProductVariant = {
+      id: clampStr(v.id, 40).replace(/[^a-zA-Z0-9_-]/g, '') || `v-${idx + 1}`,
+      quantity: Number(cleanQty.toFixed(2)),
+      unit: cleanUnit,
+      label: cleanLabel,
+      mrp: cleanMrp,
+      price: cleanPrice,
+      stock: cleanStock,
+      inStock: Boolean(v.inStock) && cleanStock > 0,
+    };
+    if (v.color && v.color.trim()) {
+      out.color = clampStr(v.color, 32);
+    }
+    return out;
+  });
+}
+
 export async function addProduct(input: {
   shopId: string;
   ownerUid: string;
@@ -652,14 +696,37 @@ export async function addProduct(input: {
   price: number;
   mrp?: number;
   inStock: boolean;
+  shopCategory?: MainShopCategory;
+  subCategory?: string;
+  childCategory?: string;
+  color?: string;
+  requiresRx?: boolean;
+  isEggless?: boolean;
+  veg?: boolean;
+  imageUrl?: string;
+  variants?: ProductVariant[];
 }): Promise<void> {
   const id = generateDocId('prod');
   const path = `products/${id}`;
-  const cleanPrice = Math.max(1, safePositiveNumber(input.price, 1, 500000));
+  const cleanVariants = sanitizeProductVariants(input.variants);
+  const primaryVariant =
+    cleanVariants.find((v) => v.inStock) || cleanVariants[0] || null;
+  const cleanPrice = primaryVariant
+    ? primaryVariant.price
+    : Math.max(1, safePositiveNumber(input.price, 1, 500000));
+  const rawMrp = primaryVariant ? primaryVariant.mrp : input.mrp;
   const cleanMrp =
-    typeof input.mrp === 'number' && input.mrp > 0
-      ? Math.max(cleanPrice, safePositiveNumber(input.mrp, cleanPrice, 500000))
+    typeof rawMrp === 'number' && rawMrp > 0
+      ? Math.max(cleanPrice, safePositiveNumber(rawMrp, cleanPrice, 500000))
       : 0;
+  const cleanUnit = primaryVariant
+    ? clampStr(primaryVariant.label, 40)
+    : clampStr(input.unit, 40) || '1 pc';
+  const cleanInStock = primaryVariant
+    ? cleanVariants.some((v) => v.inStock)
+    : Boolean(input.inStock);
+  const safeImage = input.imageUrl ? sanitizeUrl(input.imageUrl, '', 90000) : '';
+
   try {
     await setDoc(doc(db, 'products', id), {
       id,
@@ -667,15 +734,90 @@ export async function addProduct(input: {
       ownerUid: input.ownerUid,
       name: clampStr(input.name, 120),
       description: clampStr(input.description, 300),
-      unit: clampStr(input.unit, 40) || '1 pc',
+      unit: cleanUnit,
       price: cleanPrice,
       ...(cleanMrp > 0 ? { mrp: cleanMrp } : {}),
-      inStock: Boolean(input.inStock),
+      inStock: cleanInStock,
+      ...(input.shopCategory ? { shopCategory: input.shopCategory } : {}),
+      ...(input.subCategory ? { subCategory: clampStr(input.subCategory, 80) } : {}),
+      ...(input.childCategory ? { childCategory: clampStr(input.childCategory, 80) } : {}),
+      ...(input.color ? { color: clampStr(input.color, 32) } : {}),
+      ...(typeof input.requiresRx === 'boolean' ? { requiresRx: input.requiresRx } : {}),
+      ...(typeof input.isEggless === 'boolean' ? { isEggless: input.isEggless } : {}),
+      ...(typeof input.veg === 'boolean' ? { veg: input.veg } : {}),
+      ...(safeImage ? { imageUrl: safeImage } : {}),
+      ...(cleanVariants.length > 0 ? { variants: cleanVariants } : {}),
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function updateProductFull(
+  productId: string,
+  input: {
+    name: string;
+    description?: string;
+    unit: string;
+    price: number;
+    mrp?: number;
+    inStock: boolean;
+    shopCategory?: MainShopCategory;
+    subCategory?: string;
+    childCategory?: string;
+    color?: string;
+    requiresRx?: boolean;
+    isEggless?: boolean;
+    veg?: boolean;
+    imageUrl?: string;
+    variants?: ProductVariant[];
+  }
+): Promise<void> {
+  const path = `products/${productId}`;
+  const cleanVariants = sanitizeProductVariants(input.variants);
+  const primaryVariant =
+    cleanVariants.find((v) => v.inStock) || cleanVariants[0] || null;
+  const cleanPrice = primaryVariant
+    ? primaryVariant.price
+    : Math.max(1, safePositiveNumber(input.price, 1, 500000));
+  const rawMrp = primaryVariant ? primaryVariant.mrp : input.mrp;
+  const cleanMrp =
+    typeof rawMrp === 'number' && rawMrp > 0
+      ? Math.max(cleanPrice, safePositiveNumber(rawMrp, cleanPrice, 500000))
+      : 0;
+  const cleanUnit = primaryVariant
+    ? clampStr(primaryVariant.label, 40)
+    : clampStr(input.unit, 40) || '1 pc';
+  const cleanInStock = primaryVariant
+    ? cleanVariants.some((v) => v.inStock)
+    : Boolean(input.inStock);
+  const safeImage = input.imageUrl ? sanitizeUrl(input.imageUrl, '', 90000) : '';
+
+  const patch: Record<string, unknown> = {
+    name: clampStr(input.name, 120),
+    description: clampStr(input.description, 300),
+    unit: cleanUnit,
+    price: cleanPrice,
+    mrp: cleanMrp,
+    inStock: cleanInStock,
+    variants: cleanVariants,
+    updatedAt: serverTimestamp(),
+  };
+  if (input.shopCategory) patch.shopCategory = input.shopCategory;
+  if (typeof input.subCategory === 'string') patch.subCategory = clampStr(input.subCategory, 80);
+  if (typeof input.childCategory === 'string') patch.childCategory = clampStr(input.childCategory, 80);
+  if (typeof input.color === 'string') patch.color = clampStr(input.color, 32);
+  if (typeof input.requiresRx === 'boolean') patch.requiresRx = input.requiresRx;
+  if (typeof input.isEggless === 'boolean') patch.isEggless = input.isEggless;
+  if (typeof input.veg === 'boolean') patch.veg = input.veg;
+  if (safeImage) patch.imageUrl = safeImage;
+
+  try {
+    await updateDoc(doc(db, 'products', productId), patch);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }
 

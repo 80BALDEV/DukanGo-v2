@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Banknote, CheckCircle2, CloudRain, QrCode, ShoppingCart, Smartphone, Ticket, X } from 'lucide-react';
 import { useToast } from '../../context/ToastContext';
+import { buildCartItemKey } from '../../constants/catalogTree';
 import { createPrepaidOrder, evaluateCouponDiscount } from '../../firebase/firestoreService';
 import { CartItem, PaymentMode, RateCardConfig } from '../../types/domain';
 import { CouponDoc, CustomerProfileDoc, OrderDoc, ShopDoc } from '../../types/firebase';
@@ -15,7 +16,7 @@ interface CustomerCheckoutProps {
   profile: CustomerProfileDoc;
   rateCard: RateCardConfig;
   activeCoupons?: CouponDoc[];
-  onUpdateQty: (productId: string, delta: number) => void;
+  onUpdateQty: (cartKey: string, delta: number) => void;
   onClearCart: () => void;
   onOrderPlaced: (order: OrderDoc) => void;
   onBrowseShops: () => void;
@@ -154,8 +155,11 @@ export const CustomerCheckout: React.FC<CustomerCheckoutProps> = ({
         customerLng: profile.lng,
         items: cart.map((c) => ({
           productId: c.productId,
-          name: c.name,
-          unit: c.unit,
+          name:
+            c.variantLabel && c.variantLabel !== c.unit
+              ? `${c.name} (${c.variantLabel})`
+              : c.name,
+          unit: c.variantLabel || c.unit,
           price: c.price,
           quantity: c.quantity,
         })),
@@ -231,48 +235,65 @@ export const CustomerCheckout: React.FC<CustomerCheckoutProps> = ({
           )}
 
           <ul className="mt-4 divide-y divide-neutral-100">
-            {cart.map((item) => (
-              <li key={item.productId} className="flex items-center justify-between gap-2 sm:gap-3 py-3.5">
-                <div className="min-w-0 flex-1">
-                  <p className="text-sm font-semibold text-neutral-950 truncate">{item.name}</p>
-                  <p className="text-xs text-neutral-500 font-mono tabular-nums">
-                    {formatINR(item.price)} · {item.unit}
-                  </p>
-                </div>
-                <div className="flex items-center gap-2 sm:gap-3 shrink-0">
-                  <div className="flex items-center rounded-xl border border-neutral-200 bg-neutral-50">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (!isCod) setIsPaymentConfirmed(false);
-                        onUpdateQty(item.productId, -1);
-                      }}
-                      className="flex h-9 w-9 sm:h-10 sm:w-10 items-center justify-center text-neutral-800 hover:bg-neutral-200 rounded-l-xl font-bold cursor-pointer"
-                      aria-label={`Decrease ${item.name}`}
-                    >
-                      −
-                    </button>
-                    <span className="w-6 sm:w-7 text-center font-mono text-sm font-bold tabular-nums">
-                      {item.quantity}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (!isCod) setIsPaymentConfirmed(false);
-                        onUpdateQty(item.productId, 1);
-                      }}
-                      className="flex h-9 w-9 sm:h-10 sm:w-10 items-center justify-center text-neutral-800 hover:bg-neutral-200 rounded-r-xl font-bold cursor-pointer"
-                      aria-label={`Increase ${item.name}`}
-                    >
-                      +
-                    </button>
+            {cart.map((item) => {
+              const cartKey = buildCartItemKey(item.productId, item.variantId);
+              const showMrp = typeof item.mrp === 'number' && item.mrp > item.price;
+              return (
+                <li key={cartKey} className="flex items-center justify-between gap-2 sm:gap-3 py-3.5">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <p className="text-sm font-semibold text-neutral-950 truncate">{item.name}</p>
+                      {item.variantLabel && (
+                        <span className="rounded-md bg-neutral-100 px-1.5 py-0.5 text-[10px] font-bold text-neutral-700">
+                          {item.variantLabel}
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-xs text-neutral-500 font-mono tabular-nums">
+                      {formatINR(item.price)}
+                      {showMrp && (
+                        <span className="ml-1.5 text-neutral-400 line-through">
+                          {formatINR(item.mrp!)}
+                        </span>
+                      )}
+                      {!item.variantLabel ? ` · ${item.unit}` : ''}
+                    </p>
                   </div>
-                  <span className="w-14 sm:w-16 text-right font-mono text-xs sm:text-sm font-bold text-neutral-950 tabular-nums">
-                    {formatINR(item.price * item.quantity)}
-                  </span>
-                </div>
-              </li>
-            ))}
+                  <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+                    <div className="flex items-center rounded-xl border border-neutral-200 bg-neutral-50">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (!isCod) setIsPaymentConfirmed(false);
+                          onUpdateQty(cartKey, -1);
+                        }}
+                        className="flex h-9 w-9 sm:h-10 sm:w-10 items-center justify-center text-neutral-800 hover:bg-neutral-200 rounded-l-xl font-bold cursor-pointer"
+                        aria-label={`Decrease ${item.name}`}
+                      >
+                        −
+                      </button>
+                      <span className="w-6 sm:w-7 text-center font-mono text-sm font-bold tabular-nums">
+                        {item.quantity}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (!isCod) setIsPaymentConfirmed(false);
+                          onUpdateQty(cartKey, 1);
+                        }}
+                        className="flex h-9 w-9 sm:h-10 sm:w-10 items-center justify-center text-neutral-800 hover:bg-neutral-200 rounded-r-xl font-bold cursor-pointer"
+                        aria-label={`Increase ${item.name}`}
+                      >
+                        +
+                      </button>
+                    </div>
+                    <span className="w-14 sm:w-16 text-right font-mono text-xs sm:text-sm font-bold text-neutral-950 tabular-nums">
+                      {formatINR(item.price * item.quantity)}
+                    </span>
+                  </div>
+                </li>
+              );
+            })}
           </ul>
         </div>
 

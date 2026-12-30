@@ -9,8 +9,10 @@ import {
   LogOut,
   MapPin,
   PackageCheck,
+  Pencil,
   Percent,
   Phone,
+  Pill,
   Plus,
   Printer,
   RotateCcw,
@@ -21,7 +23,17 @@ import {
   X,
 } from 'lucide-react';
 import { PREP_TIME_OPTIONS } from '../config/pricing';
-import { CATEGORY_IMAGES, REWARI_DEFAULT_COORDS, SHOP_CATEGORIES } from '../constants/categories';
+import { CATEGORY_IMAGES, REWARI_DEFAULT_COORDS } from '../constants/categories';
+import {
+  calcPerUnitRate,
+  getCommissionCategoryForMain,
+  getEffectiveShopMainCategory,
+  getMainCategoryConfig,
+  getProductVariants,
+  getVariantDiscountPct,
+  MAIN_CATEGORIES,
+} from '../constants/catalogTree';
+import { DEFAULT_CATEGORY_COMMISSIONS } from '../utils/distanceFee';
 import { useToast } from '../context/ToastContext';
 import { useAuth } from '../firebase/AuthContext';
 import {
@@ -36,15 +48,17 @@ import {
   subscribeShopOrders,
   subscribeShopProducts,
   toggleProductStock,
+  updateProductFull,
   updateProductPrice,
   updateShopOpenToggle,
   updateShopStoreSale,
 } from '../firebase/firestoreService';
-import { ShopCategory } from '../types/domain';
+import { MainShopCategory, ShopCategory } from '../types/domain';
 import { OrderDoc, ProductDoc, RiderDoc, ShopDoc, ShopKycDoc } from '../types/firebase';
 import { formatINR, formatTime, sanitizeUrl, sendLocalNotification } from '../utils/format';
 import { PhoneOtpLoginCard } from '../components/auth/PhoneOtpLoginCard';
 import { CameraPhotoCapture } from '../components/media/CameraPhotoCapture';
+import { VariantProductEditor } from '../components/partner/VariantProductEditor';
 import { ThemeToggleButton } from '../context/ThemeContext';
 import { DukanGoLogo } from '../components/DukanGoLogo';
 import { PortalSkeleton } from '../components/PortalSkeleton';
@@ -78,7 +92,9 @@ export const ShopkeeperPortal: React.FC = () => {
   const [profilePhotoUrl, setProfilePhotoUrl] = useState('');
   const [shopName, setShopName] = useState('');
   const [shopNumber, setShopNumber] = useState('');
-  const [category, setCategory] = useState<ShopCategory>('Kirana');
+  const [shopCategory, setShopCategory] = useState<MainShopCategory>('Kirana & Daily Needs');
+  const category: ShopCategory = getCommissionCategoryForMain(shopCategory);
+  const activeCatConfig = getMainCategoryConfig(shopCategory);
   const [address, setAddress] = useState('');
   const [landmark, setLandmark] = useState('');
   const [lat, setLat] = useState(REWARI_DEFAULT_COORDS.lat);
@@ -123,11 +139,8 @@ export const ShopkeeperPortal: React.FC = () => {
 
   // Inventory add/edit state
   const [showAddForm, setShowAddForm] = useState(false);
-  const [newItemName, setNewItemName] = useState('');
-  const [newItemDesc, setNewItemDesc] = useState('');
-  const [newItemUnit, setNewItemUnit] = useState('1 pc');
-  const [newItemPrice, setNewItemPrice] = useState('');
-  const [newItemMrp, setNewItemMrp] = useState('');
+  const [editingProduct, setEditingProduct] = useState<ProductDoc | null>(null);
+  const [savingProduct, setSavingProduct] = useState(false);
   const [editingPriceId, setEditingPriceId] = useState<string | null>(null);
   const [editingPriceValue, setEditingPriceValue] = useState('');
   const [editingMrpValue, setEditingMrpValue] = useState('');
@@ -232,7 +245,7 @@ export const ShopkeeperPortal: React.FC = () => {
   useEffect(() => {
     if (shop && editingRejected) {
       setShopName(shop.name);
-      setCategory(shop.category);
+      setShopCategory(getEffectiveShopMainCategory(shop));
       setAddress(shop.address);
       setLandmark(shop.landmark || '');
       setLat(shop.lat);
@@ -363,12 +376,12 @@ export const ShopkeeperPortal: React.FC = () => {
       notify('Please capture photos of Aadhaar, PAN, and Shop License.', 'error');
       return;
     }
-    if (category === 'Medical' && (!drugLicenseNumber.trim() || !drugLicensePhotoUrl)) {
-      notify('Medical shops must provide Drug License number and photo.', 'error');
+    if (activeCatConfig.requiresDrugLicense && (!drugLicenseNumber.trim() || !drugLicensePhotoUrl)) {
+      notify('Medical / Pharmacy shops must provide Drug License number and photo.', 'error');
       return;
     }
-    if (category === 'Food' && (!fssaiNumber.trim() || !fssaiPhotoUrl)) {
-      notify('Food shops must provide FSSAI License number and photo.', 'error');
+    if (activeCatConfig.requiresFssai && (!fssaiNumber.trim() || !fssaiPhotoUrl)) {
+      notify('Bakery / Sweets & Food shops must provide FSSAI License number and photo.', 'error');
       return;
     }
 
@@ -385,13 +398,14 @@ export const ShopkeeperPortal: React.FC = () => {
           shopName,
           shopNumber,
           category,
+          shopCategory,
           address,
           landmark,
           lat,
           lng,
           upiId,
-          image: shopImageUrl || CATEGORY_IMAGES[category],
-          bannerPhotoUrl: shopImageUrl || CATEGORY_IMAGES[category],
+          image: shopImageUrl || activeCatConfig.image || CATEGORY_IMAGES[category],
+          bannerPhotoUrl: shopImageUrl || activeCatConfig.image || CATEGORY_IMAGES[category],
           cardType,
           cardNumber: finalLicenseNum,
           cardImageUrl: shopLicensePhotoUrl || cardImageUrl,
@@ -401,10 +415,10 @@ export const ShopkeeperPortal: React.FC = () => {
           panPhotoUrl,
           shopLicenseNumber: finalLicenseNum,
           shopLicensePhotoUrl,
-          drugLicenseNumber: category === 'Medical' ? drugLicenseNumber : '',
-          drugLicensePhotoUrl: category === 'Medical' ? drugLicensePhotoUrl : '',
-          fssaiNumber: category === 'Food' ? fssaiNumber : '',
-          fssaiPhotoUrl: category === 'Food' ? fssaiPhotoUrl : '',
+          drugLicenseNumber: activeCatConfig.requiresDrugLicense ? drugLicenseNumber : '',
+          drugLicensePhotoUrl: activeCatConfig.requiresDrugLicense ? drugLicensePhotoUrl : '',
+          fssaiNumber: activeCatConfig.requiresFssai ? fssaiNumber : '',
+          fssaiPhotoUrl: activeCatConfig.requiresFssai ? fssaiPhotoUrl : '',
         },
         isResubmit
       );
@@ -592,37 +606,38 @@ export const ShopkeeperPortal: React.FC = () => {
     }
   };
 
-  const handleAddProduct = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!user || !shop || !newItemName.trim() || !Number(newItemPrice)) return;
-    const priceNum = Number(newItemPrice);
-    const mrpNum = newItemMrp.trim() ? Number(newItemMrp) : 0;
-    const validMrp = mrpNum > priceNum ? mrpNum : undefined;
+  const handleSaveProduct = async (
+    payload: Parameters<React.ComponentProps<typeof VariantProductEditor>['onSave']>[0]
+  ) => {
+    if (!user || !shop || savingProduct) return;
+    setSavingProduct(true);
     try {
-      await addProduct({
-        shopId: shop.id,
-        ownerUid: user.uid,
-        name: newItemName,
-        description: newItemDesc,
-        unit: newItemUnit,
-        price: priceNum,
-        mrp: validMrp,
-        inStock: true,
-      });
-      setNewItemName('');
-      setNewItemDesc('');
-      setNewItemUnit('1 pc');
-      setNewItemPrice('');
-      setNewItemMrp('');
+      if (editingProduct) {
+        await updateProductFull(editingProduct.id, payload);
+      } else {
+        await addProduct({
+          shopId: shop.id,
+          ownerUid: user.uid,
+          ...payload,
+        });
+      }
+      const hasExtremeDiscount = payload.variants.some(
+        (v) => v.mrp > v.price && getVariantDiscountPct(v.mrp, v.price) > 80
+      );
       setShowAddForm(false);
+      setEditingProduct(null);
       notify(
-        validMrp && Math.round(((validMrp - priceNum) / validMrp) * 100) > 80
-          ? 'Item added — note: >80% discount will be reviewed by Admin.'
-          : 'Item added to live catalog!',
-        validMrp && Math.round(((validMrp - priceNum) / validMrp) * 100) > 80 ? 'info' : 'success'
+        hasExtremeDiscount
+          ? 'Item saved — note: >80% discount will be reviewed by Admin.'
+          : editingProduct
+            ? 'Product & variants updated!'
+            : 'Product added to live catalog!',
+        hasExtremeDiscount ? 'info' : 'success'
       );
     } catch {
-      notify('Could not add item.', 'error');
+      notify('Could not save product. Please check all fields.', 'error');
+    } finally {
+      setSavingProduct(false);
     }
   };
 
@@ -764,19 +779,31 @@ export const ShopkeeperPortal: React.FC = () => {
                 className="mt-1 min-h-[44px] w-full rounded-xl border border-neutral-300 px-3.5 text-base sm:text-sm focus:border-neutral-950 focus:outline-none"
               />
             </label>
-            <label className="block">
-              <span className="text-xs font-semibold text-neutral-700">Category *</span>
+            <label className="block sm:col-span-2">
+              <span className="text-xs font-semibold text-neutral-700">Main Shop Category *</span>
               <select
-                value={category}
-                onChange={(e) => setCategory(e.target.value as ShopCategory)}
-                className="mt-1 min-h-[44px] w-full rounded-xl border border-neutral-300 bg-white px-3 text-sm focus:border-neutral-950 focus:outline-none"
+                required
+                value={shopCategory}
+                onChange={(e) => setShopCategory(e.target.value as MainShopCategory)}
+                className="mt-1 min-h-[44px] w-full rounded-xl border border-neutral-300 bg-white px-3 text-sm font-medium focus:border-neutral-950 focus:outline-none"
               >
-                {SHOP_CATEGORIES.map((c) => (
-                  <option key={c} value={c}>
-                    {c}
+                {MAIN_CATEGORIES.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.emoji} {c.id} ({c.group})
                   </option>
                 ))}
               </select>
+              {(() => {
+                const comm = DEFAULT_CATEGORY_COMMISSIONS[category];
+                return (
+                  <span className="mt-1.5 inline-flex flex-wrap items-center gap-1.5 rounded-lg bg-emerald-50 px-2.5 py-1 text-[11px] font-semibold text-emerald-800">
+                    <span>
+                      Commission: {comm.pct}% (cap ₹{comm.cap}) · Admin verifies during KYC
+                    </span>
+                    <span className="text-emerald-600">· Unit profile: {activeCatConfig.unitProfile}</span>
+                  </span>
+                );
+              })()}
             </label>
             <label className="block sm:col-span-2">
               <span className="text-xs font-semibold text-neutral-700">
@@ -944,11 +971,11 @@ export const ShopkeeperPortal: React.FC = () => {
               />
             </div>
 
-            {category === 'Medical' && (
+            {activeCatConfig.requiresDrugLicense && (
               <>
                 <label className="block sm:col-span-2">
                   <span className="text-xs font-semibold text-rose-700">
-                    Drug License Number (Required for Medical Shop) *
+                    Drug License Number (Required for Medical / Pharmacy) *
                   </span>
                   <input
                     type="text"
@@ -974,11 +1001,11 @@ export const ShopkeeperPortal: React.FC = () => {
               </>
             )}
 
-            {category === 'Food' && (
+            {activeCatConfig.requiresFssai && (
               <>
                 <label className="block sm:col-span-2">
                   <span className="text-xs font-semibold text-orange-700">
-                    FSSAI License Number (Required for Food Shop) *
+                    FSSAI License Number (Required for Bakery / Sweets &amp; Food) *
                   </span>
                   <input
                     type="text"
@@ -1655,11 +1682,19 @@ export const ShopkeeperPortal: React.FC = () => {
               </h1>
               <button
                 type="button"
-                onClick={() => setShowAddForm((v) => !v)}
+                onClick={() => {
+                  if (showAddForm) {
+                    setShowAddForm(false);
+                    setEditingProduct(null);
+                  } else {
+                    setEditingProduct(null);
+                    setShowAddForm(true);
+                  }
+                }}
                 className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-gradient-to-r from-[#ff7a3d] to-[#ff5a1f] px-4 text-sm font-bold text-white shadow-sm hover:brightness-105 active:scale-[0.97] transition cursor-pointer"
               >
                 {showAddForm ? <X className="h-4 w-4" /> : <Plus className="h-4 w-4" />}
-                <span>{showAddForm ? 'Cancel' : 'Add Item'}</span>
+                <span>{showAddForm ? 'Close Editor' : 'Add Product'}</span>
               </button>
             </div>
 
@@ -1738,158 +1773,124 @@ export const ShopkeeperPortal: React.FC = () => {
             </div>
 
             {showAddForm && (
-              <form
-                onSubmit={handleAddProduct}
-                className="dg-slide-up rounded-3xl border border-neutral-200 bg-neutral-50 p-4 sm:p-5 space-y-4"
-              >
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
-                  <label className="block">
-                    <span className="text-xs font-medium text-neutral-600">Item Name *</span>
-                    <input
-                      required
-                      type="text"
-                      maxLength={120}
-                      value={newItemName}
-                      onChange={(e) => setNewItemName(e.target.value)}
-                      placeholder="e.g. Chakki Atta"
-                      className="mt-1 min-h-[44px] w-full rounded-xl border border-neutral-300 bg-white px-3 text-base sm:text-sm"
-                    />
-                  </label>
-                  <label className="block">
-                    <span className="text-xs font-medium text-neutral-600">Unit / Pack *</span>
-                    <input
-                      required
-                      type="text"
-                      maxLength={40}
-                      value={newItemUnit}
-                      onChange={(e) => setNewItemUnit(e.target.value)}
-                      placeholder="5 kg / 1 pc"
-                      className="mt-1 min-h-[44px] w-full rounded-xl border border-neutral-300 bg-white px-3 text-base sm:text-sm"
-                    />
-                  </label>
-                  <label className="block">
-                    <span className="text-xs font-medium text-neutral-600">Selling Price (₹) *</span>
-                    <input
-                      required
-                      type="number"
-                      min={1}
-                      max={500000}
-                      value={newItemPrice}
-                      onChange={(e) => setNewItemPrice(e.target.value)}
-                      placeholder="245"
-                      className="mt-1 min-h-[44px] w-full rounded-xl border border-neutral-300 bg-white px-3 font-mono text-base sm:text-sm"
-                    />
-                  </label>
-                  <label className="block">
-                    <span className="text-xs font-medium text-neutral-600">MRP (₹, optional)</span>
-                    <input
-                      type="number"
-                      min={0}
-                      max={500000}
-                      value={newItemMrp}
-                      onChange={(e) => setNewItemMrp(e.target.value)}
-                      placeholder="299"
-                      className="mt-1 min-h-[44px] w-full rounded-xl border border-neutral-300 bg-white px-3 font-mono text-base sm:text-sm"
-                    />
-                  </label>
-                  <label className="block sm:col-span-2 lg:col-span-4">
-                    <span className="text-xs font-medium text-neutral-600">Short Description</span>
-                    <input
-                      type="text"
-                      maxLength={300}
-                      value={newItemDesc}
-                      onChange={(e) => setNewItemDesc(e.target.value)}
-                      placeholder="Optional note for customers"
-                      className="mt-1 min-h-[44px] w-full rounded-xl border border-neutral-300 bg-white px-3 text-base sm:text-sm"
-                    />
-                  </label>
-                </div>
-                {Number(newItemMrp) > Number(newItemPrice) && Number(newItemPrice) > 0 && (() => {
-                  const pct = Math.round(
-                    ((Number(newItemMrp) - Number(newItemPrice)) / Number(newItemMrp)) * 100
-                  );
-                  return (
-                    <div
-                      className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-bold ${
-                        pct > 80
-                          ? 'bg-amber-50 border border-amber-300 text-amber-900'
-                          : 'bg-emerald-50 text-emerald-800'
-                      }`}
-                    >
-                      {pct > 80 && <AlertTriangle className="h-3.5 w-3.5 text-amber-600" />}
-                      <span>
-                        {pct}% OFF MRP
-                        {pct > 80 ? ' — Warning: >80% discounts are reviewed as potential fake offers' : ''}
-                      </span>
-                    </div>
-                  );
-                })()}
-                <div>
-                  <button
-                    type="submit"
-                    className="min-h-[46px] rounded-xl bg-neutral-950 px-6 text-sm font-bold text-white active:scale-[0.97] transition cursor-pointer"
-                  >
-                    Save to Live Catalog
-                  </button>
-                </div>
-              </form>
+              <VariantProductEditor
+                key={editingProduct?.id || 'new-product'}
+                shopCategory={getEffectiveShopMainCategory(shop)}
+                initialProduct={editingProduct}
+                saving={savingProduct}
+                onCancel={() => {
+                  setShowAddForm(false);
+                  setEditingProduct(null);
+                }}
+                onSave={handleSaveProduct}
+              />
             )}
 
             {products.length === 0 ? (
               <div className="rounded-3xl border border-neutral-200 bg-neutral-50 py-14 text-center">
                 <p className="text-sm font-semibold text-neutral-700">
-                  No items added yet. Tap &quot;Add Item&quot; to publish your catalog live to customers.
+                  No items added yet. Tap &quot;Add Product&quot; to publish your catalog with pack sizes &amp; variants live to customers.
                 </p>
               </div>
             ) : (
               <div className="overflow-hidden rounded-3xl border border-neutral-200 bg-white divide-y divide-neutral-100">
                 {products.map((product) => {
                   const isEditing = editingPriceId === product.id;
-                  const mrpVal = product.mrp ?? 0;
+                  const variants = getProductVariants(product);
+                  const primaryVar = variants[0];
+                  const mrpVal = product.mrp ?? primaryVar?.mrp ?? 0;
                   const hasDiscount = mrpVal > product.price;
-                  const offPct = hasDiscount
-                    ? Math.round(((mrpVal - product.price) / mrpVal) * 100)
-                    : 0;
+                  const offPct = hasDiscount ? getVariantDiscountPct(mrpVal, product.price) : 0;
+                  const primaryRate = primaryVar
+                    ? calcPerUnitRate(primaryVar.quantity, primaryVar.unit, primaryVar.price)
+                    : null;
                   return (
                     <div
                       key={product.id}
-                      className="flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between"
+                      className="flex flex-col gap-3 p-4 sm:flex-row sm:items-start sm:justify-between"
                     >
-                      <div className="min-w-0 flex-1">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <p className="text-sm font-bold text-neutral-950">{product.name}</p>
-                          {hasDiscount && !product.offerDisabledByAdmin && (
-                            <span
-                              className={`rounded-md px-1.5 py-0.5 text-[10px] font-bold ${
-                                offPct > 80
-                                  ? 'bg-amber-100 text-amber-900'
-                                  : 'bg-emerald-50 text-emerald-700'
-                              }`}
-                            >
-                              {offPct}% OFF
-                            </span>
+                      <div className="flex min-w-0 flex-1 items-start gap-3">
+                        {sanitizeUrl(product.imageUrl) && (
+                          <img
+                            src={sanitizeUrl(product.imageUrl)}
+                            alt={product.name}
+                            referrerPolicy="no-referrer"
+                            className="h-14 w-14 shrink-0 rounded-xl border border-neutral-200 object-cover bg-neutral-50"
+                          />
+                        )}
+                        <div className="min-w-0 flex-1">
+                          {(product.subCategory || product.childCategory) && (
+                            <p className="text-[10px] font-bold uppercase tracking-wide text-orange-700 truncate">
+                              {[product.subCategory, product.childCategory].filter(Boolean).join(' › ')}
+                            </p>
                           )}
-                          {hasDiscount && offPct > 80 && !product.offerDisabledByAdmin && (
-                            <span className="inline-flex items-center gap-0.5 rounded-md bg-rose-50 px-1.5 py-0.5 text-[10px] font-bold text-rose-700">
-                              <AlertTriangle className="h-3 w-3" /> Check MRP (&gt;80%)
-                            </span>
-                          )}
-                          {product.offerDisabledByAdmin && (
-                            <span className="rounded-md bg-neutral-100 px-1.5 py-0.5 text-[10px] font-bold text-neutral-500">
-                              Offer disabled by Admin
-                            </span>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <p className="text-sm font-bold text-neutral-950">{product.name}</p>
+                            {hasDiscount && !product.offerDisabledByAdmin && (
+                              <span
+                                className={`rounded-md px-1.5 py-0.5 text-[10px] font-bold ${
+                                  offPct > 80
+                                    ? 'bg-amber-100 text-amber-900'
+                                    : 'bg-emerald-50 text-emerald-700'
+                                }`}
+                              >
+                                {offPct}% OFF
+                              </span>
+                            )}
+                            {product.requiresRx && (
+                              <span className="inline-flex items-center gap-0.5 rounded-md bg-rose-50 px-1.5 py-0.5 text-[10px] font-bold text-rose-700">
+                                <Pill className="h-3 w-3" /> Rx
+                              </span>
+                            )}
+                            {product.isEggless && (
+                              <span className="rounded-md bg-emerald-50 px-1.5 py-0.5 text-[10px] font-bold text-emerald-700">
+                                Eggless
+                              </span>
+                            )}
+                            {product.color && (
+                              <span className="rounded-md bg-neutral-100 px-1.5 py-0.5 text-[10px] font-semibold text-neutral-700">
+                                {product.color}
+                              </span>
+                            )}
+                            {hasDiscount && offPct > 80 && !product.offerDisabledByAdmin && (
+                              <span className="inline-flex items-center gap-0.5 rounded-md bg-rose-50 px-1.5 py-0.5 text-[10px] font-bold text-rose-700">
+                                <AlertTriangle className="h-3 w-3" /> Check MRP (&gt;80%)
+                              </span>
+                            )}
+                            {product.offerDisabledByAdmin && (
+                              <span className="rounded-md bg-neutral-100 px-1.5 py-0.5 text-[10px] font-bold text-neutral-500">
+                                Offer disabled by Admin
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-xs text-neutral-500">
+                            {product.unit}
+                            {primaryRate ? ` (${primaryRate})` : ''}
+                            {hasDiscount ? (
+                              <>
+                                {' '}
+                                · <span className="line-through font-mono">{formatINR(mrpVal)}</span> MRP
+                              </>
+                            ) : null}
+                            {product.description ? ` · ${product.description}` : ''}
+                          </p>
+                          {variants.length > 1 && (
+                            <div className="mt-2 flex flex-wrap gap-1.5">
+                              {variants.map((v) => (
+                                <span
+                                  key={v.id}
+                                  className={`rounded-lg border px-2 py-0.5 font-mono text-[10px] font-semibold ${
+                                    v.inStock && v.stock > 0
+                                      ? 'border-neutral-200 bg-neutral-50 text-neutral-800'
+                                      : 'border-rose-200 bg-rose-50 text-rose-600 line-through'
+                                  }`}
+                                >
+                                  {v.label} · {formatINR(v.price)}
+                                </span>
+                              ))}
+                            </div>
                           )}
                         </div>
-                        <p className="text-xs text-neutral-500">
-                          {product.unit}
-                          {hasDiscount ? (
-                            <>
-                              {' '}
-                              · <span className="line-through font-mono">{formatINR(mrpVal)}</span> MRP
-                            </>
-                          ) : null}
-                          {product.description ? ` · ${product.description}` : ''}
-                        </p>
                       </div>
                       <div className="flex flex-wrap items-center gap-2 shrink-0">
                         {isEditing ? (
@@ -1956,6 +1957,18 @@ export const ShopkeeperPortal: React.FC = () => {
                         <button
                           type="button"
                           onClick={() => {
+                            setEditingProduct(product);
+                            setShowAddForm(true);
+                          }}
+                          aria-label={`Edit ${product.name}`}
+                          className="inline-flex h-10 items-center gap-1 rounded-xl border border-neutral-200 px-3 text-xs font-bold text-neutral-700 hover:border-neutral-950 hover:bg-neutral-50 cursor-pointer"
+                        >
+                          <Pencil className="h-3.5 w-3.5" />
+                          <span>Edit</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
                             toggleProductStock(product.id, !product.inStock)
                               .then(() =>
                                 notify(
@@ -1965,7 +1978,7 @@ export const ShopkeeperPortal: React.FC = () => {
                               )
                               .catch(() => notify('Failed to update stock', 'error'));
                           }}
-                          className={`min-h-[40px] min-w-[112px] rounded-xl px-3.5 text-xs font-bold cursor-pointer ${
+                          className={`min-h-[40px] min-w-[104px] rounded-xl px-3 text-xs font-bold cursor-pointer ${
                             product.inStock
                               ? 'bg-emerald-50 text-emerald-800'
                               : 'bg-rose-50 text-rose-800'
@@ -2026,7 +2039,7 @@ export const ShopkeeperPortal: React.FC = () => {
                     <h1 className="text-lg sm:text-xl font-extrabold text-neutral-950 truncate">{shop.name}</h1>
                     <p className="inline-flex items-center gap-1 text-xs text-emerald-700 font-semibold">
                       <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
-                      {shop.category} · Approved Partner
+                      {shop.shopCategory || shop.category} · Approved Partner
                     </p>
                   </div>
                 </div>

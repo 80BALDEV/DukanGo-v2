@@ -2,10 +2,12 @@ import { Timestamp } from 'firebase/firestore';
 import {
   CouponDiscountType,
   EarningsBreakdown,
+  MainShopCategory,
   OrderItem,
   OrderStatus,
   OrderTimelineEvent,
   PaymentMode,
+  ProductVariant,
   RateCardConfig,
   ShopCategory,
   SupportTicketStatus,
@@ -33,6 +35,7 @@ export interface ShopDoc {
   ownerUid: string;
   name: string;
   category: ShopCategory;
+  shopCategory?: MainShopCategory;
   address: string;
   landmark?: string;
   lat: number;
@@ -89,6 +92,14 @@ export interface ProductDoc {
   inStock: boolean;
   isPopular?: boolean;
   veg?: boolean;
+  shopCategory?: MainShopCategory;
+  subCategory?: string;
+  childCategory?: string;
+  color?: string;
+  requiresRx?: boolean;
+  isEggless?: boolean;
+  imageUrl?: string;
+  variants?: ProductVariant[];
   createdAt?: Timestamp | null;
   updatedAt?: Timestamp | null;
 }

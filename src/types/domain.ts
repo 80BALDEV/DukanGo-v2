@@ -8,6 +8,30 @@ export type ShopCategory =
   | 'Food'
   | 'Medical';
 
+export type MainShopCategory =
+  | 'Kirana & Daily Needs'
+  | 'Vegetables & Fruits'
+  | 'Snacks & Drinks'
+  | 'Bakery & Sweets'
+  | 'Garments & Handloom'
+  | 'Medical & Pharmacy'
+  | 'Beauty & Personal Care'
+  | 'Household Essentials';
+
+export type CategoryUnitProfile = 'kirana' | 'garments' | 'medical' | 'fresh';
+
+export interface ProductVariant {
+  id: string;
+  quantity: number;
+  unit: string;
+  label: string;
+  mrp: number;
+  price: number;
+  stock: number;
+  inStock: boolean;
+  color?: string;
+}
+
 export type PaymentMode = 'UPI' | 'QR' | 'COD';
 
 export type OrderStatus =
@@ -144,6 +168,14 @@ export interface Product {
   veg?: boolean;
   mrp?: number;
   offerDisabledByAdmin?: boolean;
+  shopCategory?: MainShopCategory;
+  subCategory?: string;
+  childCategory?: string;
+  color?: string;
+  requiresRx?: boolean;
+  isEggless?: boolean;
+  imageUrl?: string;
+  variants?: ProductVariant[];
 }
 
 export type SupportTicketStatus = 'OPEN' | 'IN_PROGRESS' | 'RESOLVED';
@@ -151,10 +183,13 @@ export type CouponDiscountType = 'FLAT' | 'PERCENT';
 
 export interface CartItem {
   productId: string;
+  variantId?: string;
+  variantLabel?: string;
   shopId: string;
   name: string;
   unit: string;
   price: number;
+  mrp?: number;
   quantity: number;
 }
 

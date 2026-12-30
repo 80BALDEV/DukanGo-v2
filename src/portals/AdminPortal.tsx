@@ -34,7 +34,12 @@ import { useTheme } from '../context/ThemeContext';
 import { useToast } from '../context/ToastContext';
 import { useAuth } from '../firebase/AuthContext';
 import { useDebouncedValue } from '../hooks/useDebouncedValue';
-import { DEFAULT_MASTER_RATE_CARD } from '../utils/distanceFee';
+import { DEFAULT_CATEGORY_COMMISSIONS, DEFAULT_MASTER_RATE_CARD } from '../utils/distanceFee';
+import {
+  getCommissionCategoryForMain,
+  getEffectiveShopMainCategory,
+  MAIN_CATEGORIES,
+} from '../constants/catalogTree';
 import {
   markOrdersRiderPayoutPaid,
   markOrdersShopPayoutPaid,
@@ -52,7 +57,7 @@ import {
   subscribeAllSupportTicketsAdmin,
   subscribeRateCard,
 } from '../firebase/firestoreService';
-import { RateCardConfig } from '../types/domain';
+import { MainShopCategory, RateCardConfig } from '../types/domain';
 import {
   CashDepositDoc,
   CouponDoc,
@@ -215,6 +220,7 @@ export const AdminPortal: React.FC = () => {
   const [supportTickets, setSupportTickets] = useState<SupportTicketDoc[]>([]);
   const [coupons, setCoupons] = useState<CouponDoc[]>([]);
   const [reviewingDepositId, setReviewingDepositId] = useState<string | null>(null);
+  const [kycShopCategoryDrafts, setKycShopCategoryDrafts] = useState<Record<string, MainShopCategory>>({});
 
   const [loadedFlags, setLoadedFlags] = useState({
     orders: false,
@@ -1687,6 +1693,12 @@ export const AdminPortal: React.FC = () => {
 
                           {pendingShopsList.map((shop) => {
                             const kyc = shopKycMap[shop.id];
+                            const selectedMainCat =
+                              kycShopCategoryDrafts[shop.id] || getEffectiveShopMainCategory(shop);
+                            const mappedCommCat = getCommissionCategoryForMain(selectedMainCat);
+                            const commCfg =
+                              rateCard.commissions?.[mappedCommCat] ||
+                              DEFAULT_CATEGORY_COMMISSIONS[mappedCommCat];
                             return (
                               <div
                                 key={`kyc-s-${shop.id}`}
@@ -1701,7 +1713,7 @@ export const AdminPortal: React.FC = () => {
                                       {shop.name}
                                     </h3>
                                     <p className="text-xs text-slate-500">
-                                      {shop.category} · {shop.address}
+                                      {shop.shopCategory || shop.category} · {shop.address}
                                       {kyc?.phone ? ` · ${kyc.phone}` : ''}
                                     </p>
                                   </div>
@@ -1713,12 +1725,43 @@ export const AdminPortal: React.FC = () => {
                                     Profile
                                   </button>
                                 </div>
+                                <div className="rounded-2xl border border-slate-200/80 bg-slate-50/80 p-3 dark:border-white/10 dark:bg-white/5 space-y-2">
+                                  <label className="block">
+                                    <span className="text-[11px] font-bold text-slate-700 dark:text-slate-300">
+                                      Verified Main Category (auto-applies commission)
+                                    </span>
+                                    <select
+                                      value={selectedMainCat}
+                                      onChange={(e) =>
+                                        setKycShopCategoryDrafts((prev) => ({
+                                          ...prev,
+                                          [shop.id]: e.target.value as MainShopCategory,
+                                        }))
+                                      }
+                                      className="mt-1 min-h-[38px] w-full rounded-xl border border-slate-300 bg-white px-2.5 text-xs font-semibold text-slate-900 dark:border-white/15 dark:bg-slate-900 dark:text-white"
+                                    >
+                                      {MAIN_CATEGORIES.map((c) => (
+                                        <option key={c.id} value={c.id}>
+                                          {c.emoji} {c.id}
+                                        </option>
+                                      ))}
+                                    </select>
+                                  </label>
+                                  <p className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400">
+                                    Commission: {commCfg.pct}% · cap ₹{commCfg.cap} ({mappedCommCat})
+                                  </p>
+                                </div>
                                 <div className="flex gap-2">
                                   <button
                                     type="button"
                                     onClick={() =>
-                                      void setShopApprovalStatus(shop.id, 'APPROVED')
-                                        .then(() => notify(`${shop.name} approved live!`, 'success'))
+                                      void setShopApprovalStatus(shop.id, 'APPROVED', selectedMainCat)
+                                        .then(() =>
+                                          notify(
+                                            `${shop.name} approved live (${selectedMainCat} · ${commCfg.pct}% comm)!`,
+                                            'success'
+                                          )
+                                        )
                                         .catch(() => notify('Approval failed', 'error'))
                                     }
                                     className="flex-1 dg-admin-btn-primary min-h-[40px] rounded-xl text-xs font-bold cursor-pointer"
