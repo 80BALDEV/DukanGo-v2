@@ -6,6 +6,7 @@ import {
   Clock,
   ExternalLink,
   KeyRound,
+  LifeBuoy,
   Phone,
   QrCode,
   RotateCcw,
@@ -15,9 +16,9 @@ import {
   XCircle,
 } from 'lucide-react';
 import { useToast } from '../../context/ToastContext';
-import { cancelOrderByCustomer } from '../../firebase/firestoreService';
+import { cancelOrderByCustomer, createSupportTicket } from '../../firebase/firestoreService';
 import { OrderStatus, RateCardConfig } from '../../types/domain';
-import { OrderDoc, ShopDoc } from '../../types/firebase';
+import { CustomerProfileDoc, OrderDoc, ShopDoc, SupportTicketDoc } from '../../types/firebase';
 import { formatINR, formatTime } from '../../utils/format';
 import { LiveRouteMap } from '../LiveRouteMap';
 import { SimulatedQR } from '../SimulatedQR';
@@ -41,7 +42,17 @@ interface OrderTrackingViewProps {
   onSelectOrder: (id: string) => void;
   allOrders: OrderDoc[];
   shops?: ShopDoc[];
+  profile?: CustomerProfileDoc;
+  supportTickets?: SupportTicketDoc[];
 }
+
+const SUPPORT_CATEGORIES: SupportTicketDoc['category'][] = [
+  'Late Delivery',
+  'Missing / Wrong Item',
+  'Payment / Refund',
+  'OTP / Handover',
+  'Other',
+];
 
 export const OrderTrackingView: React.FC<OrderTrackingViewProps> = ({
   order,
@@ -49,10 +60,18 @@ export const OrderTrackingView: React.FC<OrderTrackingViewProps> = ({
   onSelectOrder,
   allOrders,
   shops = [],
+  profile,
+  supportTickets = [],
 }) => {
   const { notify } = useToast();
   const [confirmingCancel, setConfirmingCancel] = useState(false);
   const [cancelling, setCancelling] = useState(false);
+  const [supportOpen, setSupportOpen] = useState(false);
+  const [supportCategory, setSupportCategory] = useState<SupportTicketDoc['category']>('Late Delivery');
+  const [supportMessage, setSupportMessage] = useState('');
+  const [submittingSupport, setSubmittingSupport] = useState(false);
+
+  const orderTickets = supportTickets.filter((t) => t.orderId === order.id);
 
   const matchedShop = shops.find((s) => s.id === order.shopId);
   const shopUpiId = matchedShop?.upiId || '';
@@ -85,6 +104,32 @@ export const OrderTrackingView: React.FC<OrderTrackingViewProps> = ({
       notify('Could not cancel order right now.', 'error');
     } finally {
       setCancelling(false);
+    }
+  };
+
+  const handleSubmitSupport = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (submittingSupport || supportMessage.trim().length < 5) {
+      notify('Please describe your issue (at least 5 characters).', 'error');
+      return;
+    }
+    setSubmittingSupport(true);
+    try {
+      await createSupportTicket({
+        order,
+        customerId: profile?.uid || order.customerId,
+        customerName: profile?.name || order.customerName,
+        customerPhone: profile?.phone || order.customerPhone,
+        category: supportCategory,
+        message: supportMessage.trim(),
+      });
+      setSupportMessage('');
+      setSupportOpen(false);
+      notify('Support ticket submitted! Admin team will respond shortly.', 'success');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Could not submit ticket.', 'error');
+    } finally {
+      setSubmittingSupport(false);
     }
   };
 
@@ -490,21 +535,143 @@ export const OrderTrackingView: React.FC<OrderTrackingViewProps> = ({
               ))}
             </ul>
             <div className="mt-3 space-y-1.5 border-t border-neutral-200 pt-3 text-sm">
-              <div className="flex justify-between text-neutral-600">
+              <div className="flex justify-between text-neutral-700">
                 <span>Item Subtotal</span>
-                <span className="font-mono tabular-nums">{formatINR(order.subtotal)}</span>
+                <span className="font-mono font-semibold tabular-nums">{formatINR(order.subtotal)}</span>
               </div>
+              {Boolean(order.shopDiscount) && (order.shopDiscount || 0) > 0 && (
+                <div className="flex justify-between text-emerald-700">
+                  <span>Shop Discount</span>
+                  <span className="font-mono tabular-nums">−{formatINR(order.shopDiscount || 0)}</span>
+                </div>
+              )}
+              {Boolean(order.couponDiscount) && (order.couponDiscount || 0) > 0 && (
+                <div className="flex justify-between font-semibold text-emerald-700">
+                  <span>Coupon {order.couponCode ? `(${order.couponCode})` : ''}</span>
+                  <span className="font-mono tabular-nums">−{formatINR(order.couponDiscount || 0)}</span>
+                </div>
+              )}
               <div className="flex justify-between text-neutral-600">
-                <span>Delivery Fee</span>
+                <span>Delivery Fee ({order.distanceKm} km)</span>
                 <span className="font-mono tabular-nums">
                   {order.deliveryFee === 0 ? 'FREE' : formatINR(order.deliveryFee)}
                 </span>
               </div>
-              <div className="flex justify-between pt-1.5 text-base font-bold text-neutral-950">
-                <span>Total Paid</span>
+              {typeof order.platformFee === 'number' && (
+                <div className="flex justify-between text-neutral-600">
+                  <span>Platform Fee</span>
+                  <span className="font-mono tabular-nums">{formatINR(order.platformFee)}</span>
+                </div>
+              )}
+              {typeof order.handlingFee === 'number' && (
+                <div className="flex justify-between text-neutral-600">
+                  <span>Handling Fee</span>
+                  <span className="font-mono tabular-nums">{formatINR(order.handlingFee)}</span>
+                </div>
+              )}
+              {Boolean(order.rainSurge) && (order.rainSurge || 0) > 0 && (
+                <div className="flex justify-between text-sky-700 font-semibold">
+                  <span>Rain Surge</span>
+                  <span className="font-mono tabular-nums">{formatINR(order.rainSurge || 0)}</span>
+                </div>
+              )}
+              <div className="flex justify-between border-t border-neutral-100 pt-2 text-base font-bold text-neutral-950">
+                <span>
+                  {order.paymentMode === 'COD' ? 'Total Payable (COD)' : 'Total Paid'}
+                </span>
                 <span className="font-mono tabular-nums">{formatINR(order.totalAmount)}</span>
               </div>
             </div>
+          </div>
+
+          {/* Help / Issue with Order Support Card */}
+          <div className="rounded-3xl border border-neutral-200 bg-white p-5 sm:p-6 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <LifeBuoy className="h-4 w-4 text-orange-600" />
+                <h3 className="text-sm font-bold text-neutral-950">Help / Issue with Order</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSupportOpen((v) => !v)}
+                className="min-h-[34px] rounded-xl border border-neutral-200 px-3 text-xs font-bold text-neutral-800 hover:bg-neutral-50 cursor-pointer"
+              >
+                {supportOpen ? 'Close' : 'Report Issue'}
+              </button>
+            </div>
+
+            {orderTickets.length > 0 && (
+              <div className="space-y-2">
+                {orderTickets.map((t) => (
+                  <div
+                    key={t.id}
+                    className="rounded-2xl border border-neutral-200 bg-neutral-50 p-3 text-xs space-y-1"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-bold text-neutral-900">{t.category}</span>
+                      <span
+                        className={`rounded-md px-2 py-0.5 text-[10px] font-bold ${
+                          t.status === 'RESOLVED'
+                            ? 'bg-emerald-100 text-emerald-800'
+                            : t.status === 'IN_PROGRESS'
+                              ? 'bg-amber-100 text-amber-800'
+                              : 'bg-orange-100 text-orange-800'
+                        }`}
+                      >
+                        {t.status.replace('_', ' ')}
+                      </span>
+                    </div>
+                    <p className="text-neutral-600">{t.message}</p>
+                    {t.resolutionNote && (
+                      <p className="font-semibold text-emerald-800">
+                        Admin reply: {t.resolutionNote}
+                      </p>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {supportOpen && (
+              <form onSubmit={handleSubmitSupport} className="space-y-3 pt-1">
+                <label className="block">
+                  <span className="text-xs font-medium text-neutral-600">Issue Type</span>
+                  <select
+                    value={supportCategory}
+                    onChange={(e) =>
+                      setSupportCategory(e.target.value as SupportTicketDoc['category'])
+                    }
+                    className="mt-1 min-h-[42px] w-full rounded-xl border border-neutral-300 bg-white px-3 text-sm focus:border-neutral-950 focus:outline-none"
+                  >
+                    {SUPPORT_CATEGORIES.map((cat) => (
+                      <option key={cat} value={cat}>
+                        {cat}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="block">
+                  <span className="text-xs font-medium text-neutral-600">Describe the issue</span>
+                  <textarea
+                    rows={3}
+                    required
+                    minLength={5}
+                    maxLength={600}
+                    value={supportMessage}
+                    onChange={(e) => setSupportMessage(e.target.value)}
+                    placeholder="Share details so DukanGo support can help fast..."
+                    className="mt-1 w-full rounded-xl border border-neutral-300 px-3 py-2 text-sm focus:border-neutral-950 focus:outline-none"
+                  />
+                </label>
+                <button
+                  type="submit"
+                  disabled={submittingSupport}
+                  className="min-h-[44px] w-full rounded-xl bg-neutral-950 text-xs font-bold text-white hover:bg-neutral-800 disabled:opacity-60 cursor-pointer"
+                >
+                  {submittingSupport ? 'Submitting...' : 'Submit Support Ticket'}
+                </button>
+              </form>
+            )}
           </div>
         </div>
       </div>

@@ -9,9 +9,12 @@ import {
   LogOut,
   MapPin,
   PackageCheck,
+  Percent,
   Phone,
   Plus,
+  Printer,
   RotateCcw,
+  Share2,
   Store,
   Trash2,
   UserCheck,
@@ -35,6 +38,7 @@ import {
   toggleProductStock,
   updateProductPrice,
   updateShopOpenToggle,
+  updateShopStoreSale,
 } from '../firebase/firestoreService';
 import { ShopCategory } from '../types/domain';
 import { OrderDoc, ProductDoc, RiderDoc, ShopDoc, ShopKycDoc } from '../types/firebase';
@@ -43,6 +47,7 @@ import { PhoneOtpLoginCard } from '../components/auth/PhoneOtpLoginCard';
 import { CameraPhotoCapture } from '../components/media/CameraPhotoCapture';
 import { ThemeToggleButton } from '../context/ThemeContext';
 import { DukanGoLogo } from '../components/DukanGoLogo';
+import { PortalSkeleton } from '../components/PortalSkeleton';
 import { LocationPickerModal } from '../components/LocationPickerModal';
 import { PWAInstallButton } from '../components/PWAInstallButton';
 import { SimulatedQR } from '../components/SimulatedQR';
@@ -113,6 +118,8 @@ export const ShopkeeperPortal: React.FC = () => {
   // Prep time selection state
   const [acceptingOrderId, setAcceptingOrderId] = useState<string | null>(null);
   const [selectedPrepTime, setSelectedPrepTime] = useState<number>(15);
+  const [busyOrders, setBusyOrders] = useState<Record<string, 'accept' | 'reject'>>({});
+  const busyOrdersRef = React.useRef<Set<string>>(new Set());
 
   // Inventory add/edit state
   const [showAddForm, setShowAddForm] = useState(false);
@@ -120,8 +127,14 @@ export const ShopkeeperPortal: React.FC = () => {
   const [newItemDesc, setNewItemDesc] = useState('');
   const [newItemUnit, setNewItemUnit] = useState('1 pc');
   const [newItemPrice, setNewItemPrice] = useState('');
+  const [newItemMrp, setNewItemMrp] = useState('');
   const [editingPriceId, setEditingPriceId] = useState<string | null>(null);
   const [editingPriceValue, setEditingPriceValue] = useState('');
+  const [editingMrpValue, setEditingMrpValue] = useState('');
+
+  // Store-wide sale state
+  const [storeSalePercentInput, setStoreSalePercentInput] = useState('0');
+  const [savingStoreSale, setSavingStoreSale] = useState(false);
 
   // Live subscription to own shop doc (flips immediately when Admin approves!)
   useEffect(() => {
@@ -229,6 +242,13 @@ export const ShopkeeperPortal: React.FC = () => {
     }
   }, [shop, editingRejected]);
 
+  // Keep store-wide sale input synced with Firestore shop doc
+  useEffect(() => {
+    if (shop) {
+      setStoreSalePercentInput(String(shop.storeSalePercent ?? 0));
+    }
+  }, [shop?.id, shop?.storeSalePercent]);
+
   const shopId = shop?.id;
   const shopApprovalStatus = shop?.approvalStatus;
   const authUid = user?.uid;
@@ -251,8 +271,8 @@ export const ShopkeeperPortal: React.FC = () => {
           nextPlaced.add(o.id);
           if (initialized && !prevSet.has(o.id)) {
             sendLocalNotification(
-              `New Prepaid Order ${o.orderNumber}`,
-              `${o.customerName} · ₹${o.totalAmount} · Tap to accept & set prep time.`
+              `New ${o.paymentMode === 'COD' ? 'COD' : 'Prepaid'} Order ${o.orderNumber}`,
+              `${o.customerName} · Payable ₹${o.shopPayableAmount ?? o.subtotal} · Tap to accept & set prep time.`
             );
           }
         }
@@ -423,7 +443,115 @@ export const ShopkeeperPortal: React.FC = () => {
     (o) => o.status === 'RIDER_ASSIGNED' || o.status === 'RETURNING_TO_SHOP'
   ).length;
 
+  const todaySettlement = useMemo(() => {
+    const now = new Date();
+    const isSameLocalDay = (d: Date) =>
+      d.getFullYear() === now.getFullYear() &&
+      d.getMonth() === now.getMonth() &&
+      d.getDate() === now.getDate();
+
+    const todaysDelivered = orders.filter((o) => {
+      if (o.status !== 'DELIVERED') return false;
+      const raw = o.createdAt?.toDate ? o.createdAt.toDate() : null;
+      if (raw) return isSameLocalDay(raw);
+      const firstTs = o.timeline?.[0]?.timestamp;
+      if (!firstTs) return false;
+      const parsed = new Date(firstTs);
+      return !Number.isNaN(parsed.getTime()) && isSameLocalDay(parsed);
+    });
+
+    const grossSales = todaysDelivered.reduce((sum, o) => sum + (o.subtotal || 0), 0);
+    const commission = todaysDelivered.reduce(
+      (sum, o) => sum + (o.platformCommission ?? 0),
+      0
+    );
+    const netPayable = todaysDelivered.reduce(
+      (sum, o) =>
+        sum +
+        (typeof o.shopPayableAmount === 'number'
+          ? o.shopPayableAmount
+          : Math.max(0, (o.subtotal || 0) - (o.platformCommission ?? 0))),
+      0
+    );
+
+    return {
+      completedOrders: todaysDelivered.length,
+      grossSales,
+      commission,
+      netPayable,
+      dateLabel: now.toLocaleDateString('en-IN', {
+        day: '2-digit',
+        month: 'short',
+        year: 'numeric',
+      }),
+    };
+  }, [orders]);
+
+  const handleShareSettlementBill = async () => {
+    if (!shop) return;
+    const summary = [
+      `DukanGo Partner — Today's Settlement`,
+      `Shop: ${shop.name}`,
+      `Date: ${todaySettlement.dateLabel}`,
+      `Completed Orders: ${todaySettlement.completedOrders}`,
+      `Gross Sales: ${formatINR(todaySettlement.grossSales)}`,
+      `Platform Commission: -${formatINR(todaySettlement.commission)}`,
+      `Net Payable: ${formatINR(todaySettlement.netPayable)}`,
+      `Payout UPI: ${shop.upiId}`,
+    ].join('\n');
+    try {
+      if (navigator.share) {
+        await navigator.share({
+          title: `${shop.name} — Settlement (${todaySettlement.dateLabel})`,
+          text: summary,
+        });
+        return;
+      }
+    } catch {
+      // User dismissed share or share unavailable — fall through to clipboard
+    }
+    try {
+      await navigator.clipboard.writeText(summary);
+      notify('Settlement bill copied to clipboard!', 'success');
+    } catch {
+      notify('Could not copy settlement bill.', 'error');
+    }
+  };
+
+  const handleSaveStoreSale = async (nextActive: boolean, rawPct?: string) => {
+    if (!shop || savingStoreSale) return;
+    if (shop.offersDisabledByAdmin) {
+      notify('Offers are disabled by Admin for this shop.', 'error');
+      return;
+    }
+    const pct = Math.max(0, Math.min(95, Math.round(Number(rawPct ?? storeSalePercentInput) || 0)));
+    if (nextActive && pct <= 0) {
+      notify('Enter a discount percentage (1–95%) to enable Store Sale.', 'error');
+      return;
+    }
+    setSavingStoreSale(true);
+    try {
+      await updateShopStoreSale(shop.id, nextActive, pct);
+      setStoreSalePercentInput(String(pct));
+      notify(
+        nextActive
+          ? pct > 80
+            ? `Store sale (${pct}% OFF) saved — warning: >80% offers are reviewed by Admin.`
+            : `Store-Wide Sale (${pct}% OFF) is now LIVE!`
+          : 'Store-Wide Sale turned off.',
+        nextActive && pct > 80 ? 'info' : 'success'
+      );
+    } catch {
+      notify('Could not update Store-Wide Sale.', 'error');
+    } finally {
+      setSavingStoreSale(false);
+    }
+  };
+
   const handleConfirmAccept = async (order: OrderDoc) => {
+    if (busyOrdersRef.current.has(order.id)) return;
+    busyOrdersRef.current.add(order.id);
+    setBusyOrders((prev) => ({ ...prev, [order.id]: 'accept' }));
     try {
       const match = await acceptOrderWithPrepTime(order, selectedPrepTime, approvedRiders);
       setAcceptingOrderId(null);
@@ -435,21 +563,41 @@ export const ShopkeeperPortal: React.FC = () => {
       );
     } catch {
       notify('Could not accept order. Try again.', 'error');
+    } finally {
+      busyOrdersRef.current.delete(order.id);
+      setBusyOrders((prev) => {
+        const next = { ...prev };
+        delete next[order.id];
+        return next;
+      });
     }
   };
 
   const handleReject = async (order: OrderDoc) => {
+    if (busyOrdersRef.current.has(order.id)) return;
+    busyOrdersRef.current.add(order.id);
+    setBusyOrders((prev) => ({ ...prev, [order.id]: 'reject' }));
     try {
       await rejectShopOrder(order);
       notify(`Order ${order.orderNumber} rejected.`, 'info');
     } catch {
       notify('Could not reject order.', 'error');
+    } finally {
+      busyOrdersRef.current.delete(order.id);
+      setBusyOrders((prev) => {
+        const next = { ...prev };
+        delete next[order.id];
+        return next;
+      });
     }
   };
 
   const handleAddProduct = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!user || !shop || !newItemName.trim() || !Number(newItemPrice)) return;
+    const priceNum = Number(newItemPrice);
+    const mrpNum = newItemMrp.trim() ? Number(newItemMrp) : 0;
+    const validMrp = mrpNum > priceNum ? mrpNum : undefined;
     try {
       await addProduct({
         shopId: shop.id,
@@ -457,27 +605,29 @@ export const ShopkeeperPortal: React.FC = () => {
         name: newItemName,
         description: newItemDesc,
         unit: newItemUnit,
-        price: Number(newItemPrice),
+        price: priceNum,
+        mrp: validMrp,
         inStock: true,
       });
       setNewItemName('');
       setNewItemDesc('');
       setNewItemUnit('1 pc');
       setNewItemPrice('');
+      setNewItemMrp('');
       setShowAddForm(false);
-      notify('Item added to live catalog!', 'success');
+      notify(
+        validMrp && Math.round(((validMrp - priceNum) / validMrp) * 100) > 80
+          ? 'Item added — note: >80% discount will be reviewed by Admin.'
+          : 'Item added to live catalog!',
+        validMrp && Math.round(((validMrp - priceNum) / validMrp) * 100) > 80 ? 'info' : 'success'
+      );
     } catch {
       notify('Could not add item.', 'error');
     }
   };
 
   if (!authReady || (user && shopLoading && !hasLoadedShop)) {
-    return (
-      <div className="flex h-[100dvh] w-full flex-col items-center justify-center gap-4 overflow-hidden bg-[#f9f2e8]/60 px-4 pt-safe pb-safe">
-        <DukanGoLogo size="xl" className="dg-float" />
-        <p className="text-sm font-bold text-neutral-700">Loading DukanGo Partner...</p>
-      </div>
-    );
+    return <PortalSkeleton portal="shopkeeper" />;
   }
 
   if (!user) {
@@ -1109,6 +1259,66 @@ export const ShopkeeperPortal: React.FC = () => {
           </div>
         </div>
 
+        {/* Today's Settlement Card */}
+        {(tab === 'incoming' || tab === 'handover') && (
+          <section className="mb-6 rounded-3xl border border-emerald-200 bg-emerald-50/60 p-4 sm:p-5 space-y-3 dg-fade-up">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <p className="text-[11px] font-bold uppercase tracking-wider text-emerald-800">
+                  Today&apos;s Settlement · {todaySettlement.dateLabel}
+                </p>
+                <p className="text-xs text-emerald-900/80">
+                  {shop.name} · Payout UPI: <span className="font-mono font-semibold">{shop.upiId}</span>
+                </p>
+              </div>
+              <div className="flex items-center gap-2 print:hidden">
+                <button
+                  type="button"
+                  onClick={() => void handleShareSettlementBill()}
+                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-emerald-700 px-3.5 text-xs font-bold text-white hover:bg-emerald-800 active:scale-[0.97] transition cursor-pointer"
+                >
+                  <Share2 className="h-3.5 w-3.5" />
+                  <span>Share Bill</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => window.print()}
+                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-emerald-300 bg-white px-3 text-xs font-bold text-emerald-900 hover:bg-emerald-100 active:scale-[0.97] transition cursor-pointer"
+                >
+                  <Printer className="h-3.5 w-3.5" />
+                  <span>Print</span>
+                </button>
+              </div>
+            </div>
+            <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+              <div className="rounded-2xl bg-white p-3 border border-emerald-100">
+                <p className="text-[11px] font-medium text-neutral-500">Completed Orders</p>
+                <p className="mt-0.5 font-mono text-lg font-extrabold text-neutral-950 tabular-nums">
+                  {todaySettlement.completedOrders}
+                </p>
+              </div>
+              <div className="rounded-2xl bg-white p-3 border border-emerald-100">
+                <p className="text-[11px] font-medium text-neutral-500">Gross Sales</p>
+                <p className="mt-0.5 font-mono text-lg font-extrabold text-neutral-950 tabular-nums">
+                  {formatINR(todaySettlement.grossSales)}
+                </p>
+              </div>
+              <div className="rounded-2xl bg-white p-3 border border-emerald-100">
+                <p className="text-[11px] font-medium text-neutral-500">Commission</p>
+                <p className="mt-0.5 font-mono text-lg font-extrabold text-rose-700 tabular-nums">
+                  −{formatINR(todaySettlement.commission)}
+                </p>
+              </div>
+              <div className="rounded-2xl bg-emerald-700 p-3 text-white">
+                <p className="text-[11px] font-medium text-emerald-100">Net Payable</p>
+                <p className="mt-0.5 font-mono text-lg font-extrabold tabular-nums">
+                  {formatINR(todaySettlement.netPayable)}
+                </p>
+              </div>
+            </div>
+          </section>
+        )}
+
         {/* INCOMING ORDERS */}
         {tab === 'incoming' && (
           <div className="space-y-4">
@@ -1127,6 +1337,8 @@ export const ShopkeeperPortal: React.FC = () => {
               <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
                 {incomingOrders.map((order) => {
                   const isPickingPrep = acceptingOrderId === order.id;
+                  const orderBusy = busyOrders[order.id];
+                  const isOrderBusy = Boolean(orderBusy);
                   return (
                     <article
                       key={order.id}
@@ -1144,12 +1356,25 @@ export const ShopkeeperPortal: React.FC = () => {
                             <p className="text-xs text-neutral-600">{order.deliveryAddress}</p>
                           </div>
                           <div className="text-right shrink-0">
-                            <p className="font-mono text-lg font-extrabold text-neutral-950 tabular-nums">
-                              {formatINR(order.totalAmount)}
+                            <p className="text-[10px] font-semibold uppercase tracking-wide text-neutral-500">
+                              Shop Payable
                             </p>
-                            <span className="mt-1 inline-flex items-center gap-1 rounded-lg bg-emerald-50 px-2 py-1 text-[11px] font-bold text-emerald-800 whitespace-nowrap">
-                              <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-700" />
-                              PAID ONLINE (Prepaid)
+                            <p className="font-mono text-lg font-extrabold text-emerald-700 tabular-nums">
+                              {formatINR(
+                                typeof order.shopPayableAmount === 'number'
+                                  ? order.shopPayableAmount
+                                  : order.subtotal
+                              )}
+                            </p>
+                            <p className="font-mono text-[11px] text-neutral-500 tabular-nums">
+                              Items: {formatINR(order.subtotal)}
+                              {(order.platformCommission ?? 0) > 0
+                                ? ` − ₹${order.platformCommission} comm.`
+                                : ''}
+                            </p>
+                            <span className="mt-1 inline-flex items-center gap-1 rounded-lg bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-800 whitespace-nowrap">
+                              <CheckCircle2 className="h-3 w-3 shrink-0 text-emerald-700" />
+                              {order.paymentMode === 'COD' ? 'COD ORDER' : 'PAID ONLINE'}
                             </span>
                           </div>
                         </div>
@@ -1198,8 +1423,9 @@ export const ShopkeeperPortal: React.FC = () => {
                                 </span>
                                 <button
                                   type="button"
+                                  disabled={isOrderBusy}
                                   onClick={() => setAcceptingOrderId(null)}
-                                  className="text-xs font-semibold text-neutral-500 cursor-pointer"
+                                  className="text-xs font-semibold text-neutral-500 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                                 >
                                   Cancel
                                 </button>
@@ -1209,8 +1435,9 @@ export const ShopkeeperPortal: React.FC = () => {
                                   <button
                                     key={mins}
                                     type="button"
+                                    disabled={isOrderBusy}
                                     onClick={() => setSelectedPrepTime(mins)}
-                                    className={`min-h-[42px] rounded-xl font-mono text-xs font-bold cursor-pointer ${
+                                    className={`min-h-[42px] rounded-xl font-mono text-xs font-bold cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed ${
                                       selectedPrepTime === mins
                                         ? 'bg-neutral-950 text-white'
                                         : 'border border-neutral-300 bg-white text-neutral-800'
@@ -1222,28 +1449,33 @@ export const ShopkeeperPortal: React.FC = () => {
                               </div>
                               <button
                                 type="button"
+                                disabled={isOrderBusy}
                                 onClick={() => void handleConfirmAccept(order)}
-                                className="min-h-[46px] w-full rounded-xl bg-gradient-to-r from-[#ff7a3d] to-[#ff5a1f] text-sm font-bold text-white shadow-sm hover:brightness-105 active:scale-[0.97] transition cursor-pointer"
+                                className="min-h-[46px] w-full rounded-xl bg-gradient-to-r from-[#ff7a3d] to-[#ff5a1f] text-sm font-bold text-white shadow-sm hover:brightness-105 active:scale-[0.97] disabled:opacity-60 disabled:cursor-not-allowed transition cursor-pointer"
                               >
-                                Confirm ({selectedPrepTime} min) &amp; Broadcast to Riders
+                                {orderBusy === 'accept'
+                                  ? 'Accepting...'
+                                  : `Confirm (${selectedPrepTime} min) & Broadcast to Riders`}
                               </button>
                             </div>
                           ) : (
                             <div className="grid grid-cols-2 gap-3">
                               <button
                                 type="button"
+                                disabled={isOrderBusy}
                                 onClick={() => void handleReject(order)}
-                                className="min-h-[46px] rounded-xl border border-rose-200 bg-white text-sm font-bold text-rose-700 hover:bg-rose-50 active:scale-[0.97] transition cursor-pointer"
+                                className="min-h-[46px] rounded-xl border border-rose-200 bg-white text-sm font-bold text-rose-700 hover:bg-rose-50 active:scale-[0.97] disabled:opacity-60 disabled:cursor-not-allowed transition cursor-pointer"
                               >
-                                Reject Order
+                                {orderBusy === 'reject' ? 'Rejecting...' : 'Reject Order'}
                               </button>
                               <button
                                 type="button"
+                                disabled={isOrderBusy}
                                 onClick={() => {
                                   setSelectedPrepTime(15);
                                   setAcceptingOrderId(order.id);
                                 }}
-                                className="min-h-[46px] rounded-xl bg-gradient-to-r from-[#ff7a3d] to-[#ff5a1f] text-sm font-bold text-white shadow-sm hover:brightness-105 active:scale-[0.97] transition cursor-pointer"
+                                className="min-h-[46px] rounded-xl bg-gradient-to-r from-[#ff7a3d] to-[#ff5a1f] text-sm font-bold text-white shadow-sm hover:brightness-105 active:scale-[0.97] disabled:opacity-60 disabled:cursor-not-allowed transition cursor-pointer"
                               >
                                 Accept Order
                               </button>
@@ -1431,12 +1663,86 @@ export const ShopkeeperPortal: React.FC = () => {
               </button>
             </div>
 
+            {/* Store-Wide Sale Card */}
+            <div className="rounded-3xl border border-neutral-200 bg-white p-4 sm:p-5 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-orange-50 text-orange-600">
+                    <Percent className="h-5 w-5" />
+                  </div>
+                  <div className="min-w-0">
+                    <h2 className="text-sm font-extrabold text-neutral-950">Store-Wide Sale</h2>
+                    <p className="text-xs text-neutral-500">
+                      Highlight a store sale badge on your shop card for Rewari customers.
+                    </p>
+                  </div>
+                </div>
+                {shop.offersDisabledByAdmin ? (
+                  <span className="inline-flex items-center gap-1 rounded-xl bg-rose-50 px-3 py-1.5 text-xs font-bold text-rose-700">
+                    <AlertTriangle className="h-3.5 w-3.5" /> Disabled by Admin
+                  </span>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={savingStoreSale}
+                    onClick={() => void handleSaveStoreSale(!shop.storeSaleActive)}
+                    className={`min-h-[38px] rounded-xl px-4 text-xs font-bold transition cursor-pointer disabled:opacity-60 ${
+                      shop.storeSaleActive
+                        ? 'bg-emerald-700 text-white'
+                        : 'bg-neutral-200 text-neutral-800 hover:bg-neutral-300'
+                    }`}
+                  >
+                    {shop.storeSaleActive ? `Sale LIVE (${shop.storeSalePercent ?? 0}% OFF)` : 'Enable Sale'}
+                  </button>
+                )}
+              </div>
+
+              {shop.offersDisabledByAdmin ? (
+                <p className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-800">
+                  Promotional offers for this shop are temporarily disabled by Admin due to offer policy review.
+                </p>
+              ) : (
+                <div className="flex flex-wrap items-center gap-2">
+                  <label className="flex items-center gap-2">
+                    <span className="text-xs font-semibold text-neutral-600">Discount %</span>
+                    <input
+                      type="number"
+                      min={0}
+                      max={95}
+                      value={storeSalePercentInput}
+                      onChange={(e) => setStoreSalePercentInput(e.target.value)}
+                      className="min-h-[40px] w-20 rounded-xl border border-neutral-300 px-3 font-mono text-sm font-bold"
+                    />
+                  </label>
+                  <button
+                    type="button"
+                    disabled={savingStoreSale}
+                    onClick={() =>
+                      void handleSaveStoreSale(
+                        Number(storeSalePercentInput) > 0,
+                        storeSalePercentInput
+                      )
+                    }
+                    className="min-h-[40px] rounded-xl bg-neutral-950 px-4 text-xs font-bold text-white cursor-pointer disabled:opacity-60"
+                  >
+                    {savingStoreSale ? 'Saving...' : 'Save Sale'}
+                  </button>
+                  {Number(storeSalePercentInput) > 80 && (
+                    <span className="inline-flex items-center gap-1 rounded-xl bg-amber-50 border border-amber-300 px-2.5 py-1.5 text-[11px] font-bold text-amber-900">
+                      <AlertTriangle className="h-3.5 w-3.5 text-amber-600" />
+                      Warning: &gt;80% OFF may be flagged as fake offer by Admin
+                    </span>
+                  )}
+                </div>
+              )}
+            </div>
+
             {showAddForm && (
               <form
                 onSubmit={handleAddProduct}
                 className="dg-slide-up rounded-3xl border border-neutral-200 bg-neutral-50 p-4 sm:p-5 space-y-4"
               >
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
                   <label className="block">
                     <span className="text-xs font-medium text-neutral-600">Item Name *</span>
                     <input
@@ -1462,7 +1768,7 @@ export const ShopkeeperPortal: React.FC = () => {
                     />
                   </label>
                   <label className="block">
-                    <span className="text-xs font-medium text-neutral-600">Price (₹) *</span>
+                    <span className="text-xs font-medium text-neutral-600">Selling Price (₹) *</span>
                     <input
                       required
                       type="number"
@@ -1474,7 +1780,19 @@ export const ShopkeeperPortal: React.FC = () => {
                       className="mt-1 min-h-[44px] w-full rounded-xl border border-neutral-300 bg-white px-3 font-mono text-base sm:text-sm"
                     />
                   </label>
-                  <label className="block sm:col-span-3">
+                  <label className="block">
+                    <span className="text-xs font-medium text-neutral-600">MRP (₹, optional)</span>
+                    <input
+                      type="number"
+                      min={0}
+                      max={500000}
+                      value={newItemMrp}
+                      onChange={(e) => setNewItemMrp(e.target.value)}
+                      placeholder="299"
+                      className="mt-1 min-h-[44px] w-full rounded-xl border border-neutral-300 bg-white px-3 font-mono text-base sm:text-sm"
+                    />
+                  </label>
+                  <label className="block sm:col-span-2 lg:col-span-4">
                     <span className="text-xs font-medium text-neutral-600">Short Description</span>
                     <input
                       type="text"
@@ -1486,12 +1804,34 @@ export const ShopkeeperPortal: React.FC = () => {
                     />
                   </label>
                 </div>
-                <button
-                  type="submit"
-                  className="min-h-[46px] rounded-xl bg-neutral-950 px-6 text-sm font-bold text-white active:scale-[0.97] transition cursor-pointer"
-                >
-                  Save to Live Catalog
-                </button>
+                {Number(newItemMrp) > Number(newItemPrice) && Number(newItemPrice) > 0 && (() => {
+                  const pct = Math.round(
+                    ((Number(newItemMrp) - Number(newItemPrice)) / Number(newItemMrp)) * 100
+                  );
+                  return (
+                    <div
+                      className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-bold ${
+                        pct > 80
+                          ? 'bg-amber-50 border border-amber-300 text-amber-900'
+                          : 'bg-emerald-50 text-emerald-800'
+                      }`}
+                    >
+                      {pct > 80 && <AlertTriangle className="h-3.5 w-3.5 text-amber-600" />}
+                      <span>
+                        {pct}% OFF MRP
+                        {pct > 80 ? ' — Warning: >80% discounts are reviewed as potential fake offers' : ''}
+                      </span>
+                    </div>
+                  );
+                })()}
+                <div>
+                  <button
+                    type="submit"
+                    className="min-h-[46px] rounded-xl bg-neutral-950 px-6 text-sm font-bold text-white active:scale-[0.97] transition cursor-pointer"
+                  >
+                    Save to Live Catalog
+                  </button>
+                </div>
               </form>
             )}
 
@@ -1505,15 +1845,49 @@ export const ShopkeeperPortal: React.FC = () => {
               <div className="overflow-hidden rounded-3xl border border-neutral-200 bg-white divide-y divide-neutral-100">
                 {products.map((product) => {
                   const isEditing = editingPriceId === product.id;
+                  const mrpVal = product.mrp ?? 0;
+                  const hasDiscount = mrpVal > product.price;
+                  const offPct = hasDiscount
+                    ? Math.round(((mrpVal - product.price) / mrpVal) * 100)
+                    : 0;
                   return (
                     <div
                       key={product.id}
                       className="flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between"
                     >
                       <div className="min-w-0 flex-1">
-                        <p className="text-sm font-bold text-neutral-950">{product.name}</p>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <p className="text-sm font-bold text-neutral-950">{product.name}</p>
+                          {hasDiscount && !product.offerDisabledByAdmin && (
+                            <span
+                              className={`rounded-md px-1.5 py-0.5 text-[10px] font-bold ${
+                                offPct > 80
+                                  ? 'bg-amber-100 text-amber-900'
+                                  : 'bg-emerald-50 text-emerald-700'
+                              }`}
+                            >
+                              {offPct}% OFF
+                            </span>
+                          )}
+                          {hasDiscount && offPct > 80 && !product.offerDisabledByAdmin && (
+                            <span className="inline-flex items-center gap-0.5 rounded-md bg-rose-50 px-1.5 py-0.5 text-[10px] font-bold text-rose-700">
+                              <AlertTriangle className="h-3 w-3" /> Check MRP (&gt;80%)
+                            </span>
+                          )}
+                          {product.offerDisabledByAdmin && (
+                            <span className="rounded-md bg-neutral-100 px-1.5 py-0.5 text-[10px] font-bold text-neutral-500">
+                              Offer disabled by Admin
+                            </span>
+                          )}
+                        </div>
                         <p className="text-xs text-neutral-500">
                           {product.unit}
+                          {hasDiscount ? (
+                            <>
+                              {' '}
+                              · <span className="line-through font-mono">{formatINR(mrpVal)}</span> MRP
+                            </>
+                          ) : null}
                           {product.description ? ` · ${product.description}` : ''}
                         </p>
                       </div>
@@ -1522,28 +1896,48 @@ export const ShopkeeperPortal: React.FC = () => {
                           <form
                             onSubmit={(e) => {
                               e.preventDefault();
-                              updateProductPrice(product.id, Number(editingPriceValue))
+                              const nextPrice = Number(editingPriceValue);
+                              const nextMrp = editingMrpValue.trim()
+                                ? Number(editingMrpValue)
+                                : 0;
+                              updateProductPrice(product.id, nextPrice, nextMrp > nextPrice ? nextMrp : 0)
                                 .then(() => {
                                   setEditingPriceId(null);
-                                  notify('Price updated', 'success');
+                                  notify('Price & MRP updated', 'success');
                                 })
                                 .catch(() => notify('Update failed', 'error'));
                             }}
-                            className="flex items-center gap-1.5"
+                            className="flex flex-wrap items-center gap-1.5"
                           >
                             <input
                               type="number"
                               min={1}
                               autoFocus
+                              placeholder="Price"
                               value={editingPriceValue}
                               onChange={(e) => setEditingPriceValue(e.target.value)}
-                              className="min-h-[40px] w-24 rounded-xl border border-neutral-950 px-2.5 font-mono text-sm font-bold"
+                              className="min-h-[40px] w-20 rounded-xl border border-neutral-950 px-2 font-mono text-sm font-bold"
+                            />
+                            <input
+                              type="number"
+                              min={0}
+                              placeholder="MRP"
+                              value={editingMrpValue}
+                              onChange={(e) => setEditingMrpValue(e.target.value)}
+                              className="min-h-[40px] w-20 rounded-xl border border-neutral-300 px-2 font-mono text-sm"
                             />
                             <button
                               type="submit"
                               className="min-h-[40px] rounded-xl bg-neutral-950 px-3 text-xs font-bold text-white cursor-pointer"
                             >
                               Save
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setEditingPriceId(null)}
+                              className="min-h-[40px] rounded-xl border border-neutral-200 px-2.5 text-xs font-bold text-neutral-500 cursor-pointer"
+                            >
+                              ✕
                             </button>
                           </form>
                         ) : (
@@ -1552,6 +1946,7 @@ export const ShopkeeperPortal: React.FC = () => {
                             onClick={() => {
                               setEditingPriceId(product.id);
                               setEditingPriceValue(String(product.price));
+                              setEditingMrpValue(product.mrp ? String(product.mrp) : '');
                             }}
                             className="min-h-[40px] rounded-xl border border-neutral-200 px-3.5 font-mono text-sm font-bold text-neutral-950 tabular-nums cursor-pointer"
                           >

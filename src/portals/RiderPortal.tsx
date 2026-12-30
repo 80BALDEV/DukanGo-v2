@@ -18,7 +18,12 @@ import {
   Trash2,
   UserCheck,
 } from 'lucide-react';
-import { RIDER_PAY_CONFIG } from '../config/pricing';
+import {
+  calculatePickupBonus,
+  calculateRainSurge,
+  DEFAULT_MASTER_RATE_CARD,
+} from '../utils/distanceFee';
+import { computeRiderPocketSnapshot } from '../utils/orderSplit';
 import { REWARI_DEFAULT_COORDS } from '../constants/categories';
 import { useToast } from '../context/ToastContext';
 import { useAuth } from '../firebase/AuthContext';
@@ -54,9 +59,11 @@ import { CameraPhotoCapture } from '../components/media/CameraPhotoCapture';
 import { LiveRouteMap } from '../components/LiveRouteMap';
 import { ThemeToggleButton } from '../context/ThemeContext';
 import { DukanGoLogo } from '../components/DukanGoLogo';
+import { PortalSkeleton } from '../components/PortalSkeleton';
 import { LocationPickerModal } from '../components/LocationPickerModal';
 import { PWAInstallButton } from '../components/PWAInstallButton';
 import { TripSummaryModal } from '../components/rider/TripSummaryModal';
+import { RiderPocketTab } from '../components/rider/RiderPocketTab';
 
 type RiderTab = 'requests' | 'active' | 'earnings' | 'profile';
 
@@ -96,12 +103,7 @@ export const RiderPortal: React.FC = () => {
   const myOrdersRef = useRef<OrderDoc[]>([]);
 
   // Live operational state
-  const [rateCard, setRateCard] = useState<RateCardConfig>({
-    BASE_PAY: RIDER_PAY_CONFIG.BASE_PAY,
-    BASE_DISTANCE_KM: RIDER_PAY_CONFIG.BASE_DISTANCE_KM,
-    PER_KM_RATE: RIDER_PAY_CONFIG.PER_KM_RATE,
-    RETURN_PER_KM_RATE: RIDER_PAY_CONFIG.RETURN_PER_KM_RATE,
-  });
+  const [rateCard, setRateCard] = useState<RateCardConfig>(DEFAULT_MASTER_RATE_CARD);
   const [availableOrders, setAvailableOrders] = useState<OrderDoc[]>([]);
   const [myOrders, setMyOrders] = useState<OrderDoc[]>([]);
   const [tab, setTab] = useState<RiderTab>('requests');
@@ -112,6 +114,8 @@ export const RiderPortal: React.FC = () => {
   const [returnOtpInput, setReturnOtpInput] = useState<Record<string, string>>({});
   const [otpError, setOtpError] = useState<Record<string, string>>({});
   const [tripSummaryOrder, setTripSummaryOrder] = useState<OrderDoc | null>(null);
+  const [busyOrders, setBusyOrders] = useState<Record<string, 'assign' | 'pickup' | 'delivery'>>({});
+  const busyOrdersRef = useRef<Set<string>>(new Set());
 
   // GPS watcher refs
   const [gpsOrderId, setGpsOrderId] = useState<string | null>(null);
@@ -264,7 +268,7 @@ export const RiderPortal: React.FC = () => {
         if (initialized && !prev.has(o.id) && riderIsOnlineRef.current) {
           sendLocalNotification(
             `New Delivery Request (${o.orderNumber})`,
-            `Pickup: ${o.shopName} · Earn ₹${o.riderEarning} (PREPAID)`
+            `Pickup: ${o.shopName} · Earn ₹${o.riderEarningAmount ?? o.riderEarning} (${o.paymentMode === 'COD' ? 'COD' : 'PREPAID'})`
           );
         }
       });
@@ -434,22 +438,47 @@ export const RiderPortal: React.FC = () => {
     }
   };
 
+  const pocketSnapshot = useMemo(
+    () =>
+      computeRiderPocketSnapshot({
+        completedOrdersCount: rider?.completedOrdersCount ?? 0,
+        disputesCount: rider?.disputesCount ?? 0,
+        pocketBalance: rider?.pocketBalance ?? 0,
+      }),
+    [rider?.completedOrdersCount, rider?.disputesCount, rider?.pocketBalance]
+  );
+
   const rankedRequests = useMemo(() => {
     if (!rider) return [];
+    const activeRainSurge = calculateRainSurge(rateCard);
     return availableOrders
       .map((order) => {
         const myDistanceKm = calcDistanceKm(
           { lat: rider.lat, lng: rider.lng },
           { lat: order.shopLat, lng: order.shopLng }
         );
+        const pickupInfo = calculatePickupBonus(myDistanceKm, rateCard);
+        const isCod = order.paymentMode === 'COD';
+        const codBlocked =
+          isCod &&
+          (pocketSnapshot.tier.prepaidOnly ||
+            pocketSnapshot.availableCashLimit < order.subtotal);
+        const basePay = order.riderBaseDeliveryPay ?? order.riderEarning;
+        const rainSurge = order.rainSurge ?? activeRainSurge;
+        const estimatedEarning = basePay + pickupInfo.pickupBonus + rainSurge;
         return {
           order,
           myDistanceKm,
+          pickupInfo,
+          rainSurge,
+          estimatedEarning,
+          isCod,
+          codBlocked,
           isNearestMatch: order.matchedRiderId === rider.uid,
         };
       })
       .sort((a, b) => a.myDistanceKm - b.myDistanceKm);
-  }, [availableOrders, rider]);
+  }, [availableOrders, rider, rateCard, pocketSnapshot]);
 
   const activeTrips = useMemo(
     () =>
@@ -469,7 +498,11 @@ export const RiderPortal: React.FC = () => {
   );
 
   const totalTripEarnings = useMemo(
-    () => completedTrips.reduce((sum, order) => sum + order.riderEarning, 0),
+    () =>
+      completedTrips.reduce(
+        (sum, order) => sum + (order.riderEarningAmount ?? order.riderEarning),
+        0
+      ),
     [completedTrips]
   );
 
@@ -477,6 +510,14 @@ export const RiderPortal: React.FC = () => {
 
   const handleToggleOnline = async () => {
     if (!rider || rider.approvalStatus !== 'APPROVED') return;
+    if (!rider.isOnline && pocketSnapshot.shouldAutoOffline) {
+      notify(
+        `Available Cash Limit is ${formatINR(pocketSnapshot.availableCashLimit)}. Deposit COD cash in Pocket tab before going Online.`,
+        'error'
+      );
+      setTab('earnings');
+      return;
+    }
     try {
       await updateRiderOnlineStatus(rider.uid, !rider.isOnline);
       notify(
@@ -489,18 +530,35 @@ export const RiderPortal: React.FC = () => {
   };
 
   const handleAcceptRequest = async (order: OrderDoc) => {
-    if (!rider) return;
+    if (!rider || busyOrdersRef.current.has(order.id)) return;
+    busyOrdersRef.current.add(order.id);
+    setBusyOrders((prev) => ({ ...prev, [order.id]: 'assign' }));
     try {
-      await assignRiderToOrder(order, rider, kyc?.phone || '');
+      await assignRiderToOrder(order, rider, kyc?.phone || '', rateCard);
       notify(`Accepted ${order.orderNumber}! Head to ${order.shopName}.`, 'success');
       setTab('active');
-    } catch {
-      notify('Order may have already been accepted by another rider.', 'error');
+    } catch (err) {
+      notify(
+        err instanceof Error
+          ? err.message
+          : 'Order may have already been accepted by another rider.',
+        'error'
+      );
+    } finally {
+      busyOrdersRef.current.delete(order.id);
+      setBusyOrders((prev) => {
+        const next = { ...prev };
+        delete next[order.id];
+        return next;
+      });
     }
   };
 
   const handlePickupVerify = async (order: OrderDoc) => {
+    if (busyOrdersRef.current.has(order.id)) return;
     const code = pickupOtpInput[order.id] || '';
+    busyOrdersRef.current.add(order.id);
+    setBusyOrders((prev) => ({ ...prev, [order.id]: 'pickup' }));
     try {
       const res = await verifyPickupOtp(order, code);
       setOtpError((prev) => ({
@@ -512,6 +570,13 @@ export const RiderPortal: React.FC = () => {
       }
     } catch {
       notify('Failed to verify Pickup OTP.', 'error');
+    } finally {
+      busyOrdersRef.current.delete(order.id);
+      setBusyOrders((prev) => {
+        const next = { ...prev };
+        delete next[order.id];
+        return next;
+      });
     }
   };
 
@@ -529,7 +594,10 @@ export const RiderPortal: React.FC = () => {
   };
 
   const handleDeliveryVerify = async (order: OrderDoc) => {
+    if (busyOrdersRef.current.has(order.id)) return;
     const code = deliveryOtpInput[order.id] || '';
+    busyOrdersRef.current.add(order.id);
+    setBusyOrders((prev) => ({ ...prev, [order.id]: 'delivery' }));
     try {
       const res = await verifyDeliveryOtp(order, code, rateCard);
       setOtpError((prev) => ({
@@ -539,9 +607,22 @@ export const RiderPortal: React.FC = () => {
       if (res.ok && res.completedOrder) {
         setGpsOrderId(null);
         setTripSummaryOrder(res.completedOrder);
+        if (res.autoOfflined) {
+          notify(
+            'Auto-Offline: Cash limit reached. Deposit collected COD cash in the Pocket tab to go back Online.',
+            'error'
+          );
+        }
       }
     } catch {
       notify('Failed to complete delivery.', 'error');
+    } finally {
+      busyOrdersRef.current.delete(order.id);
+      setBusyOrders((prev) => {
+        const next = { ...prev };
+        delete next[order.id];
+        return next;
+      });
     }
   };
 
@@ -563,12 +644,7 @@ export const RiderPortal: React.FC = () => {
   };
 
   if (!authReady || (user && riderLoading && !hasLoadedRider)) {
-    return (
-      <div className="flex h-[100dvh] w-full flex-col items-center justify-center gap-4 overflow-hidden bg-[#f9f2e8]/60 px-4 pt-safe pb-safe">
-        <DukanGoLogo size="xl" className="dg-float" />
-        <p className="text-sm font-bold text-neutral-700">Loading DukanGo Rider...</p>
-      </div>
-    );
+    return <PortalSkeleton portal="rider" />;
   }
 
   if (!user) {
@@ -997,7 +1073,7 @@ export const RiderPortal: React.FC = () => {
                   id: 'active',
                   label: activeTrips.length > 0 ? `Active Trip (${activeTrips.length})` : 'Active Trip',
                 },
-                { id: 'earnings', label: 'Daily Earnings' },
+                { id: 'earnings', label: 'Pocket & Earnings' },
                 { id: 'profile', label: 'Profile & KYC' },
               ] as const
             ).map((item) => (
@@ -1016,7 +1092,8 @@ export const RiderPortal: React.FC = () => {
             ))}
           </div>
           <span className="font-mono text-xs text-neutral-600">
-            ₹{rateCard.BASE_PAY} base ({rateCard.BASE_DISTANCE_KM} km) · ₹{rateCard.PER_KM_RATE}/km
+            ₹{rateCard.riderTier1Pay} (0–{rateCard.deliveryTier1MaxKm} km) · ₹{rateCard.riderTier2Pay} (–{rateCard.deliveryTier2MaxKm} km) · +₹{rateCard.riderExtraPerKm}/km
+            {rateCard.rainSurgeEnabled ? ` · +₹${rateCard.rainSurgeAmount} Rain` : ''}
           </span>
         </div>
 
@@ -1043,6 +1120,22 @@ export const RiderPortal: React.FC = () => {
             <h1 className="text-2xl font-extrabold tracking-tight text-neutral-950">
               Nearby Delivery Requests
             </h1>
+
+            {pocketSnapshot.shouldAutoOffline && (
+              <button
+                type="button"
+                onClick={() => setTab('earnings')}
+                className="flex w-full items-start gap-3 rounded-2xl border-2 border-rose-500 bg-rose-50 p-4 text-left text-rose-950 cursor-pointer"
+              >
+                <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-rose-700" />
+                <div className="min-w-0 flex-1">
+                  <p className="text-sm font-extrabold">Auto-Offline: Deposit COD Cash Required</p>
+                  <p className="text-xs text-rose-800">
+                    Available Cash Limit: {formatINR(pocketSnapshot.availableCashLimit)}. Tap to open Pocket &amp; submit UPI deposit.
+                  </p>
+                </div>
+              </button>
+            )}
 
             {!rider.isOnline ? (
               <div className="rounded-3xl border border-neutral-200 bg-neutral-50 py-14 text-center px-4">
@@ -1077,79 +1170,131 @@ export const RiderPortal: React.FC = () => {
               </div>
             ) : (
               <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-                {rankedRequests.map(({ order, myDistanceKm, isNearestMatch }) => (
-                  <article
-                    key={order.id}
-                    className="rounded-3xl border-2 border-neutral-950 bg-white p-5 space-y-4"
-                  >
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-3 py-1.5 text-xs font-bold text-white">
-                        <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
-                        PREPAID — Do Not Collect Money
-                      </span>
-                      <span className="text-xs font-bold text-orange-700 whitespace-nowrap">
-                        {isNearestMatch ? 'Nearest Rider Match' : 'Available Request'}
-                      </span>
-                    </div>
+                {rankedRequests.map(
+                  ({
+                    order,
+                    myDistanceKm,
+                    pickupInfo,
+                    rainSurge,
+                    estimatedEarning,
+                    isCod,
+                    codBlocked,
+                    isNearestMatch,
+                  }) => {
+                    const outOfRange = !pickupInfo.isWithinAssignLimit;
+                    const acceptDisabled =
+                      Boolean(busyOrders[order.id]) || outOfRange || codBlocked;
+                    const acceptLabel =
+                      busyOrders[order.id] === 'assign'
+                        ? 'Accepting...'
+                        : outOfRange
+                          ? `Too Far (>${pickupInfo.maxAssignKm} km)`
+                          : codBlocked
+                            ? pocketSnapshot.tier.prepaidOnly
+                              ? 'Prepaid Only Tier'
+                              : `Low Cash Limit (${formatINR(pocketSnapshot.availableCashLimit)})`
+                            : 'Accept Delivery';
 
-                    <div className="flex items-start justify-between gap-3">
-                      <div>
-                        <p className="font-mono text-xs text-neutral-500">
-                          {order.orderNumber} · {myDistanceKm} km from you
-                        </p>
-                        <h2 className="mt-0.5 text-lg font-extrabold text-neutral-950">
-                          {order.shopName}
-                        </h2>
-                        <p className="text-xs text-neutral-600">
-                          Pickup: {order.shopAddress} · {order.distanceKm} km drop
-                        </p>
-                        {order.prepTimeMinutes && (
-                          <p className="mt-1 inline-flex items-center gap-1 text-xs font-semibold text-neutral-900">
-                            <Clock className="h-3.5 w-3.5 text-orange-600" />
-                            Ready in ~{order.prepTimeMinutes} min
-                          </p>
-                        )}
-                      </div>
-                      <div className="rounded-2xl bg-neutral-100 px-3.5 py-2 text-right shrink-0">
-                        <p className="text-[11px] font-semibold text-neutral-600">Trip Earning</p>
-                        <p className="font-mono text-xl font-extrabold text-neutral-950 tabular-nums">
-                          {formatINR(order.riderEarning)}
-                        </p>
-                      </div>
-                    </div>
-
-                    <div className="rounded-2xl bg-neutral-50 p-3.5 text-sm">
-                      <div className="flex items-start gap-2">
-                        <MapPin className="mt-0.5 h-4 w-4 shrink-0 text-emerald-700" />
-                        <div>
-                          <p className="text-xs font-semibold text-neutral-500">Drop Location</p>
-                          <p className="text-sm font-medium text-neutral-950">
-                            {order.deliveryAddress}
-                          </p>
+                    return (
+                      <article
+                        key={order.id}
+                        className="rounded-3xl border-2 border-neutral-950 bg-white p-5 space-y-4"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          {isCod ? (
+                            <span className="inline-flex items-center gap-1.5 rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-bold text-white">
+                              <IndianRupee className="h-3.5 w-3.5 shrink-0" />
+                              COD — Collect {formatINR(order.totalAmount)}
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-3 py-1.5 text-xs font-bold text-white">
+                              <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                              PREPAID — Do Not Collect Money
+                            </span>
+                          )}
+                          <span className="text-xs font-bold text-orange-700 whitespace-nowrap">
+                            {isNearestMatch ? 'Nearest Rider Match' : 'Available Request'}
+                          </span>
                         </div>
-                      </div>
-                    </div>
 
-                    <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                      <a
-                        href={buildGoogleMapsDirectionsUrl(order.shopLat, order.shopLng)}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex min-h-[46px] items-center justify-center gap-1.5 rounded-xl border border-neutral-300 bg-white text-sm font-semibold text-neutral-900 hover:bg-neutral-50"
-                      >
-                        <span>Route to Shop</span>
-                        <ExternalLink className="h-3.5 w-3.5" />
-                      </a>
-                      <button
-                        type="button"
-                        onClick={() => void handleAcceptRequest(order)}
-                        className="min-h-[46px] rounded-xl bg-gradient-to-r from-[#ff7a3d] to-[#ff5a1f] text-sm font-bold text-white shadow-sm hover:brightness-105 active:scale-[0.97] transition cursor-pointer"
-                      >
-                        Accept Delivery
-                      </button>
-                    </div>
-                  </article>
-                ))}
+                        <div className="flex items-start justify-between gap-3">
+                          <div>
+                            <p className="font-mono text-xs text-neutral-500">
+                              {order.orderNumber} · {myDistanceKm} km from you
+                            </p>
+                            <h2 className="mt-0.5 text-lg font-extrabold text-neutral-950">
+                              {order.shopName}
+                            </h2>
+                            <p className="text-xs text-neutral-600">
+                              Pickup: {order.shopAddress} · {order.distanceKm} km drop
+                            </p>
+                            <div className="mt-1.5 flex flex-wrap gap-1.5 text-[11px] font-bold">
+                              {pickupInfo.pickupBonus > 0 && (
+                                <span className="rounded-md bg-orange-50 px-2 py-0.5 text-orange-800">
+                                  +{formatINR(pickupInfo.pickupBonus)} pickup bonus
+                                </span>
+                              )}
+                              {rainSurge > 0 && (
+                                <span className="rounded-md bg-sky-50 px-2 py-0.5 text-sky-800">
+                                  +{formatINR(rainSurge)} rain surge
+                                </span>
+                              )}
+                              {isCod && (
+                                <span className="rounded-md bg-amber-50 px-2 py-0.5 text-amber-900">
+                                  Item bill: {formatINR(order.subtotal)}
+                                </span>
+                              )}
+                            </div>
+                            {order.prepTimeMinutes && (
+                              <p className="mt-1 inline-flex items-center gap-1 text-xs font-semibold text-neutral-900">
+                                <Clock className="h-3.5 w-3.5 text-orange-600" />
+                                Ready in ~{order.prepTimeMinutes} min
+                              </p>
+                            )}
+                          </div>
+                          <div className="rounded-2xl bg-neutral-100 px-3.5 py-2 text-right shrink-0">
+                            <p className="text-[11px] font-semibold text-neutral-600">Trip Earning</p>
+                            <p className="font-mono text-xl font-extrabold text-neutral-950 tabular-nums">
+                              {formatINR(estimatedEarning)}
+                            </p>
+                          </div>
+                        </div>
+
+                        <div className="rounded-2xl bg-neutral-50 p-3.5 text-sm">
+                          <div className="flex items-start gap-2">
+                            <MapPin className="mt-0.5 h-4 w-4 shrink-0 text-emerald-700" />
+                            <div>
+                              <p className="text-xs font-semibold text-neutral-500">Drop Location</p>
+                              <p className="text-sm font-medium text-neutral-950">
+                                {order.deliveryAddress}
+                              </p>
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                          <a
+                            href={buildGoogleMapsDirectionsUrl(order.shopLat, order.shopLng)}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex min-h-[46px] items-center justify-center gap-1.5 rounded-xl border border-neutral-300 bg-white text-sm font-semibold text-neutral-900 hover:bg-neutral-50"
+                          >
+                            <span>Route to Shop</span>
+                            <ExternalLink className="h-3.5 w-3.5" />
+                          </a>
+                          <button
+                            type="button"
+                            disabled={acceptDisabled}
+                            onClick={() => void handleAcceptRequest(order)}
+                            className="min-h-[46px] rounded-xl bg-gradient-to-r from-[#ff7a3d] to-[#ff5a1f] px-3 text-sm font-bold text-white shadow-sm hover:brightness-105 active:scale-[0.97] disabled:bg-none disabled:bg-neutral-300 disabled:text-neutral-700 disabled:cursor-not-allowed transition cursor-pointer"
+                          >
+                            {acceptLabel}
+                          </button>
+                        </div>
+                      </article>
+                    );
+                  }
+                )}
               </div>
             )}
           </div>
@@ -1226,12 +1371,19 @@ export const RiderPortal: React.FC = () => {
 
                     <div className="space-y-4 lg:col-span-6">
                       <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-3 py-1.5 text-xs font-bold text-white">
-                          <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
-                          PREPAID — Do Not Collect Money
-                        </span>
+                        {order.paymentMode === 'COD' ? (
+                          <span className="inline-flex items-center gap-1.5 rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-bold text-white">
+                            <IndianRupee className="h-3.5 w-3.5 shrink-0" />
+                            COD — Collect {formatINR(order.totalAmount)}
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-3 py-1.5 text-xs font-bold text-white">
+                            <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                            PREPAID — Do Not Collect Money
+                          </span>
+                        )}
                         <span className="font-mono text-xs font-bold text-neutral-950 tabular-nums">
-                          Est. Earn {formatINR(order.riderEarning)}
+                          Est. Earn {formatINR(order.riderEarningAmount ?? order.riderEarning)}
                         </span>
                       </div>
 
@@ -1410,10 +1562,11 @@ export const RiderPortal: React.FC = () => {
                                   />
                                   <button
                                     type="button"
+                                    disabled={Boolean(busyOrders[order.id])}
                                     onClick={() => void handlePickupVerify(order)}
-                                    className="min-h-[46px] shrink-0 rounded-xl bg-neutral-950 px-3.5 sm:px-5 text-xs sm:text-sm font-bold text-white active:scale-[0.97] transition cursor-pointer"
+                                    className="min-h-[46px] shrink-0 rounded-xl bg-neutral-950 px-3.5 sm:px-5 text-xs sm:text-sm font-bold text-white active:scale-[0.97] disabled:opacity-60 disabled:cursor-not-allowed transition cursor-pointer"
                                   >
-                                    Verify
+                                    {busyOrders[order.id] === 'pickup' ? 'Verifying...' : 'Verify'}
                                   </button>
                                 </div>
                               </div>
@@ -1489,7 +1642,17 @@ export const RiderPortal: React.FC = () => {
                             {order.pickupVerified && (
                               <div className="mt-3 space-y-2.5">
                                 <p className="text-xs text-neutral-600">
-                                  Hand over the prepaid package and enter the 4-digit Delivery OTP from <strong>{order.customerName}</strong>.
+                                  {order.paymentMode === 'COD' ? (
+                                    <>
+                                      Collect <strong>{formatINR(order.totalAmount)}</strong> cash from{' '}
+                                      <strong>{order.customerName}</strong> (item bill {formatINR(order.subtotal)} deducted from Pocket) and enter the 4-digit Delivery OTP.
+                                    </>
+                                  ) : (
+                                    <>
+                                      Hand over the prepaid package and enter the 4-digit Delivery OTP from{' '}
+                                      <strong>{order.customerName}</strong>.
+                                    </>
+                                  )}
                                 </p>
                                 <div className="flex gap-2">
                                   <input
@@ -1508,10 +1671,11 @@ export const RiderPortal: React.FC = () => {
                                   />
                                   <button
                                     type="button"
+                                    disabled={Boolean(busyOrders[order.id])}
                                     onClick={() => void handleDeliveryVerify(order)}
-                                    className="min-h-[46px] shrink-0 rounded-xl bg-emerald-700 px-3.5 sm:px-5 text-xs sm:text-sm font-bold text-white active:scale-[0.97] transition cursor-pointer"
+                                    className="min-h-[46px] shrink-0 rounded-xl bg-emerald-700 px-3.5 sm:px-5 text-xs sm:text-sm font-bold text-white active:scale-[0.97] disabled:opacity-60 disabled:cursor-not-allowed transition cursor-pointer"
                                   >
-                                    Complete
+                                    {busyOrders[order.id] === 'delivery' ? 'Completing...' : 'Complete'}
                                   </button>
                                 </div>
                               </div>
@@ -1537,18 +1701,19 @@ export const RiderPortal: React.FC = () => {
           </div>
         )}
 
-        {/* DAILY EARNINGS (Prepaid only — zero cash collected section) */}
+        {/* POCKET & DAILY EARNINGS */}
         {tab === 'earnings' && (
           <div className="space-y-6">
             <div className="flex flex-wrap items-baseline justify-between gap-2">
               <h1 className="text-2xl font-extrabold tracking-tight text-neutral-950">
-                Daily Earnings
+                Pocket &amp; Earnings
               </h1>
               <p className="font-mono text-xs text-neutral-500">
-                ₹{rateCard.BASE_PAY} base ({rateCard.BASE_DISTANCE_KM} km) · ₹{rateCard.PER_KM_RATE}
-                /km · ₹{rateCard.RETURN_PER_KM_RATE}/km return
+                ₹{rateCard.riderTier1Pay} (0–{rateCard.deliveryTier1MaxKm} km) · ₹{rateCard.riderTier2Pay} (–{rateCard.deliveryTier2MaxKm} km) · +₹{rateCard.riderExtraPerKm}/km · +₹{rateCard.pickupBonusPerKm}/km pickup
               </p>
             </div>
+
+            <RiderPocketTab rider={rider} />
 
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <div className="rounded-3xl bg-neutral-950 p-6 text-white">
@@ -1557,7 +1722,7 @@ export const RiderPortal: React.FC = () => {
                   {formatINR(totalTripEarnings)}
                 </p>
                 <p className="mt-1.5 text-xs text-neutral-300">
-                  Includes delivery &amp; post-pickup return payouts
+                  Includes delivery, pickup bonus, rain surge &amp; return payouts
                 </p>
               </div>
               <div className="rounded-3xl border border-neutral-200 bg-white p-6">
@@ -1584,6 +1749,8 @@ export const RiderPortal: React.FC = () => {
                   {completedTrips.map((order) => {
                     const isReturn = order.status === 'RETURNED_TO_SHOP';
                     const b = order.earningsBreakdown;
+                    const tripEarn = order.riderEarningAmount ?? order.riderEarning;
+                    const isCod = order.paymentMode === 'COD';
                     return (
                       <div
                         key={order.id}
@@ -1607,11 +1774,17 @@ export const RiderPortal: React.FC = () => {
                         </div>
                         <div className="text-right shrink-0">
                           <p className="font-mono text-sm font-extrabold text-emerald-700 tabular-nums">
-                            +{formatINR(order.riderEarning)} earned
+                            +{formatINR(tripEarn)} earned
                           </p>
-                          <span className="mt-0.5 inline-flex items-center gap-1 rounded-md bg-emerald-50 px-2 py-0.5 text-[11px] font-bold text-emerald-800">
-                            PREPAID — Do Not Collect Money
-                          </span>
+                          {isCod ? (
+                            <span className="mt-0.5 inline-flex items-center gap-1 rounded-md bg-amber-50 px-2 py-0.5 text-[11px] font-bold text-amber-900">
+                              COD · -{formatINR(order.subtotal)} item bill
+                            </span>
+                          ) : (
+                            <span className="mt-0.5 inline-flex items-center gap-1 rounded-md bg-emerald-50 px-2 py-0.5 text-[11px] font-bold text-emerald-800">
+                              PREPAID — Do Not Collect Money
+                            </span>
+                          )}
                         </div>
                       </div>
                     );
@@ -1719,7 +1892,7 @@ export const RiderPortal: React.FC = () => {
           [
             { id: 'requests', label: 'Requests', icon: ListChecks, badge: rankedRequests.length },
             { id: 'active', label: 'Active', icon: Bike, badge: activeTrips.length },
-            { id: 'earnings', label: 'Earnings', icon: IndianRupee, badge: 0 },
+            { id: 'earnings', label: 'Pocket', icon: IndianRupee, badge: 0 },
             { id: 'profile', label: 'Profile', icon: UserCheck, badge: 0 },
           ] as const
         ).map(({ id, label, icon: Icon, badge }) => (

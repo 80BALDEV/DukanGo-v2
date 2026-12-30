@@ -103,10 +103,20 @@ export default defineConfig(() => {
         },
       },
     ],
-    // Pre-bundle pre-installed React hook libraries at boot so lazy discovery
+    // Pre-bundle pre-installed React hook & lazy-route libraries at boot so lazy discovery
     // with HMR disabled cannot split React across mismatched .vite/deps hashes.
     optimizeDeps: {
-      include: ['react', 'react-dom', 'react-dom/client', 'lucide-react'],
+      include: [
+        'react',
+        'react-dom',
+        'react-dom/client',
+        'lucide-react',
+        'framer-motion',
+        'leaflet',
+        'qrcode',
+        '@capacitor/core',
+        '@capacitor-firebase/authentication',
+      ],
     },
     resolve: {
       dedupe: ['react', 'react-dom'],

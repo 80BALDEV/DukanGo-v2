@@ -8,7 +8,7 @@ export type ShopCategory =
   | 'Food'
   | 'Medical';
 
-export type PaymentMode = 'UPI' | 'QR';
+export type PaymentMode = 'UPI' | 'QR' | 'COD';
 
 export type OrderStatus =
   | 'PLACED'
@@ -26,17 +26,86 @@ export interface GeoPoint {
   lng: number;
 }
 
-export interface RateCardConfig {
+export interface CategoryCommissionConfig {
+  pct: number;
+  cap: number;
+}
+
+export interface MasterRateCard {
+  // Customer Delivery Fee slabs (editable in Admin)
+  deliveryTier1MaxKm: number;
+  deliveryTier1Fee: number;
+  deliveryTier2MaxKm: number;
+  deliveryTier2Fee: number;
+  deliveryExtraPerKm: number;
+  minOrderAbove5Km: number;
+
+  // Rider Payout slabs (editable in Admin)
+  riderTier1Pay: number;
+  riderTier2Pay: number;
+  riderExtraPerKm: number;
+  returnPerKmRate: number;
+
+  // Pickup Bonus (editable in Admin)
+  pickupBonusFreeKm: number;
+  pickupBonusPerKm: number;
+  pickupBonusMax: number;
+  pickupMaxAssignKm: number;
+
+  // Rain / Weather Surge (editable in Admin; 100% to rider)
+  rainSurgeEnabled: boolean;
+  rainSurgeAmount: number;
+
+  // Category-wise commissions (editable in Admin)
+  commissions: Record<ShopCategory, CategoryCommissionConfig>;
+
+  // Backward-compatible legacy keys synced with rider payout slab
   BASE_PAY: number;
   BASE_DISTANCE_KM: number;
   PER_KM_RATE: number;
   RETURN_PER_KM_RATE: number;
 }
 
+export type RateCardConfig = MasterRateCard;
+
+export interface OrderSplitSnapshot {
+  itemSubtotal: number;
+  shopDiscount: number;
+  platformCommission: number;
+  commissionRatePct: number;
+  commissionCap: number;
+  shopPayableAmount: number;
+  customerDeliveryFee: number;
+  riderBaseDeliveryPay: number;
+  pickupBonus: number;
+  rainSurge: number;
+  riderEarningAmount: number;
+  platformFee: number;
+  handlingFee: number;
+  customerTotal: number;
+  dropDistanceKm: number;
+  pickupDistanceKm: number;
+  minOrderBlocked: boolean;
+  minOrderRequired: number;
+  codAllowed: boolean;
+}
+
+export type RiderCashTierId = 'STARTER' | 'SILVER' | 'GOLD' | 'PRO';
+
+export interface RiderCashTier {
+  id: RiderCashTierId;
+  label: string;
+  maxCashLimit: number;
+  minOrders: number;
+  prepaidOnly: boolean;
+}
+
 export interface EarningsBreakdown {
   basePay: number;
   extraDistanceKm: number;
   distancePay: number;
+  pickupBonus?: number;
+  rainSurge?: number;
   returnDistanceKm: number;
   returnPay: number;
   totalDistanceKm: number;
@@ -73,7 +142,12 @@ export interface Product {
   inStock: boolean;
   isPopular?: boolean;
   veg?: boolean;
+  mrp?: number;
+  offerDisabledByAdmin?: boolean;
 }
+
+export type SupportTicketStatus = 'OPEN' | 'IN_PROGRESS' | 'RESOLVED';
+export type CouponDiscountType = 'FLAT' | 'PERCENT';
 
 export interface CartItem {
   productId: string;
@@ -117,7 +191,7 @@ export interface Order {
   riderEarning: number;
   distanceKm: number;
   paymentMode: PaymentMode;
-  paymentStatus: 'PAID';
+  paymentStatus: 'PAID' | 'COD_PENDING';
   status: OrderStatus;
   prepTimeMinutes?: number;
   pickupOtp: string;
@@ -147,6 +221,8 @@ export interface Order {
   earningsBreakdown?: EarningsBreakdown;
   shopPayoutSettled?: boolean;
   riderPayoutSettled?: boolean;
+  couponCode?: string;
+  couponDiscount?: number;
   timeline: OrderTimelineEvent[];
 }
 

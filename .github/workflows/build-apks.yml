@@ -175,18 +175,26 @@ jobs:
           node scripts/configure-android-portal.mjs --write-config
           npx cap add android
 
-          # Optional: drop google-services.json before configure script runs
-          if [ -n "${GOOGLE_SERVICES_JSON_B64:-}" ]; then
-            printf '%s' "$GOOGLE_SERVICES_JSON_B64" | tr -d '[:space:]' | base64 --decode > android/app/google-services.json
-            echo "Decoded GOOGLE_SERVICES_JSON_BASE64 -> android/app/google-services.json"
-          elif [ -f "google-services.json" ]; then
-            cp google-services.json android/app/google-services.json
-            echo "Copied repo google-services.json -> android/app/google-services.json"
-          elif [ -f "firebase/google-services.json" ]; then
-            cp firebase/google-services.json android/app/google-services.json
-            echo "Copied firebase/google-services.json -> android/app/google-services.json"
-          elif [ "${{ matrix.portal }}" = "admin" ]; then
-            echo "::warning::google-services.json not found. Admin APK will build cleanly, but Native Google Sign-In requires GOOGLE_SERVICES_JSON_BASE64 (or android/app/google-services.json) + SHA-1 registered in Firebase Console (dukango-rewari-app-ff233)."
+          # Right now google-services.json is registered only for in.dukango.admin.
+          # Once customer/rider/shopkeeper package names + SHA-1/SHA-256 are added in Firebase Console,
+          # this script will automatically enable google-services.json for all matching portals too.
+          if [ "${{ matrix.portal }}" = "admin" ]; then
+            if [ -n "${GOOGLE_SERVICES_JSON_B64:-}" ]; then
+              printf '%s' "$GOOGLE_SERVICES_JSON_B64" | tr -d '[:space:]' | base64 --decode > android/app/google-services.json
+              echo "Decoded GOOGLE_SERVICES_JSON_BASE64 -> android/app/google-services.json (admin)"
+            elif [ -f "google-services.json" ]; then
+              cp google-services.json android/app/google-services.json
+              echo "Copied repo google-services.json -> android/app/google-services.json (admin)"
+            elif [ -f "firebase/google-services.json" ]; then
+              cp firebase/google-services.json android/app/google-services.json
+              echo "Copied firebase/google-services.json -> android/app/google-services.json (admin)"
+            else
+              rm -f android/app/google-services.json
+              echo "::warning::google-services.json not found for admin. Native Google Sign-In requires GOOGLE_SERVICES_JSON_BASE64 + SHA-1 registered in Firebase Console (dukango-rewari-app-ff233)."
+            fi
+          else
+            rm -f android/app/google-services.json
+            echo "Skipping google-services.json for ${{ matrix.portal }} (only admin is currently registered in Firebase Android config)."
           fi
 
           npx cap sync android

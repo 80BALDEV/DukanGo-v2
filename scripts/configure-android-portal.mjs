@@ -59,6 +59,11 @@ if (process.argv.includes('--write-config')) {
         skipNativeAuth: true,
         providers: ['google.com'],
       },
+      SplashScreen: {
+        launchShowDuration: 250,
+        launchAutoHide: true,
+        showSpinner: false,
+      },
     },
   };
   fs.writeFileSync(
@@ -175,13 +180,21 @@ if (hasMatchingGoogleServices) {
   }
   if (fs.existsSync(gradlePath)) {
     let appGradle = fs.readFileSync(gradlePath, 'utf8');
-    if (!appGradle.includes("apply plugin: 'com.google.gms.google-services'")) {
-      appGradle += "\napply plugin: 'com.google.gms.google-services'\n";
+    if (!appGradle.includes("com.google.gms.google-services")) {
+      appGradle += "\nif (file('google-services.json').exists()) {\n    apply plugin: 'com.google.gms.google-services'\n}\n";
       fs.writeFileSync(gradlePath, appGradle, 'utf8');
-      console.log(`Applied com.google.gms.google-services plugin for ${portal.appId}`);
+      console.log(`Added conditional com.google.gms.google-services plugin for ${portal.appId}`);
     }
   }
 } else {
+  if (fs.existsSync(googleServicesPath)) {
+    try {
+      fs.unlinkSync(googleServicesPath);
+      console.log(`Removed mismatched android/app/google-services.json for ${portal.appId}`);
+    } catch (err) {
+      console.warn('Could not remove mismatched google-services.json:', err.message);
+    }
+  }
   console.log(
     `No matching client in google-services.json for ${portal.appId} — using safe Firebase XML fallback strings so build succeeds.`
   );

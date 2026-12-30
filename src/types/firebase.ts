@@ -1,5 +1,6 @@
 import { Timestamp } from 'firebase/firestore';
 import {
+  CouponDiscountType,
   EarningsBreakdown,
   OrderItem,
   OrderStatus,
@@ -7,6 +8,7 @@ import {
   PaymentMode,
   RateCardConfig,
   ShopCategory,
+  SupportTicketStatus,
 } from './domain';
 
 export type ShopApprovalStatus = 'PENDING_KYC' | 'APPROVED' | 'PAUSED' | 'REJECTED';
@@ -42,6 +44,9 @@ export interface ShopDoc {
   reviewCount?: number;
   isOpen: boolean;
   approvalStatus: ShopApprovalStatus;
+  storeSalePercent?: number;
+  storeSaleActive?: boolean;
+  offersDisabledByAdmin?: boolean;
   createdAt?: Timestamp | null;
   updatedAt?: Timestamp | null;
 }
@@ -78,6 +83,8 @@ export interface ProductDoc {
   name: string;
   description?: string;
   price: number;
+  mrp?: number;
+  offerDisabledByAdmin?: boolean;
   unit: string;
   inStock: boolean;
   isPopular?: boolean;
@@ -97,6 +104,13 @@ export interface RiderDoc {
   rating?: number;
   lat: number;
   lng: number;
+  completedOrdersCount?: number;
+  disputesCount?: number;
+  pocketBalance?: number;
+  maxCashLimit?: number;
+  availableCashLimit?: number;
+  lastPocketOrderId?: string;
+  lastDepositWarning?: boolean;
   createdAt?: Timestamp | null;
   updatedAt?: Timestamp | null;
 }
@@ -139,12 +153,26 @@ export interface OrderDoc {
   customerLng: number;
   items: OrderItem[];
   subtotal: number;
+  shopDiscount?: number;
+  platformCommission?: number;
+  commissionRatePct?: number;
+  commissionCap?: number;
+  shopPayableAmount?: number;
   deliveryFee: number;
+  riderBaseDeliveryPay?: number;
+  pickupBonus?: number;
+  rainSurge?: number;
+  platformFee?: number;
+  handlingFee?: number;
+  couponCode?: string;
+  couponDiscount?: number;
   totalAmount: number;
   riderEarning: number;
+  riderEarningAmount?: number;
   distanceKm: number;
+  pickupDistanceKm?: number;
   paymentMode: PaymentMode;
-  paymentStatus: 'PAID';
+  paymentStatus: 'PAID' | 'COD_PENDING';
   status: OrderStatus;
   prepTimeMinutes?: number;
   pickupOtp: string;
@@ -183,6 +211,21 @@ export interface RateCardDoc extends RateCardConfig {
   updatedAt?: Timestamp | null;
 }
 
+export type CashDepositStatus = 'PENDING' | 'APPROVED' | 'REJECTED';
+
+export interface CashDepositDoc {
+  id: string;
+  riderId: string;
+  riderName: string;
+  amount: number;
+  utr: string;
+  upiId: string;
+  status: CashDepositStatus;
+  note?: string;
+  createdAt?: Timestamp | null;
+  updatedAt?: Timestamp | null;
+}
+
 export interface AppReleaseEntry {
   versionName: string;
   versionCode: number;
@@ -199,3 +242,36 @@ export interface AppReleasesDoc {
   updatedAt?: Timestamp | null;
 }
 
+export interface SupportTicketDoc {
+  id: string;
+  orderId: string;
+  orderNumber: string;
+  customerId: string;
+  customerName: string;
+  customerPhone?: string;
+  shopId?: string;
+  shopName?: string;
+  category: 'Late Delivery' | 'Missing / Wrong Item' | 'Payment / Refund' | 'OTP / Handover' | 'Other';
+  message: string;
+  status: SupportTicketStatus;
+  resolutionNote?: string;
+  createdAt?: Timestamp | null;
+  updatedAt?: Timestamp | null;
+}
+
+export interface CouponDoc {
+  id: string;
+  code: string;
+  title: string;
+  discountType: CouponDiscountType;
+  discountValue: number;
+  minOrder: number;
+  maxDiscount: number;
+  active: boolean;
+  category?: ShopCategory | 'All';
+  usageLimit?: number;
+  usedCount?: number;
+  expiresAt?: string;
+  createdAt?: Timestamp | null;
+  updatedAt?: Timestamp | null;
+}

@@ -9,13 +9,14 @@ export type AdminTab =
   | 'team'
   | 'kyc'
   | 'payouts'
+  | 'support'
   | 'settings';
 
 export type TeamRoleTab = 'ALL' | 'riders' | 'shops' | 'customers';
 
 export type AdminAccent = 'forest' | 'ocean' | 'plum' | 'ember';
 export type WeekStart = 'sunday' | 'monday';
-export type SettingsSubTab = 'appearance' | 'rates' | 'notifications' | 'releases' | 'profile';
+export type SettingsSubTab = 'appearance' | 'rates' | 'coupons' | 'notifications' | 'releases' | 'profile';
 
 export interface ConfirmActionState {
   title: string;

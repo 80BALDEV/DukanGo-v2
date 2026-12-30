@@ -6,6 +6,7 @@ import {
   limit,
   onSnapshot,
   query,
+  runTransaction,
   serverTimestamp,
   setDoc,
   Unsubscribe,
@@ -16,15 +17,19 @@ import {
 import { calculateTripEarnings, RIDER_PAY_CONFIG } from '../config/pricing';
 import { CATEGORY_IMAGES, REWARI_DEFAULT_COORDS } from '../constants/categories';
 import {
+  CouponDiscountType,
   OrderItem,
   OrderTimelineEvent,
   PaymentMode,
   RateCardConfig,
   ShopCategory,
+  SupportTicketStatus,
 } from '../types/domain';
 import {
   AppReleaseEntry,
   AppReleasesDoc,
+  CashDepositDoc,
+  CouponDoc,
   CustomerProfileDoc,
   OrderDoc,
   ProductDoc,
@@ -35,7 +40,14 @@ import {
   ShopApprovalStatus,
   ShopDoc,
   ShopKycDoc,
+  SupportTicketDoc,
 } from '../types/firebase';
+import {
+  calculatePickupBonus,
+  DEFAULT_MASTER_RATE_CARD,
+  DUKANGO_DEPOSIT_UPI_ID,
+  normalizeMasterRateCard,
+} from '../utils/distanceFee';
 import {
   calcDistanceKm,
   clampStr,
@@ -43,6 +55,12 @@ import {
   generateOtp4,
   sanitizeUrl,
 } from '../utils/format';
+import {
+  calculateOrderSplit,
+  computeDropOtpPocketDelta,
+  computeRiderPocketSnapshot,
+  isCodAllowedForSubtotal,
+} from '../utils/orderSplit';
 import { db, handleFirestoreError, OperationType } from './config';
 
 // Helper to ensure valid non-NaN coordinates within WGS84 bounds
@@ -83,58 +101,53 @@ function logListenerError(
 }
 
 // ------------------------------------------------------------------
-// Rate Card (/settings/rateCard)
+// Master Rate Card (/app_settings/rate_card)
 // ------------------------------------------------------------------
 export function subscribeRateCard(onChange: (card: RateCardConfig) => void): Unsubscribe {
-  const ref = doc(db, 'settings', 'rateCard');
+  const ref = doc(db, 'app_settings', 'rate_card');
   return onSnapshot(
     ref,
     (snap) => {
       if (snap.exists()) {
-        const data = snap.data() as RateCardDoc;
-        onChange({
-          BASE_PAY: Number(data.BASE_PAY ?? RIDER_PAY_CONFIG.BASE_PAY),
-          BASE_DISTANCE_KM: Number(data.BASE_DISTANCE_KM ?? RIDER_PAY_CONFIG.BASE_DISTANCE_KM),
-          PER_KM_RATE: Number(data.PER_KM_RATE ?? RIDER_PAY_CONFIG.PER_KM_RATE),
-          RETURN_PER_KM_RATE: Number(data.RETURN_PER_KM_RATE ?? RIDER_PAY_CONFIG.RETURN_PER_KM_RATE),
-        });
+        const data = snap.data() as Partial<RateCardDoc>;
+        onChange(normalizeMasterRateCard(data));
       } else {
-        onChange({
-          BASE_PAY: RIDER_PAY_CONFIG.BASE_PAY,
-          BASE_DISTANCE_KM: RIDER_PAY_CONFIG.BASE_DISTANCE_KM,
-          PER_KM_RATE: RIDER_PAY_CONFIG.PER_KM_RATE,
-          RETURN_PER_KM_RATE: RIDER_PAY_CONFIG.RETURN_PER_KM_RATE,
-        });
+        onChange(normalizeMasterRateCard(DEFAULT_MASTER_RATE_CARD));
       }
     },
     (error) => {
-      console.warn('Rate card listener fallback:', error);
-      onChange({
-        BASE_PAY: RIDER_PAY_CONFIG.BASE_PAY,
-        BASE_DISTANCE_KM: RIDER_PAY_CONFIG.BASE_DISTANCE_KM,
-        PER_KM_RATE: RIDER_PAY_CONFIG.PER_KM_RATE,
-        RETURN_PER_KM_RATE: RIDER_PAY_CONFIG.RETURN_PER_KM_RATE,
-      });
+      console.warn('Rate card listener fallback (using defaults):', error);
+      onChange(normalizeMasterRateCard(DEFAULT_MASTER_RATE_CARD));
     }
   );
 }
 
 export async function updateRateCard(card: RateCardConfig): Promise<void> {
-  const path = 'settings/rateCard';
+  const path = 'app_settings/rate_card';
+  const normalized = normalizeMasterRateCard(card);
   try {
-    await setDoc(doc(db, 'settings', 'rateCard'), {
-      BASE_PAY: safePositiveNumber(card.BASE_PAY, RIDER_PAY_CONFIG.BASE_PAY, 1000),
-      BASE_DISTANCE_KM: safePositiveNumber(
-        card.BASE_DISTANCE_KM,
-        RIDER_PAY_CONFIG.BASE_DISTANCE_KM,
-        50
-      ),
-      PER_KM_RATE: safePositiveNumber(card.PER_KM_RATE, RIDER_PAY_CONFIG.PER_KM_RATE, 500),
-      RETURN_PER_KM_RATE: safePositiveNumber(
-        card.RETURN_PER_KM_RATE,
-        RIDER_PAY_CONFIG.RETURN_PER_KM_RATE,
-        500
-      ),
+    await setDoc(doc(db, 'app_settings', 'rate_card'), {
+      deliveryTier1MaxKm: normalized.deliveryTier1MaxKm,
+      deliveryTier1Fee: normalized.deliveryTier1Fee,
+      deliveryTier2MaxKm: normalized.deliveryTier2MaxKm,
+      deliveryTier2Fee: normalized.deliveryTier2Fee,
+      deliveryExtraPerKm: normalized.deliveryExtraPerKm,
+      minOrderAbove5Km: normalized.minOrderAbove5Km,
+      riderTier1Pay: normalized.riderTier1Pay,
+      riderTier2Pay: normalized.riderTier2Pay,
+      riderExtraPerKm: normalized.riderExtraPerKm,
+      returnPerKmRate: normalized.returnPerKmRate,
+      pickupBonusFreeKm: normalized.pickupBonusFreeKm,
+      pickupBonusPerKm: normalized.pickupBonusPerKm,
+      pickupBonusMax: normalized.pickupBonusMax,
+      pickupMaxAssignKm: normalized.pickupMaxAssignKm,
+      rainSurgeEnabled: normalized.rainSurgeEnabled,
+      rainSurgeAmount: normalized.rainSurgeAmount,
+      commissions: normalized.commissions,
+      BASE_PAY: normalized.riderTier1Pay,
+      BASE_DISTANCE_KM: normalized.deliveryTier1MaxKm,
+      PER_KM_RATE: normalized.riderExtraPerKm,
+      RETURN_PER_KM_RATE: normalized.returnPerKmRate,
       updatedAt: serverTimestamp(),
     });
   } catch (error) {
@@ -538,6 +551,40 @@ export async function setShopApprovalStatus(
   }
 }
 
+export async function updateShopStoreSale(
+  shopId: string,
+  storeSaleActive: boolean,
+  storeSalePercent: number
+): Promise<void> {
+  const path = `shops/${shopId}`;
+  const pct = Math.max(0, Math.min(95, Math.round(Number(storeSalePercent) || 0)));
+  try {
+    await updateDoc(doc(db, 'shops', shopId), {
+      storeSaleActive: Boolean(storeSaleActive && pct > 0),
+      storeSalePercent: pct,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function adminSetShopOffersDisabled(
+  shopId: string,
+  disabled: boolean
+): Promise<void> {
+  const path = `shops/${shopId}`;
+  try {
+    await updateDoc(doc(db, 'shops', shopId), {
+      offersDisabledByAdmin: disabled,
+      ...(disabled ? { storeSaleActive: false } : {}),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
 export async function removeShopAndKyc(shopId: string): Promise<void> {
   const path = `shops/${shopId}`;
   const batch = writeBatch(db);
@@ -603,10 +650,16 @@ export async function addProduct(input: {
   description?: string;
   unit: string;
   price: number;
+  mrp?: number;
   inStock: boolean;
 }): Promise<void> {
   const id = generateDocId('prod');
   const path = `products/${id}`;
+  const cleanPrice = Math.max(1, safePositiveNumber(input.price, 1, 500000));
+  const cleanMrp =
+    typeof input.mrp === 'number' && input.mrp > 0
+      ? Math.max(cleanPrice, safePositiveNumber(input.mrp, cleanPrice, 500000))
+      : 0;
   try {
     await setDoc(doc(db, 'products', id), {
       id,
@@ -615,7 +668,8 @@ export async function addProduct(input: {
       name: clampStr(input.name, 120),
       description: clampStr(input.description, 300),
       unit: clampStr(input.unit, 40) || '1 pc',
-      price: Math.max(1, safePositiveNumber(input.price, 1, 500000)),
+      price: cleanPrice,
+      ...(cleanMrp > 0 ? { mrp: cleanMrp } : {}),
       inStock: Boolean(input.inStock),
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
@@ -625,11 +679,37 @@ export async function addProduct(input: {
   }
 }
 
-export async function updateProductPrice(productId: string, price: number): Promise<void> {
+export async function updateProductPrice(
+  productId: string,
+  price: number,
+  mrp?: number
+): Promise<void> {
+  const path = `products/${productId}`;
+  const cleanPrice = Math.max(1, safePositiveNumber(price, 1, 500000));
+  const patch: Record<string, unknown> = {
+    price: cleanPrice,
+    updatedAt: serverTimestamp(),
+  };
+  if (typeof mrp === 'number' && mrp > 0) {
+    patch.mrp = Math.max(cleanPrice, safePositiveNumber(mrp, cleanPrice, 500000));
+  } else if (mrp === 0) {
+    patch.mrp = 0;
+  }
+  try {
+    await updateDoc(doc(db, 'products', productId), patch);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function adminSetProductOfferDisabled(
+  productId: string,
+  disabled: boolean
+): Promise<void> {
   const path = `products/${productId}`;
   try {
     await updateDoc(doc(db, 'products', productId), {
-      price: Math.max(1, safePositiveNumber(price, 1, 500000)),
+      offerDisabledByAdmin: disabled,
       updatedAt: serverTimestamp(),
     });
   } catch (error) {
@@ -833,6 +913,12 @@ export async function submitRiderRegistration(
       rating: 4.9,
       lat: safeLat(input.lat ?? REWARI_DEFAULT_COORDS.lat),
       lng: safeLng(input.lng ?? REWARI_DEFAULT_COORDS.lng),
+      completedOrdersCount: 0,
+      disputesCount: 0,
+      pocketBalance: 0,
+      maxCashLimit: 0,
+      availableCashLimit: 0,
+      lastDepositWarning: false,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
@@ -1049,6 +1135,9 @@ export async function createPrepaidOrder(input: {
   customerLat: number;
   customerLng: number;
   items: OrderItem[];
+  shopDiscount?: number;
+  couponCode?: string;
+  couponDiscount?: number;
   paymentMode: PaymentMode;
   rateCard: RateCardConfig;
 }): Promise<OrderDoc> {
@@ -1063,11 +1152,9 @@ export async function createPrepaidOrder(input: {
   }));
 
   const subtotal = cleanItems.reduce((sum, item) => sum + item.price * item.quantity, 0);
-  const deliveryFee =
-    subtotal >= RIDER_PAY_CONFIG.DELIVERY_FEE_FREE_THRESHOLD
-      ? 0
-      : RIDER_PAY_CONFIG.STANDARD_DELIVERY_FEE;
-  const totalAmount = subtotal + deliveryFee;
+  if (input.paymentMode === 'COD' && !isCodAllowedForSubtotal(subtotal)) {
+    throw new Error('Cash on Delivery is disabled for orders of ₹1,500 or above.');
+  }
 
   const custLat = safeLat(input.customerLat);
   const custLng = safeLng(input.customerLng);
@@ -1075,16 +1162,50 @@ export async function createPrepaidOrder(input: {
     { lat: input.shop.lat, lng: input.shop.lng },
     { lat: custLat, lng: custLng }
   );
-  const estEarn = calculateTripEarnings(distanceKm, 0, 14, input.rateCard).totalEarning;
+
+  // Lock full payment split snapshot at checkout so future Admin edits never affect past orders
+  const split = calculateOrderSplit({
+    itemSubtotal: subtotal,
+    shopDiscount: input.shopDiscount ?? 0,
+    category: input.shop.category,
+    dropDistanceKm: distanceKm,
+    pickupDistanceKm: 0,
+    rateCard: input.rateCard,
+  });
+
+  if (split.minOrderBlocked) {
+    throw new Error(
+      `Minimum order value of ₹${split.minOrderRequired} is required for deliveries over ${input.rateCard.deliveryTier2MaxKm || 5} km.`
+    );
+  }
+
+  const initialBreakdown = calculateTripEarnings(
+    distanceKm,
+    0,
+    14,
+    input.rateCard,
+    0,
+    split.rainSurge
+  );
   const orderNumber = `DG-${Math.floor(1000 + Math.random() * 9000)}`;
   const nowIso = new Date().toISOString();
+  const isCod = input.paymentMode === 'COD';
   const initialTimeline: OrderTimelineEvent[] = [
     {
       status: 'PLACED',
       timestamp: nowIso,
-      note: `Placed & paid via ${input.paymentMode} (Prepaid)`,
+      note: isCod
+        ? `Placed via Cash on Delivery (COD)`
+        : `Placed & paid via ${input.paymentMode} (Prepaid)`,
     },
   ];
+
+  const cleanCouponCode = clampStr((input.couponCode || '').toUpperCase().replace(/[^A-Z0-9_-]/g, ''), 32);
+  const cleanCouponDiscount = Math.max(
+    0,
+    Math.min(split.itemSubtotal, Math.round(Number(input.couponDiscount) || 0))
+  );
+  const finalCustomerTotal = Math.max(1, split.customerTotal - cleanCouponDiscount);
 
   const payload = {
     id,
@@ -1103,13 +1224,28 @@ export async function createPrepaidOrder(input: {
     customerLat: custLat,
     customerLng: custLng,
     items: cleanItems,
-    subtotal,
-    deliveryFee,
-    totalAmount,
-    riderEarning: estEarn,
+    subtotal: split.itemSubtotal,
+    shopDiscount: split.shopDiscount,
+    platformCommission: split.platformCommission,
+    commissionRatePct: split.commissionRatePct,
+    commissionCap: split.commissionCap,
+    shopPayableAmount: split.shopPayableAmount,
+    deliveryFee: split.customerDeliveryFee,
+    riderBaseDeliveryPay: split.riderBaseDeliveryPay,
+    pickupBonus: 0,
+    rainSurge: split.rainSurge,
+    platformFee: split.platformFee,
+    handlingFee: split.handlingFee,
+    ...(cleanCouponCode && cleanCouponDiscount > 0
+      ? { couponCode: cleanCouponCode, couponDiscount: cleanCouponDiscount }
+      : {}),
+    totalAmount: finalCustomerTotal,
+    riderEarning: split.riderEarningAmount,
+    riderEarningAmount: split.riderEarningAmount,
     distanceKm,
+    pickupDistanceKm: 0,
     paymentMode: input.paymentMode,
-    paymentStatus: 'PAID' as const,
+    paymentStatus: (isCod ? 'COD_PENDING' : 'PAID') as 'PAID' | 'COD_PENDING',
     status: 'PLACED' as const,
     pickupOtp: generateOtp4(),
     deliveryOtp: generateOtp4(),
@@ -1119,6 +1255,7 @@ export async function createPrepaidOrder(input: {
     riderLng: safeLng(input.shop.lng),
     routeProgress: 0,
     isLiveTrackingActive: false,
+    earningsBreakdown: initialBreakdown,
     timeline: initialTimeline,
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
@@ -1210,9 +1347,44 @@ export async function rejectShopOrder(order: OrderDoc, reason?: string): Promise
 export async function assignRiderToOrder(
   order: OrderDoc,
   rider: RiderDoc,
-  riderPhone: string
+  riderPhone: string,
+  rateCard: RateCardConfig = RIDER_PAY_CONFIG
 ): Promise<void> {
   const path = `orders/${order.id}`;
+  const pickupDist = calcDistanceKm(
+    { lat: rider.lat, lng: rider.lng },
+    { lat: order.shopLat, lng: order.shopLng }
+  );
+  const pickupEval = calculatePickupBonus(pickupDist, rateCard);
+  if (!pickupEval.isWithinAssignLimit) {
+    throw new Error(
+      `Pickup distance (${pickupEval.pickupDistanceKm} km) exceeds max limit (${pickupEval.maxAssignKm} km).`
+    );
+  }
+
+  // Enforce Trust-Based Rider COD limits before assigning a COD order
+  if (order.paymentMode === 'COD') {
+    const pocket = computeRiderPocketSnapshot({
+      completedOrdersCount: rider.completedOrdersCount,
+      disputesCount: rider.disputesCount,
+      pocketBalance: rider.pocketBalance,
+    });
+    if (pocket.tier.prepaidOnly || pocket.availableCashLimit < order.subtotal) {
+      throw new Error(
+        pocket.tier.prepaidOnly
+          ? 'Starter tier (0–19 orders) is Prepaid Only. Complete 20 orders to unlock COD.'
+          : `Insufficient COD cash limit (₹${pocket.availableCashLimit}). Deposit cash to accept this order.`
+      );
+    }
+  }
+
+  const baseDeliveryPay =
+    typeof order.riderBaseDeliveryPay === 'number'
+      ? order.riderBaseDeliveryPay
+      : Math.max(0, (order.riderEarningAmount ?? order.riderEarning) - (order.rainSurge ?? 0));
+  const rainSurge = Math.max(0, Math.round(order.rainSurge ?? 0));
+  const lockedRiderEarning = baseDeliveryPay + pickupEval.pickupBonus + rainSurge;
+
   try {
     await updateDoc(doc(db, 'orders', order.id), {
       status: 'RIDER_ASSIGNED',
@@ -1220,6 +1392,10 @@ export async function assignRiderToOrder(
       riderName: clampStr(rider.name, 100),
       riderPhone: clampStr(riderPhone, 24),
       riderVehicle: clampStr(rider.vehicle, 120),
+      pickupDistanceKm: pickupEval.pickupDistanceKm,
+      pickupBonus: pickupEval.pickupBonus,
+      riderEarning: lockedRiderEarning,
+      riderEarningAmount: lockedRiderEarning,
       acceptedByRiderAt: new Date().toISOString(),
       riderLat: safeLat(rider.lat),
       riderLng: safeLng(rider.lng),
@@ -1228,7 +1404,10 @@ export async function assignRiderToOrder(
         {
           status: 'RIDER_ASSIGNED',
           timestamp: new Date().toISOString(),
-          note: `Assigned to ${rider.name}`,
+          note:
+            pickupEval.pickupBonus > 0
+              ? `Assigned to ${rider.name} (Pickup ${pickupEval.pickupDistanceKm} km · +₹${pickupEval.pickupBonus} bonus)`
+              : `Assigned to ${rider.name}`,
         },
       ],
       updatedAt: serverTimestamp(),
@@ -1291,16 +1470,23 @@ export async function pushOrderLiveLocation(
 export async function verifyDeliveryOtp(
   order: OrderDoc,
   otp: string,
-  rateCard: RateCardConfig
-): Promise<{ ok: boolean; error?: string; completedOrder?: OrderDoc }> {
+  _rateCard?: RateCardConfig
+): Promise<{ ok: boolean; error?: string; completedOrder?: OrderDoc; autoOfflined?: boolean }> {
   if (otp.trim() !== order.deliveryOtp) {
     return { ok: false, error: 'Incorrect Delivery OTP. Ask the customer to check their screen.' };
   }
   const path = `orders/${order.id}`;
   const nowIso = new Date().toISOString();
-  const startMs = order.acceptedByRiderAt ? new Date(order.acceptedByRiderAt).getTime() : Date.now() - 12 * 60_000;
-  const elapsedMins = Math.max(4, Math.round((Date.now() - startMs) / 60_000));
-  const breakdown = calculateTripEarnings(order.distanceKm, 0, elapsedMins, rateCard);
+
+  // Strictly use the order's locked earning snapshot (never recalculated from live edited rate card)
+  const lockedEarning = Math.round(
+    typeof order.riderEarningAmount === 'number' ? order.riderEarningAmount : order.riderEarning
+  );
+  const pocketDelta = computeDropOtpPocketDelta({
+    riderEarningAmount: lockedEarning,
+    itemSubtotal: order.subtotal,
+    paymentMode: order.paymentMode,
+  });
 
   const patch = {
     status: 'DELIVERED' as const,
@@ -1310,24 +1496,65 @@ export async function verifyDeliveryOtp(
     completedAt: nowIso,
     riderLat: safeLat(order.customerLat),
     riderLng: safeLng(order.customerLng),
-    riderEarning: breakdown.totalEarning,
-    earningsBreakdown: breakdown,
     timeline: [
       ...order.timeline.slice(-18),
       {
         status: 'DELIVERED' as const,
         timestamp: nowIso,
-        note: `Delivery OTP verified · Earned ₹${breakdown.totalEarning}`,
+        note:
+          order.paymentMode === 'COD'
+            ? `Drop OTP verified · +₹${lockedEarning} earned, -₹${order.subtotal} COD item bill`
+            : `Delivery OTP verified · Earned ₹${lockedEarning}`,
       },
     ],
   };
 
   try {
-    await updateDoc(doc(db, 'orders', order.id), {
-      ...patch,
-      updatedAt: serverTimestamp(),
+    let autoOfflined = false;
+    await runTransaction(db, async (tx) => {
+      const orderRef = doc(db, 'orders', order.id);
+      const riderId = order.riderId;
+
+      if (riderId) {
+        const riderRef = doc(db, 'riders', riderId);
+        const riderSnap = await tx.get(riderRef);
+        if (riderSnap.exists()) {
+          const rData = riderSnap.data() as RiderDoc;
+          const nextCompleted = (rData.completedOrdersCount ?? 0) + 1;
+          const nextPocket = Math.round((rData.pocketBalance ?? 0) + pocketDelta);
+          const snap = computeRiderPocketSnapshot({
+            completedOrdersCount: nextCompleted,
+            disputesCount: rData.disputesCount ?? 0,
+            pocketBalance: nextPocket,
+          });
+          autoOfflined = snap.shouldAutoOffline;
+
+          tx.update(orderRef, {
+            ...patch,
+            updatedAt: serverTimestamp(),
+          });
+
+          tx.update(riderRef, {
+            completedOrdersCount: nextCompleted,
+            pocketBalance: nextPocket,
+            maxCashLimit: snap.maxCashLimit,
+            availableCashLimit: snap.availableCashLimit,
+            lastPocketOrderId: order.id,
+            lastDepositWarning: snap.shouldAutoOffline,
+            ...(snap.shouldAutoOffline ? { isOnline: false } : {}),
+            updatedAt: serverTimestamp(),
+          });
+          return;
+        }
+      }
+
+      tx.update(orderRef, {
+        ...patch,
+        updatedAt: serverTimestamp(),
+      });
     });
-    return { ok: true, completedOrder: { ...order, ...patch } };
+
+    return { ok: true, completedOrder: { ...order, ...patch }, autoOfflined };
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -1484,3 +1711,418 @@ export async function markOrdersRiderPayoutPaid(ordersToSettle: OrderDoc[]): Pro
     handleFirestoreError(error, OperationType.WRITE, 'orders');
   }
 }
+
+// ------------------------------------------------------------------
+// Rider Cash Deposits (/cash_deposits/{depositId})
+// ------------------------------------------------------------------
+export async function createCashDepositRequest(input: {
+  rider: RiderDoc;
+  amount: number;
+  utr: string;
+  upiId?: string;
+}): Promise<CashDepositDoc> {
+  const cleanUtr = input.utr.replace(/\D/g, '');
+  if (!/^\d{12}$/.test(cleanUtr)) {
+    throw new Error('Please enter a valid 12-digit UTR number.');
+  }
+  const cleanAmount = Math.round(Number(input.amount));
+  if (!Number.isFinite(cleanAmount) || cleanAmount < 1 || cleanAmount > 100000) {
+    throw new Error('Enter a valid deposit amount between ₹1 and ₹1,00,000.');
+  }
+
+  const id = generateDocId('dep');
+  const path = `cash_deposits/${id}`;
+  const payload = {
+    id,
+    riderId: input.rider.uid,
+    riderName: clampStr(input.rider.name, 100),
+    amount: cleanAmount,
+    utr: cleanUtr,
+    upiId: clampStr(input.upiId || DUKANGO_DEPOSIT_UPI_ID, 100),
+    status: 'PENDING' as const,
+    note: '',
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+
+  try {
+    await setDoc(doc(db, 'cash_deposits', id), payload);
+    return { ...payload, createdAt: null, updatedAt: null };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export function subscribeMyCashDeposits(
+  riderId: string,
+  onChange: (deposits: CashDepositDoc[]) => void,
+  onError?: (err: unknown) => void
+): Unsubscribe {
+  const q = query(
+    collection(db, 'cash_deposits'),
+    where('riderId', '==', riderId),
+    limit(40)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const sorted = snap.docs
+        .map((d) => {
+          const data = d.data() as CashDepositDoc;
+          return { ...data, id: data.id || d.id };
+        })
+        .sort((a, b) => (b.createdAt?.toMillis?.() ?? 0) - (a.createdAt?.toMillis?.() ?? 0));
+      onChange(sorted);
+    },
+    (error) => {
+      logListenerError(error, OperationType.LIST, 'cash_deposits', onError);
+    }
+  );
+}
+
+export function subscribeAllCashDepositsAdmin(
+  onChange: (deposits: CashDepositDoc[]) => void,
+  onError?: (err: unknown) => void
+): Unsubscribe {
+  const q = query(collection(db, 'cash_deposits'), limit(100));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const sorted = snap.docs
+        .map((d) => {
+          const data = d.data() as CashDepositDoc;
+          return { ...data, id: data.id || d.id };
+        })
+        .sort((a, b) => (b.createdAt?.toMillis?.() ?? 0) - (a.createdAt?.toMillis?.() ?? 0));
+      onChange(sorted);
+    },
+    (error) => {
+      logListenerError(error, OperationType.LIST, 'cash_deposits', onError);
+    }
+  );
+}
+
+export async function reviewCashDeposit(
+  deposit: CashDepositDoc,
+  action: 'APPROVED' | 'REJECTED',
+  note?: string
+): Promise<void> {
+  const path = `cash_deposits/${deposit.id}`;
+  try {
+    await runTransaction(db, async (tx) => {
+      const depRef = doc(db, 'cash_deposits', deposit.id);
+      const depSnap = await tx.get(depRef);
+      if (!depSnap.exists()) throw new Error('Deposit request not found.');
+      const current = depSnap.data() as CashDepositDoc;
+      if (current.status !== 'PENDING') {
+        throw new Error('Deposit already reviewed.');
+      }
+
+      if (action === 'APPROVED') {
+        const riderRef = doc(db, 'riders', deposit.riderId);
+        const riderSnap = await tx.get(riderRef);
+        if (riderSnap.exists()) {
+          const rData = riderSnap.data() as RiderDoc;
+          const nextPocket = Math.round((rData.pocketBalance ?? 0) + deposit.amount);
+          const snap = computeRiderPocketSnapshot({
+            completedOrdersCount: rData.completedOrdersCount ?? 0,
+            disputesCount: rData.disputesCount ?? 0,
+            pocketBalance: nextPocket,
+          });
+          tx.update(riderRef, {
+            pocketBalance: nextPocket,
+            maxCashLimit: snap.maxCashLimit,
+            availableCashLimit: snap.availableCashLimit,
+            lastDepositWarning: snap.shouldAutoOffline,
+            updatedAt: serverTimestamp(),
+          });
+        }
+      }
+
+      tx.update(depRef, {
+        status: action,
+        note: clampStr(note || '', 200),
+        updatedAt: serverTimestamp(),
+      });
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+// ------------------------------------------------------------------
+// Support Tickets (/support_tickets/{ticketId})
+// ------------------------------------------------------------------
+export async function createSupportTicket(input: {
+  order: OrderDoc;
+  customerId: string;
+  customerName: string;
+  customerPhone?: string;
+  category: SupportTicketDoc['category'];
+  message: string;
+}): Promise<SupportTicketDoc> {
+  const id = generateDocId('tkt');
+  const path = `support_tickets/${id}`;
+  const cleanMsg = clampStr(input.message, 600);
+  if (cleanMsg.length < 5) {
+    throw new Error('Please describe your issue (at least 5 characters).');
+  }
+  const payload = {
+    id,
+    orderId: input.order.id,
+    orderNumber: input.order.orderNumber,
+    customerId: input.customerId,
+    customerName: clampStr(input.customerName, 100),
+    customerPhone: clampStr(input.customerPhone || '', 24),
+    shopId: input.order.shopId,
+    shopName: clampStr(input.order.shopName, 140),
+    category: input.category,
+    message: cleanMsg,
+    status: 'OPEN' as SupportTicketStatus,
+    resolutionNote: '',
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+
+  try {
+    await setDoc(doc(db, 'support_tickets', id), payload);
+    return { ...payload, createdAt: null, updatedAt: null };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export function subscribeMySupportTickets(
+  customerId: string,
+  onChange: (tickets: SupportTicketDoc[]) => void,
+  onError?: (err: unknown) => void
+): Unsubscribe {
+  const q = query(
+    collection(db, 'support_tickets'),
+    where('customerId', '==', customerId),
+    limit(40)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const sorted = snap.docs
+        .map((d) => {
+          const data = d.data() as SupportTicketDoc;
+          return { ...data, id: data.id || d.id };
+        })
+        .sort((a, b) => (b.createdAt?.toMillis?.() ?? 0) - (a.createdAt?.toMillis?.() ?? 0));
+      onChange(sorted);
+    },
+    (error) => {
+      logListenerError(error, OperationType.LIST, 'support_tickets', onError);
+    }
+  );
+}
+
+export function subscribeAllSupportTicketsAdmin(
+  onChange: (tickets: SupportTicketDoc[]) => void,
+  onError?: (err: unknown) => void
+): Unsubscribe {
+  const q = query(collection(db, 'support_tickets'), limit(120));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const sorted = snap.docs
+        .map((d) => {
+          const data = d.data() as SupportTicketDoc;
+          return { ...data, id: data.id || d.id };
+        })
+        .sort((a, b) => (b.createdAt?.toMillis?.() ?? 0) - (a.createdAt?.toMillis?.() ?? 0));
+      onChange(sorted);
+    },
+    (error) => {
+      logListenerError(error, OperationType.LIST, 'support_tickets', onError);
+    }
+  );
+}
+
+export async function updateSupportTicketStatus(
+  ticketId: string,
+  status: SupportTicketStatus,
+  resolutionNote?: string
+): Promise<void> {
+  const path = `support_tickets/${ticketId}`;
+  try {
+    await updateDoc(doc(db, 'support_tickets', ticketId), {
+      status,
+      resolutionNote: clampStr(resolutionNote || '', 400),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+// ------------------------------------------------------------------
+// Coupons (/coupons/{couponId})
+// ------------------------------------------------------------------
+export function evaluateCouponDiscount(
+  coupon: CouponDoc,
+  subtotal: number,
+  category?: ShopCategory
+): { valid: boolean; discount: number; reason?: string } {
+  if (!coupon.active) {
+    return { valid: false, discount: 0, reason: 'Coupon is currently inactive.' };
+  }
+  if (coupon.expiresAt) {
+    const exp = new Date(coupon.expiresAt);
+    if (!Number.isNaN(exp.getTime()) && exp.getTime() < Date.now()) {
+      return { valid: false, discount: 0, reason: 'Coupon has expired.' };
+    }
+  }
+  if (coupon.category && coupon.category !== 'All' && category && coupon.category !== category) {
+    return {
+      valid: false,
+      discount: 0,
+      reason: `Valid only on ${coupon.category} shops.`,
+    };
+  }
+  if (
+    typeof coupon.usageLimit === 'number' &&
+    coupon.usageLimit > 0 &&
+    (coupon.usedCount ?? 0) >= coupon.usageLimit
+  ) {
+    return { valid: false, discount: 0, reason: 'Coupon usage limit reached.' };
+  }
+  if (subtotal < (coupon.minOrder || 0)) {
+    return {
+      valid: false,
+      discount: 0,
+      reason: `Minimum order ₹${coupon.minOrder} required for ${coupon.code}.`,
+    };
+  }
+  const raw =
+    coupon.discountType === 'PERCENT'
+      ? Math.round((subtotal * coupon.discountValue) / 100)
+      : Math.round(coupon.discountValue);
+  const capped = coupon.maxDiscount > 0 ? Math.min(raw, Math.round(coupon.maxDiscount)) : raw;
+  const discount = Math.max(0, Math.min(subtotal, capped));
+  return { valid: discount > 0, discount };
+}
+
+export function subscribeActiveCoupons(
+  onChange: (coupons: CouponDoc[]) => void,
+  onError?: (err: unknown) => void
+): Unsubscribe {
+  const q = query(collection(db, 'coupons'), where('active', '==', true), limit(30));
+  return onSnapshot(
+    q,
+    (snap) => {
+      onChange(
+        snap.docs.map((d) => {
+          const data = d.data() as CouponDoc;
+          return { ...data, id: data.id || d.id };
+        })
+      );
+    },
+    (error) => {
+      logListenerError(error, OperationType.LIST, 'coupons', onError);
+    }
+  );
+}
+
+export function subscribeAllCouponsAdmin(
+  onChange: (coupons: CouponDoc[]) => void,
+  onError?: (err: unknown) => void
+): Unsubscribe {
+  const q = query(collection(db, 'coupons'), limit(60));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const sorted = snap.docs
+        .map((d) => {
+          const data = d.data() as CouponDoc;
+          return { ...data, id: data.id || d.id };
+        })
+        .sort((a, b) => (b.createdAt?.toMillis?.() ?? 0) - (a.createdAt?.toMillis?.() ?? 0));
+      onChange(sorted);
+    },
+    (error) => {
+      logListenerError(error, OperationType.LIST, 'coupons', onError);
+    }
+  );
+}
+
+export async function upsertCoupon(input: {
+  id?: string;
+  code: string;
+  title: string;
+  discountType: CouponDiscountType;
+  discountValue: number;
+  minOrder: number;
+  maxDiscount: number;
+  active: boolean;
+  category?: ShopCategory | 'All';
+  usageLimit?: number;
+  expiresAt?: string;
+}): Promise<void> {
+  const cleanCode = input.code.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 32);
+  if (cleanCode.length < 3) {
+    throw new Error('Coupon code must be at least 3 letters/numbers.');
+  }
+  const id = input.id || cleanCode;
+  const path = `coupons/${id}`;
+  const cleanValue =
+    input.discountType === 'PERCENT'
+      ? Math.max(1, Math.min(90, Math.round(Number(input.discountValue) || 0)))
+      : Math.max(1, Math.min(5000, Math.round(Number(input.discountValue) || 0)));
+  const cleanMin = Math.max(0, Math.min(50000, Math.round(Number(input.minOrder) || 0)));
+  const cleanMax = Math.max(0, Math.min(5000, Math.round(Number(input.maxDiscount) || 0)));
+  const cleanLimit = Math.max(0, Math.min(100000, Math.round(Number(input.usageLimit) || 0)));
+
+  try {
+    const existing = await getDoc(doc(db, 'coupons', id));
+    const base = {
+      id,
+      code: cleanCode,
+      title: clampStr(input.title, 100) || cleanCode,
+      discountType: input.discountType,
+      discountValue: cleanValue,
+      minOrder: cleanMin,
+      maxDiscount: cleanMax,
+      active: Boolean(input.active),
+      category: input.category || 'All',
+      usageLimit: cleanLimit,
+      expiresAt: clampStr(input.expiresAt || '', 32),
+      updatedAt: serverTimestamp(),
+    };
+    if (existing.exists()) {
+      await updateDoc(doc(db, 'coupons', id), base);
+    } else {
+      await setDoc(doc(db, 'coupons', id), {
+        ...base,
+        usedCount: 0,
+        createdAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function toggleCouponActive(couponId: string, active: boolean): Promise<void> {
+  const path = `coupons/${couponId}`;
+  try {
+    await updateDoc(doc(db, 'coupons', couponId), {
+      active,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteCoupon(couponId: string): Promise<void> {
+  const path = `coupons/${couponId}`;
+  try {
+    await deleteDoc(doc(db, 'coupons', couponId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+

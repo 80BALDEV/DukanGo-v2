@@ -1,11 +1,12 @@
-import React, { useState } from 'react';
-import { CheckCircle2, QrCode, ShoppingCart, Smartphone } from 'lucide-react';
-import { RIDER_PAY_CONFIG } from '../../config/pricing';
+import React, { useEffect, useState } from 'react';
+import { Banknote, CheckCircle2, CloudRain, QrCode, ShoppingCart, Smartphone, Ticket, X } from 'lucide-react';
 import { useToast } from '../../context/ToastContext';
-import { createPrepaidOrder } from '../../firebase/firestoreService';
+import { createPrepaidOrder, evaluateCouponDiscount } from '../../firebase/firestoreService';
 import { CartItem, PaymentMode, RateCardConfig } from '../../types/domain';
-import { CustomerProfileDoc, OrderDoc, ShopDoc } from '../../types/firebase';
-import { formatINR } from '../../utils/format';
+import { CouponDoc, CustomerProfileDoc, OrderDoc, ShopDoc } from '../../types/firebase';
+import { COD_DISABLED_THRESHOLD } from '../../utils/distanceFee';
+import { calcDistanceKm, formatINR } from '../../utils/format';
+import { calculateOrderSplit } from '../../utils/orderSplit';
 import { SimulatedQR } from '../SimulatedQR';
 
 interface CustomerCheckoutProps {
@@ -13,6 +14,7 @@ interface CustomerCheckoutProps {
   cartShop: ShopDoc | undefined;
   profile: CustomerProfileDoc;
   rateCard: RateCardConfig;
+  activeCoupons?: CouponDoc[];
   onUpdateQty: (productId: string, delta: number) => void;
   onClearCart: () => void;
   onOrderPlaced: (order: OrderDoc) => void;
@@ -24,6 +26,7 @@ export const CustomerCheckout: React.FC<CustomerCheckoutProps> = ({
   cartShop,
   profile,
   rateCard,
+  activeCoupons = [],
   onUpdateQty,
   onClearCart,
   onOrderPlaced,
@@ -37,13 +40,56 @@ export const CustomerCheckout: React.FC<CustomerCheckoutProps> = ({
   const [customerName, setCustomerName] = useState(profile.name);
   const [customerPhone, setCustomerPhone] = useState(profile.phone);
   const [deliveryAddress, setDeliveryAddress] = useState(profile.address);
+  const [couponInput, setCouponInput] = useState('');
+  const [appliedCoupon, setAppliedCoupon] = useState<CouponDoc | null>(null);
+  const [couponError, setCouponError] = useState<string | null>(null);
 
   const cartSubtotal = cart.reduce((sum, item) => sum + item.price * item.quantity, 0);
-  const deliveryFee =
-    cartSubtotal >= RIDER_PAY_CONFIG.DELIVERY_FEE_FREE_THRESHOLD || cartSubtotal === 0
-      ? 0
-      : RIDER_PAY_CONFIG.STANDARD_DELIVERY_FEE;
-  const total = cartSubtotal + deliveryFee;
+  const dropDistanceKm = cartShop
+    ? calcDistanceKm(
+        { lat: cartShop.lat, lng: cartShop.lng },
+        { lat: profile.lat, lng: profile.lng }
+      )
+    : 1;
+
+  const split = calculateOrderSplit({
+    itemSubtotal: cartSubtotal,
+    shopDiscount: 0,
+    category: cartShop?.category || 'Kirana',
+    dropDistanceKm,
+    pickupDistanceKm: 0,
+    rateCard,
+  });
+
+  // If subtotal crosses ₹1,500 while COD is selected, automatically switch back to Online UPI
+  useEffect(() => {
+    if (!split.codAllowed && paymentMode === 'COD') {
+      setPaymentMode('UPI');
+      setIsPaymentConfirmed(false);
+    }
+  }, [split.codAllowed, paymentMode]);
+
+  const couponEval = appliedCoupon
+    ? evaluateCouponDiscount(appliedCoupon, cartSubtotal, cartShop?.category)
+    : null;
+  const couponDiscount = couponEval?.valid ? couponEval.discount : 0;
+  const appliedCouponCode = couponEval?.valid && appliedCoupon ? appliedCoupon.code : undefined;
+
+  useEffect(() => {
+    if (appliedCoupon && couponEval && !couponEval.valid) {
+      setAppliedCoupon(null);
+      setCouponError(couponEval.reason || 'Coupon no longer valid for this cart.');
+      if (!isCodValue(paymentMode)) setIsPaymentConfirmed(false);
+    }
+  }, [appliedCoupon, couponEval, paymentMode]);
+
+  function isCodValue(m: PaymentMode) {
+    return m === 'COD';
+  }
+
+  const total = Math.max(1, split.customerTotal - couponDiscount);
+  const isCod = paymentMode === 'COD';
+  const canSubmit = (isCod || isPaymentConfirmed) && !submitting && Boolean(cartShop?.isOpen) && !split.minOrderBlocked;
 
   if (cart.length === 0 || !cartShop) {
     return (
@@ -67,15 +113,29 @@ export const CustomerCheckout: React.FC<CustomerCheckoutProps> = ({
   }
 
   const handleModeChange = (mode: PaymentMode) => {
+    if (mode === 'COD' && !split.codAllowed) {
+      notify(
+        `COD is disabled for orders of ${formatINR(COD_DISABLED_THRESHOLD)} or above. Please pay online.`,
+        'error'
+      );
+      return;
+    }
     setPaymentMode(mode);
-    setIsPaymentConfirmed(false);
+    setIsPaymentConfirmed(mode === 'COD');
   };
 
   const handlePlaceOrder = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!isPaymentConfirmed || submitting) return;
+    if (!canSubmit) return;
     if (!cartShop.isOpen) {
       notify(`${cartShop.name} just closed and cannot accept new orders right now.`, 'error');
+      return;
+    }
+    if (split.minOrderBlocked) {
+      notify(
+        `Minimum order ${formatINR(split.minOrderRequired)} required for deliveries over ${rateCard.deliveryTier2MaxKm || 5} km.`,
+        'error'
+      );
       return;
     }
     if (customerPhone.trim().length < 6) {
@@ -99,17 +159,49 @@ export const CustomerCheckout: React.FC<CustomerCheckoutProps> = ({
           price: c.price,
           quantity: c.quantity,
         })),
+        couponCode: appliedCouponCode,
+        couponDiscount: couponDiscount > 0 ? couponDiscount : undefined,
         paymentMode,
         rateCard,
       });
       onClearCart();
-      notify(`Order ${order.orderNumber} placed & paid online!`, 'success');
+      notify(
+        isCod
+          ? `Order ${order.orderNumber} placed with Cash on Delivery!`
+          : `Order ${order.orderNumber} placed & paid online!`,
+        'success'
+      );
       onOrderPlaced(order);
-    } catch {
-      notify('Could not place order. Please try again.', 'error');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Could not place order. Please try again.', 'error');
     } finally {
       setSubmitting(false);
     }
+  };
+
+  const handleApplyCoupon = (rawCode?: string) => {
+    const code = (rawCode ?? couponInput).trim().toUpperCase();
+    setCouponError(null);
+    if (!code) {
+      setCouponError('Enter a coupon code (e.g. REWARI50).');
+      return;
+    }
+    const found = activeCoupons.find((c) => c.code.toUpperCase() === code);
+    if (!found) {
+      setAppliedCoupon(null);
+      setCouponError(`Coupon "${code}" is invalid or expired.`);
+      return;
+    }
+    const res = evaluateCouponDiscount(found, cartSubtotal, cartShop?.category);
+    if (!res.valid) {
+      setAppliedCoupon(null);
+      setCouponError(res.reason || 'Coupon cannot be applied to this order.');
+      return;
+    }
+    setAppliedCoupon(found);
+    setCouponInput(found.code);
+    if (!isCod) setIsPaymentConfirmed(false);
+    notify(`Coupon ${found.code} applied! You save ${formatINR(res.discount)}.`, 'success');
   };
 
   return (
@@ -121,7 +213,7 @@ export const CustomerCheckout: React.FC<CustomerCheckoutProps> = ({
               <p className="text-xs font-semibold text-orange-700">{cartShop.category}</p>
               <h2 className="text-xl font-extrabold text-neutral-950">{cartShop.name}</h2>
               <p className="text-xs text-neutral-500">
-                {cartShop.address} · {cartShop.etaMinutes || '20–30 min'}
+                {cartShop.address} · {split.dropDistanceKm} km · {cartShop.etaMinutes || '20–30 min'}
               </p>
             </div>
             <button
@@ -152,7 +244,7 @@ export const CustomerCheckout: React.FC<CustomerCheckoutProps> = ({
                     <button
                       type="button"
                       onClick={() => {
-                        setIsPaymentConfirmed(false);
+                        if (!isCod) setIsPaymentConfirmed(false);
                         onUpdateQty(item.productId, -1);
                       }}
                       className="flex h-9 w-9 sm:h-10 sm:w-10 items-center justify-center text-neutral-800 hover:bg-neutral-200 rounded-l-xl font-bold cursor-pointer"
@@ -166,7 +258,7 @@ export const CustomerCheckout: React.FC<CustomerCheckoutProps> = ({
                     <button
                       type="button"
                       onClick={() => {
-                        setIsPaymentConfirmed(false);
+                        if (!isCod) setIsPaymentConfirmed(false);
                         onUpdateQty(item.productId, 1);
                       }}
                       className="flex h-9 w-9 sm:h-10 sm:w-10 items-center justify-center text-neutral-800 hover:bg-neutral-200 rounded-r-xl font-bold cursor-pointer"
@@ -230,58 +322,53 @@ export const CustomerCheckout: React.FC<CustomerCheckoutProps> = ({
         <div className="rounded-3xl border border-neutral-200 bg-white p-5 sm:p-6">
           <div className="flex items-start justify-between gap-2">
             <div>
-              <h3 className="text-base font-bold text-neutral-950">Direct Merchant UPI Payment</h3>
+              <h3 className="text-base font-bold text-neutral-950">Payment Method</h3>
               <p className="mt-0.5 text-xs text-neutral-600">
-                Shop bill goes directly to {cartShop.name}&apos;s Merchant UPI QR after Pickup OTP.
+                Shop bill &amp; delivery charges are itemized separately on your receipt.
               </p>
             </div>
             <span className="text-xs font-bold text-emerald-700 whitespace-nowrap shrink-0">
-              Exact Amount Lock
+              Exact Split
             </span>
           </div>
 
-          <div className="mt-3 rounded-2xl border border-amber-300 bg-amber-50 p-3.5 text-xs text-amber-950 space-y-1">
-            <p className="font-bold">Important Payment Rule:</p>
-            <p>
-              • Saman ka total <strong>{formatINR(cartSubtotal)}</strong> seedha shop ke UPI QR par{' '}
-              <strong>Pickup OTP lagne ke baad</strong> pay karna hoga (amount locked — sirf{' '}
-              {formatINR(cartSubtotal)}).
-            </p>
-            <p>
-              • <strong>Rider ka delivery charge</strong> alag se aapko hi dena hoga — rider kitne
-              km distance se aaya hai yeh <strong>Drop OTP</strong> dene ke baad dikhaya jayega.
-            </p>
-          </div>
-
-          <div className="mt-4 grid grid-cols-2 gap-2.5">
+          <div className="mt-4 grid grid-cols-3 gap-2">
             {(
               [
-                { id: 'UPI', label: 'UPI', sub: 'GPay / PhonePe', icon: Smartphone },
-                { id: 'QR', label: 'Scan QR', sub: 'Instant UPI QR', icon: QrCode },
+                { id: 'UPI', label: 'UPI', sub: 'GPay / PhonePe', icon: Smartphone, disabled: false },
+                { id: 'QR', label: 'Scan QR', sub: 'Instant QR', icon: QrCode, disabled: false },
+                {
+                  id: 'COD',
+                  label: 'COD',
+                  sub: split.codAllowed ? 'Pay on Drop' : 'Online ≥₹1.5k',
+                  icon: Banknote,
+                  disabled: !split.codAllowed,
+                },
               ] as const
-            ).map(({ id, label, sub, icon: Icon }) => {
+            ).map(({ id, label, sub, icon: Icon, disabled }) => {
               const selected = paymentMode === id;
               return (
                 <button
                   key={id}
                   type="button"
+                  disabled={disabled}
                   onClick={() => handleModeChange(id)}
-                  className={`flex min-h-[60px] flex-col justify-center rounded-2xl border px-3.5 py-2.5 text-left transition-colors cursor-pointer ${
+                  className={`flex min-h-[60px] flex-col justify-center rounded-2xl border px-2.5 py-2 text-left transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
                     selected
                       ? 'border-neutral-950 bg-neutral-950 text-white'
                       : 'border-neutral-200 bg-white text-neutral-900 hover:bg-neutral-50'
                   }`}
                 >
-                  <div className="flex items-center gap-2">
+                  <div className="flex items-center gap-1.5">
                     <Icon
-                      className={`h-4 w-4 shrink-0 ${
+                      className={`h-3.5 w-3.5 shrink-0 ${
                         selected ? 'text-orange-400' : 'text-neutral-600'
                       }`}
                     />
-                    <span className="text-sm font-bold">{label}</span>
+                    <span className="text-xs font-bold">{label}</span>
                   </div>
                   <p
-                    className={`mt-0.5 text-[11px] ${
+                    className={`mt-0.5 text-[10px] truncate ${
                       selected ? 'text-neutral-300' : 'text-neutral-500'
                     }`}
                   >
@@ -291,6 +378,13 @@ export const CustomerCheckout: React.FC<CustomerCheckoutProps> = ({
               );
             })}
           </div>
+
+          {!split.codAllowed && (
+            <p className="mt-3 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-[11px] font-semibold text-amber-950">
+              Online Payment required: Cash on Delivery is disabled for orders with item subtotal of{' '}
+              {formatINR(COD_DISABLED_THRESHOLD)} or above.
+            </p>
+          )}
 
           {paymentMode === 'UPI' && (
             <div className="mt-4 space-y-3">
@@ -314,99 +408,216 @@ export const CustomerCheckout: React.FC<CustomerCheckoutProps> = ({
           {paymentMode === 'QR' && (
             <div className="mt-4 flex flex-col items-center rounded-2xl bg-neutral-50 py-5">
               <SimulatedQR
-                value={`upi://pay?pa=${encodeURIComponent(cartShop.upiId)}&pn=${encodeURIComponent(cartShop.name)}&am=${cartSubtotal.toFixed(2)}&cu=INR&tn=${encodeURIComponent('DukanGo-' + cartShop.name.slice(0, 12))}`}
+                value={`upi://pay?pa=${encodeURIComponent(cartShop.upiId)}&pn=${encodeURIComponent(cartShop.name)}&am=${total.toFixed(2)}&cu=INR&tn=${encodeURIComponent('DukanGo-' + cartShop.name.slice(0, 12))}`}
                 size={168}
                 label={cartShop.upiId}
               />
               <p className="mt-3 text-center text-xs text-neutral-600 px-3">
-                Direct Merchant QR locked to exact item bill:{' '}
-                <strong className="font-mono text-neutral-950">₹{cartSubtotal.toFixed(2)}</strong>
+                Item Subtotal locked: <strong className="font-mono text-neutral-950">{formatINR(cartSubtotal)}</strong> · Total Payable: <strong className="font-mono text-neutral-950">{formatINR(total)}</strong>
               </p>
             </div>
           )}
 
-          <div className="mt-4 border-t border-neutral-100 pt-4">
-            {isPaymentConfirmed ? (
-              <div className="dg-pop flex items-center justify-between gap-3 rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-emerald-900">
-                <div className="flex items-center gap-2">
-                  <CheckCircle2 className="h-5 w-5 shrink-0 text-emerald-700" />
-                  <div>
-                    <p className="text-sm font-bold">Paid (Prepaid)</p>
-                    <p className="text-xs text-emerald-800">
-                      {formatINR(total)} confirmed via {paymentMode}
-                    </p>
+          {paymentMode === 'COD' && (
+            <div className="mt-4 rounded-2xl border border-emerald-200 bg-emerald-50 p-3.5 text-xs text-emerald-950">
+              <p className="font-bold">Cash on Delivery Selected</p>
+              <p className="mt-0.5 text-emerald-800">
+                Pay exact {formatINR(total)} when your order arrives &amp; share the 4-digit Drop OTP with the rider.
+              </p>
+            </div>
+          )}
+
+          {!isCod && (
+            <div className="mt-4 border-t border-neutral-100 pt-4">
+              {isPaymentConfirmed ? (
+                <div className="dg-pop flex items-center justify-between gap-3 rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-emerald-900">
+                  <div className="flex items-center gap-2">
+                    <CheckCircle2 className="h-5 w-5 shrink-0 text-emerald-700" />
+                    <div>
+                      <p className="text-sm font-bold">Paid (Prepaid)</p>
+                      <p className="text-xs text-emerald-800">
+                        {formatINR(total)} confirmed via {paymentMode}
+                      </p>
+                    </div>
                   </div>
+                  <button
+                    type="button"
+                    onClick={() => setIsPaymentConfirmed(false)}
+                    className="text-xs font-semibold text-emerald-800 underline cursor-pointer"
+                  >
+                    Change
+                  </button>
                 </div>
+              ) : (
                 <button
                   type="button"
-                  onClick={() => setIsPaymentConfirmed(false)}
-                  className="text-xs font-semibold text-emerald-800 underline cursor-pointer"
+                  onClick={() => {
+                    if (paymentMode === 'UPI') {
+                      const trimmed = upiId.trim();
+                      if (trimmed.length < 5 || !trimmed.includes('@')) {
+                        notify('Please enter a valid UPI ID (e.g. name@okaxis).', 'error');
+                        return;
+                      }
+                    }
+                    setIsPaymentConfirmed(true);
+                  }}
+                  className="flex min-h-[48px] w-full items-center justify-center rounded-2xl border-2 border-neutral-950 bg-white text-sm font-bold text-neutral-950 transition-all hover:bg-neutral-950 hover:text-white active:scale-[0.97] cursor-pointer"
                 >
-                  Change
+                  {paymentMode === 'UPI'
+                    ? `Confirm ${formatINR(total)} Paid via UPI`
+                    : `Mark ${formatINR(total)} Paid via QR`}
                 </button>
-              </div>
-            ) : (
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* Apply Coupon Card */}
+        <div className="rounded-3xl border border-neutral-200 bg-white p-5 sm:p-6 space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="inline-flex items-center gap-2 text-base font-bold text-neutral-950">
+              <Ticket className="h-4 w-4 text-orange-600" />
+              Apply Coupon
+            </h3>
+            {appliedCouponCode && (
               <button
                 type="button"
                 onClick={() => {
-                  if (paymentMode === 'UPI') {
-                    const trimmed = upiId.trim();
-                    if (trimmed.length < 5 || !trimmed.includes('@')) {
-                      notify('Please enter a valid UPI ID (e.g. name@okaxis).', 'error');
-                      return;
-                    }
-                  }
-                  setIsPaymentConfirmed(true);
+                  setAppliedCoupon(null);
+                  setCouponError(null);
+                  if (!isCod) setIsPaymentConfirmed(false);
                 }}
-                className="flex min-h-[48px] w-full items-center justify-center rounded-2xl border-2 border-neutral-950 bg-white text-sm font-bold text-neutral-950 transition-all hover:bg-neutral-950 hover:text-white active:scale-[0.97] cursor-pointer"
+                className="inline-flex items-center gap-1 text-xs font-bold text-rose-700 cursor-pointer"
               >
-                {paymentMode === 'UPI'
-                  ? `Confirm ${formatINR(total)} Paid via UPI`
-                  : `Mark ${formatINR(total)} Paid via QR`}
+                <X className="h-3.5 w-3.5" /> Remove
               </button>
             )}
           </div>
+
+          <div className="flex gap-2">
+            <input
+              type="text"
+              value={couponInput}
+              onChange={(e) => {
+                setCouponInput(e.target.value.toUpperCase());
+                setCouponError(null);
+              }}
+              placeholder="e.g. REWARI50"
+              maxLength={32}
+              className="min-h-[42px] min-w-0 flex-1 rounded-xl border border-neutral-300 px-3.5 font-mono text-sm uppercase focus:border-neutral-950 focus:outline-none"
+            />
+            <button
+              type="button"
+              onClick={() => handleApplyCoupon()}
+              className="min-h-[42px] shrink-0 rounded-xl bg-neutral-950 px-4 text-xs font-bold text-white hover:bg-neutral-800 cursor-pointer"
+            >
+              Apply
+            </button>
+          </div>
+
+          {couponError && (
+            <p className="text-xs font-semibold text-rose-700">{couponError}</p>
+          )}
+          {appliedCouponCode && couponDiscount > 0 && (
+            <p className="rounded-xl bg-emerald-50 px-3 py-2 text-xs font-bold text-emerald-800">
+              {appliedCouponCode} applied — saving {formatINR(couponDiscount)} on this order!
+            </p>
+          )}
+
+          {activeCoupons.length > 0 && !appliedCouponCode && (
+            <div className="flex flex-wrap gap-1.5 pt-1">
+              {activeCoupons.slice(0, 4).map((c) => {
+                const label =
+                  c.discountType === 'PERCENT'
+                    ? `${c.code} (${c.discountValue}% OFF)`
+                    : `${c.code} (₹${c.discountValue} OFF)`;
+                return (
+                  <button
+                    key={c.id}
+                    type="button"
+                    onClick={() => handleApplyCoupon(c.code)}
+                    className="rounded-lg border border-dashed border-orange-300 bg-orange-50 px-2.5 py-1 font-mono text-[11px] font-bold text-orange-800 hover:bg-orange-100 cursor-pointer"
+                  >
+                    {label}
+                  </button>
+                );
+              })}
+            </div>
+          )}
         </div>
 
+        {/* Itemized Customer Receipt — Strict Payment Split */}
         <div className="rounded-3xl border border-neutral-200 bg-white p-5 sm:p-6">
           <h3 className="text-base font-bold text-neutral-950">Bill Details</h3>
           <div className="mt-3 space-y-2 text-sm">
+            <div className="flex justify-between text-neutral-700">
+              <span>Item Subtotal</span>
+              <span className="font-mono font-semibold tabular-nums">{formatINR(split.itemSubtotal)}</span>
+            </div>
+            {split.shopDiscount > 0 && (
+              <div className="flex justify-between text-emerald-700">
+                <span>Shop Discount</span>
+                <span className="font-mono tabular-nums">−{formatINR(split.shopDiscount)}</span>
+              </div>
+            )}
+            {appliedCouponCode && couponDiscount > 0 && (
+              <div className="flex justify-between font-semibold text-emerald-700">
+                <span>Coupon ({appliedCouponCode})</span>
+                <span className="font-mono tabular-nums">−{formatINR(couponDiscount)}</span>
+              </div>
+            )}
             <div className="flex justify-between text-neutral-600">
-              <span>Item Total</span>
-              <span className="font-mono tabular-nums">{formatINR(cartSubtotal)}</span>
+              <span>Delivery Fee ({split.dropDistanceKm} km)</span>
+              <span className="font-mono tabular-nums">{formatINR(split.customerDeliveryFee)}</span>
             </div>
             <div className="flex justify-between text-neutral-600">
-              <span>Delivery Fee</span>
+              <span>Platform Fee</span>
+              <span className="font-mono tabular-nums">{formatINR(split.platformFee)}</span>
+            </div>
+            <div className="flex justify-between text-neutral-600">
+              <span>Handling Fee</span>
               <span className="font-mono tabular-nums">
-                {deliveryFee === 0 ? 'FREE' : formatINR(deliveryFee)}
+                {split.handlingFee === 0 ? '₹0' : formatINR(split.handlingFee)}
               </span>
             </div>
-            {deliveryFee > 0 && (
-              <p className="text-xs text-emerald-700">
-                Add {formatINR(RIDER_PAY_CONFIG.DELIVERY_FEE_FREE_THRESHOLD - cartSubtotal)} more for free delivery
+            {split.rainSurge > 0 && (
+              <div className="flex justify-between text-sky-700 font-semibold">
+                <span className="inline-flex items-center gap-1">
+                  <CloudRain className="h-3.5 w-3.5" /> Rain Surge (100% to rider)
+                </span>
+                <span className="font-mono tabular-nums">{formatINR(split.rainSurge)}</span>
+              </div>
+            )}
+            {split.minOrderBlocked && (
+              <p className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-800">
+                Add {formatINR(split.minOrderRequired - split.itemSubtotal)} more items — minimum order for &gt;{rateCard.deliveryTier2MaxKm || 5} km delivery is {formatINR(split.minOrderRequired)}.
               </p>
             )}
             <div className="flex justify-between border-t border-neutral-200 pt-3 text-lg font-extrabold text-neutral-950">
-              <span>Total Paid</span>
+              <span>{isCod ? 'Total Payable (COD)' : 'Total Paid'}</span>
               <span className="font-mono tabular-nums">{formatINR(total)}</span>
             </div>
           </div>
 
           <button
             type="submit"
-            disabled={!isPaymentConfirmed || submitting || !cartShop.isOpen}
+            disabled={!canSubmit}
             className="mt-5 flex min-h-[52px] w-full items-center justify-center rounded-2xl bg-gradient-to-r from-[#ff7a3d] to-[#ff5a1f] text-sm font-bold text-white shadow-lg shadow-[#ff5a1f]/25 transition-all hover:brightness-105 active:scale-[0.97] disabled:from-neutral-200 disabled:to-neutral-200 disabled:text-neutral-500 disabled:shadow-none disabled:cursor-not-allowed cursor-pointer"
           >
             {!cartShop.isOpen
               ? 'Shop Currently Closed'
-              : submitting
-                ? 'Placing Order...'
-                : isPaymentConfirmed
-                  ? `Place Prepaid Order · ${formatINR(total)}`
-                  : 'Complete Prepaid Payment to Place Order'}
+              : split.minOrderBlocked
+                ? `Min Order ${formatINR(split.minOrderRequired)} Required`
+                : submitting
+                  ? 'Placing Order...'
+                  : isCod
+                    ? `Place COD Order · ${formatINR(total)}`
+                    : isPaymentConfirmed
+                      ? `Place Prepaid Order · ${formatINR(total)}`
+                      : 'Complete Prepaid Payment to Place Order'}
           </button>
           <p className="mt-2.5 text-center text-xs text-neutral-500">
-            Instant 4-digit Pickup &amp; Delivery OTPs generated after payment
+            Instant 4-digit Pickup &amp; Delivery OTPs generated after placing order
           </p>
         </div>
       </div>

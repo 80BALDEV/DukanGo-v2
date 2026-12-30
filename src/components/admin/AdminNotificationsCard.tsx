@@ -24,14 +24,44 @@ import { useToast } from '../../context/ToastContext';
 
 const PORTALS: NotifyPortal[] = ['customer', 'shopkeeper', 'rider'];
 const SLOTS: NotifySlot[] = ['morning', 'evening'];
+const CITY_OPTIONS = ['All Cities', 'Rewari', 'Dharuhera', 'Bhiwani', 'Custom'] as const;
+const ZONE_OPTIONS = [
+  { value: 'all', label: 'All Zones' },
+  { value: 'core_market', label: 'Core Market' },
+  { value: 'residential', label: 'Residential' },
+  { value: 'industrial', label: 'Industrial' },
+  { value: 'highway', label: 'Highway' },
+] as const;
+
+const slugifyTarget = (raw: string) =>
+  raw
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '');
 
 export const AdminNotificationsCard: React.FC = () => {
   const { notify } = useToast();
   const [selectedPortal, setSelectedPortal] = useState<NotifyPortal>('customer');
   const [previewName, setPreviewName] = useState('');
+  const [cityChoice, setCityChoice] = useState<(typeof CITY_OPTIONS)[number]>('All Cities');
+  const [customCity, setCustomCity] = useState('');
+  const [zoneType, setZoneType] = useState<(typeof ZONE_OPTIONS)[number]['value']>('all');
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
   const meta = PORTAL_NOTIFY_META[selectedPortal];
+  const effectiveCity = cityChoice === 'Custom' ? customCity.trim() : cityChoice === 'All Cities' ? '' : cityChoice;
+  const targetedTopic = [
+    meta.topic,
+    effectiveCity ? slugifyTarget(effectiveCity) : '',
+    zoneType !== 'all' ? zoneType : '',
+  ]
+    .filter(Boolean)
+    .join('-');
+  const targetLabel = [
+    effectiveCity || 'All Cities',
+    ZONE_OPTIONS.find((z) => z.value === zoneType)?.label || 'All Zones',
+  ].join(' · ');
 
   const copyText = async (key: string, text: string, label: string) => {
     try {
@@ -69,9 +99,10 @@ export const AdminNotificationsCard: React.FC = () => {
           </div>
           <button
             type="button"
-            onClick={() =>
-              void copyText('all', buildFirebaseScheduleSummary(), 'Full FCM schedule')
-            }
+            onClick={() => {
+              const targetHeader = `Target Topic: ${targetedTopic}\nCity: ${effectiveCity || 'ALL'}\nZone Type: ${zoneType.toUpperCase()}\n\n`;
+              void copyText('all', targetHeader + buildFirebaseScheduleSummary(), 'Targeted FCM schedule');
+            }}
             className="dg-admin-btn-primary inline-flex shrink-0 items-center justify-center gap-1.5 rounded-xl px-4 py-2.5 text-xs font-bold cursor-pointer"
           >
             {copiedId === 'all' ? (
@@ -146,6 +177,68 @@ export const AdminNotificationsCard: React.FC = () => {
           })}
         </div>
 
+        {/* Optional City / Zone Targeting */}
+        <div className="grid grid-cols-1 gap-3 rounded-2xl border border-slate-200/80 bg-white p-4 sm:grid-cols-3 dark:border-white/10 dark:bg-white/[0.03]">
+          <label className="block">
+            <span className="text-[11px] font-bold text-slate-600 dark:text-slate-300">
+              City Targeting (optional)
+            </span>
+            <select
+              value={cityChoice}
+              onChange={(e) => setCityChoice(e.target.value as (typeof CITY_OPTIONS)[number])}
+              className="mt-1 min-h-[38px] w-full rounded-xl border border-slate-200 bg-white px-2.5 text-xs font-semibold text-slate-900 dark:border-white/15 dark:bg-[#0f1714] dark:text-white"
+            >
+              {CITY_OPTIONS.map((c) => (
+                <option key={c} value={c}>
+                  {c}
+                </option>
+              ))}
+            </select>
+          </label>
+          {cityChoice === 'Custom' ? (
+            <label className="block">
+              <span className="text-[11px] font-bold text-slate-600 dark:text-slate-300">
+                Custom City Name
+              </span>
+              <input
+                type="text"
+                maxLength={40}
+                value={customCity}
+                onChange={(e) => setCustomCity(e.target.value)}
+                placeholder="e.g. Kosli"
+                className="mt-1 min-h-[38px] w-full rounded-xl border border-slate-200 bg-white px-2.5 text-xs font-semibold text-slate-900 dark:border-white/15 dark:bg-[#0f1714] dark:text-white"
+              />
+            </label>
+          ) : (
+            <label className="block">
+              <span className="text-[11px] font-bold text-slate-600 dark:text-slate-300">
+                Zone Type (optional)
+              </span>
+              <select
+                value={zoneType}
+                onChange={(e) =>
+                  setZoneType(e.target.value as (typeof ZONE_OPTIONS)[number]['value'])
+                }
+                className="mt-1 min-h-[38px] w-full rounded-xl border border-slate-200 bg-white px-2.5 text-xs font-semibold text-slate-900 dark:border-white/15 dark:bg-[#0f1714] dark:text-white"
+              >
+                {ZONE_OPTIONS.map((z) => (
+                  <option key={z.value} value={z.value}>
+                    {z.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+          <div className="flex flex-col justify-center rounded-xl bg-slate-50 px-3 py-2 text-[11px] dark:bg-white/5">
+            <span className="font-semibold text-slate-500 dark:text-slate-400">
+              Resolved Topic ({targetLabel})
+            </span>
+            <code className="mt-0.5 truncate font-mono font-bold text-emerald-700 dark:text-emerald-400">
+              {targetedTopic}
+            </code>
+          </div>
+        </div>
+
         {/* Selected app metadata + optional Name preview */}
         <div className="flex flex-col gap-3 rounded-2xl border border-slate-200/80 bg-slate-50/80 px-4 py-3 text-[11px] sm:flex-row sm:items-center sm:justify-between dark:border-white/10 dark:bg-white/5">
           <div className="flex flex-wrap items-center gap-x-5 gap-y-1.5">
@@ -155,7 +248,7 @@ export const AdminNotificationsCard: React.FC = () => {
             </span>
             <span className="font-semibold text-slate-500 dark:text-slate-400">
               FCM Topic:{' '}
-              <strong className="font-mono text-slate-900 dark:text-white">{meta.topic}</strong>
+              <strong className="font-mono text-slate-900 dark:text-white">{targetedTopic}</strong>
             </span>
             <span className="inline-flex items-center gap-1 font-bold text-emerald-700 dark:text-emerald-400">
               <ShieldCheck className="h-3.5 w-3.5" />
@@ -241,8 +334,8 @@ export const AdminNotificationsCard: React.FC = () => {
                             onClick={() =>
                               void copyText(
                                 msg.id,
-                                `${msg.title}\n${msg.body}`,
-                                'Notification message'
+                                `Topic: ${targetedTopic}\nCity: ${effectiveCity || 'ALL'} | Zone: ${zoneType}\n\n${msg.title}\n${msg.body}`,
+                                'Targeted notification'
                               )
                             }
                             className="inline-flex min-h-[34px] items-center gap-1.5 rounded-xl bg-slate-900 px-3 text-[11px] font-bold text-white transition hover:bg-slate-800 dark:bg-emerald-600 dark:hover:bg-emerald-500 cursor-pointer"

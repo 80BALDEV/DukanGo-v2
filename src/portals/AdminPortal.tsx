@@ -12,6 +12,7 @@ import {
   ClipboardList,
   Download,
   LayoutDashboard,
+  LifeBuoy,
   LogOut,
   Moon,
   Palette,
@@ -23,45 +24,56 @@ import {
   Smartphone,
   Store,
   Sun,
+  Ticket,
   UserCircle2,
   Users,
   Wallet,
   X,
 } from 'lucide-react';
-import { calculateTripEarnings, RIDER_PAY_CONFIG } from '../config/pricing';
 import { useTheme } from '../context/ThemeContext';
 import { useToast } from '../context/ToastContext';
 import { useAuth } from '../firebase/AuthContext';
+import { useDebouncedValue } from '../hooks/useDebouncedValue';
+import { DEFAULT_MASTER_RATE_CARD } from '../utils/distanceFee';
 import {
   markOrdersRiderPayoutPaid,
   markOrdersShopPayoutPaid,
+  reviewCashDeposit,
   setRiderApprovalStatus,
   setShopApprovalStatus,
+  subscribeAllCashDepositsAdmin,
+  subscribeAllCouponsAdmin,
   subscribeAllCustomers,
   subscribeAllOrdersAdmin,
   subscribeAllRiderKyc,
   subscribeAllRiders,
   subscribeAllShopKyc,
   subscribeAllShops,
+  subscribeAllSupportTicketsAdmin,
   subscribeRateCard,
-  updateRateCard,
 } from '../firebase/firestoreService';
 import { RateCardConfig } from '../types/domain';
 import {
+  CashDepositDoc,
+  CouponDoc,
   CustomerProfileDoc,
   OrderDoc,
   RiderDoc,
   RiderKycDoc,
   ShopDoc,
   ShopKycDoc,
+  SupportTicketDoc,
 } from '../types/firebase';
 import { formatINR, formatTime, sanitizeUrl } from '../utils/format';
 import { AdminAuthCard } from '../components/admin/AdminAuthCard';
 import { AdminCalendarView } from '../components/admin/AdminCalendarView';
+import { AdminCouponsManager } from '../components/admin/AdminCouponsManager';
 import { AdminNotificationsCard } from '../components/admin/AdminNotificationsCard';
 import { AdminOrdersKanban } from '../components/admin/AdminOrdersKanban';
 import { AdminProfileDrawer } from '../components/admin/AdminProfileDrawer';
+import { AdminSupportView } from '../components/admin/AdminSupportView';
 import { AdminTeamView } from '../components/admin/AdminTeamView';
+import { MasterRateCardSettings } from '../components/admin/MasterRateCardSettings';
 import {
   BreakdownDonutChart,
   FulfillmentGauge,
@@ -84,6 +96,7 @@ import {
 } from '../components/admin/adminTypes';
 import { AppReleasesCard } from '../components/admin/AppReleasesCard';
 import { DukanGoLogo } from '../components/DukanGoLogo';
+import { PortalSkeleton } from '../components/PortalSkeleton';
 import { ImageLightbox } from '../components/media/ImageLightbox';
 
 const MENU_ITEMS: {
@@ -107,6 +120,7 @@ const GENERAL_ITEMS: {
 }[] = [
   { id: 'kyc', label: 'KYC Queue', shortLabel: 'KYC', icon: ShieldCheck },
   { id: 'payouts', label: 'Payouts', shortLabel: 'Pay', icon: Wallet },
+  { id: 'support', label: 'Support', shortLabel: 'Help', icon: LifeBuoy },
   { id: 'settings', label: 'Settings', shortLabel: 'Settings', icon: Settings },
 ];
 
@@ -173,13 +187,14 @@ export const AdminPortal: React.FC = () => {
   const [tab, setTab] = useState<AdminTab>('overview');
   const [teamRoleTab, setTeamRoleTab] = useState<TeamRoleTab>('ALL');
   const [settingsSubTab, setSettingsSubTab] = useState<SettingsSubTab>('appearance');
-  const [payoutSubTab, setPayoutSubTab] = useState<'shops' | 'riders'>('shops');
+  const [payoutSubTab, setPayoutSubTab] = useState<'shops' | 'riders' | 'deposits'>('shops');
   const [profileTarget, setProfileTarget] = useState<ProfileDrawerTarget | null>(null);
   const [confirmAction, setConfirmAction] = useState<ConfirmActionState | null>(null);
   const [confirmBusy, setConfirmBusy] = useState(false);
 
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
+  const debouncedSearchQuery = useDebouncedValue(searchQuery, 300);
   const [notifOpen, setNotifOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
 
@@ -195,11 +210,11 @@ export const AdminPortal: React.FC = () => {
   const [riderKycMap, setRiderKycMap] = useState<Record<string, RiderKycDoc>>({});
   const [lightbox, setLightbox] = useState<{ src: string; title: string } | null>(null);
 
-  const [basePay, setBasePay] = useState(String(RIDER_PAY_CONFIG.BASE_PAY));
-  const [baseDistKm, setBaseDistKm] = useState(String(RIDER_PAY_CONFIG.BASE_DISTANCE_KM));
-  const [perKmRate, setPerKmRate] = useState(String(RIDER_PAY_CONFIG.PER_KM_RATE));
-  const [returnPerKmRate, setReturnPerKmRate] = useState(String(RIDER_PAY_CONFIG.RETURN_PER_KM_RATE));
-  const [savingRates, setSavingRates] = useState(false);
+  const [rateCard, setRateCard] = useState<RateCardConfig>(DEFAULT_MASTER_RATE_CARD);
+  const [cashDeposits, setCashDeposits] = useState<CashDepositDoc[]>([]);
+  const [supportTickets, setSupportTickets] = useState<SupportTicketDoc[]>([]);
+  const [coupons, setCoupons] = useState<CouponDoc[]>([]);
+  const [reviewingDepositId, setReviewingDepositId] = useState<string | null>(null);
 
   const [loadedFlags, setLoadedFlags] = useState({
     orders: false,
@@ -277,12 +292,10 @@ export const AdminPortal: React.FC = () => {
       },
       () => markLoaded('customers')
     );
-    const u7 = subscribeRateCard((card: RateCardConfig) => {
-      setBasePay(String(card.BASE_PAY));
-      setBaseDistKm(String(card.BASE_DISTANCE_KM));
-      setPerKmRate(String(card.PER_KM_RATE));
-      setReturnPerKmRate(String(card.RETURN_PER_KM_RATE));
-    });
+    const u7 = subscribeRateCard(setRateCard);
+    const u8 = subscribeAllCashDepositsAdmin(setCashDeposits);
+    const u9 = subscribeAllSupportTicketsAdmin(setSupportTickets);
+    const u10 = subscribeAllCouponsAdmin(setCoupons);
     return () => {
       u1();
       u2();
@@ -291,6 +304,9 @@ export const AdminPortal: React.FC = () => {
       u5();
       u6();
       u7();
+      u8();
+      u9();
+      u10();
     };
   }, [authReady, adminUid, isAdmin]);
 
@@ -386,15 +402,18 @@ export const AdminPortal: React.FC = () => {
       offlineRiders,
       pendingRiders: pendingRidersList.length,
       pendingKyc: pendingShopsList.length + pendingRidersList.length,
+      openTickets: supportTickets.filter((t) => t.status === 'OPEN').length,
     };
-  }, [orders, shops, riders, pendingShopsList, pendingRidersList]);
+  }, [orders, shops, riders, pendingShopsList, pendingRidersList, supportTickets]);
 
   const shopPayoutRows = useMemo(() => {
     return shops.map((shop) => {
       const shopOrders = orders.filter((o) => o.shopId === shop.id && o.status === 'DELIVERED');
       const unpaidOrders = shopOrders.filter((o) => !o.shopPayoutSettled);
-      const totalSubtotal = shopOrders.reduce((s, o) => s + o.subtotal, 0);
-      const dueAmount = unpaidOrders.reduce((s, o) => s + o.subtotal, 0);
+      const getPayable = (o: OrderDoc) =>
+        typeof o.shopPayableAmount === 'number' ? o.shopPayableAmount : o.subtotal;
+      const totalSubtotal = shopOrders.reduce((s, o) => s + getPayable(o), 0);
+      const dueAmount = unpaidOrders.reduce((s, o) => s + getPayable(o), 0);
       return { shop, orderCount: shopOrders.length, unpaidOrders, totalSubtotal, dueAmount };
     });
   }, [shops, orders]);
@@ -407,14 +426,16 @@ export const AdminPortal: React.FC = () => {
           (o.status === 'DELIVERED' || o.status === 'RETURNED_TO_SHOP')
       );
       const unpaidOrders = riderOrders.filter((o) => !o.riderPayoutSettled);
-      const totalEarned = riderOrders.reduce((s, o) => s + o.riderEarning, 0);
-      const dueAmount = unpaidOrders.reduce((s, o) => s + o.riderEarning, 0);
+      const getEarn = (o: OrderDoc) =>
+        typeof o.riderEarningAmount === 'number' ? o.riderEarningAmount : o.riderEarning;
+      const totalEarned = riderOrders.reduce((s, o) => s + getEarn(o), 0);
+      const dueAmount = unpaidOrders.reduce((s, o) => s + getEarn(o), 0);
       return { rider, completedTrips: riderOrders.length, unpaidOrders, totalEarned, dueAmount };
     });
   }, [riders, orders]);
 
   const searchResults = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
+    const q = debouncedSearchQuery.trim().toLowerCase();
     if (!q) return { orders: [], shops: [], riders: [], customers: [] };
     return {
       orders: orders
@@ -434,34 +455,9 @@ export const AdminPortal: React.FC = () => {
         .filter((c) => `${c.name} ${c.phone} ${c.email || ''}`.toLowerCase().includes(q))
         .slice(0, 4),
     };
-  }, [searchQuery, orders, shops, riders, customers]);
+  }, [debouncedSearchQuery, orders, shops, riders, customers]);
 
-  const previewRateCard: RateCardConfig = {
-    BASE_PAY: Math.max(0, Number(basePay) || 0),
-    BASE_DISTANCE_KM: Math.max(0, Number(baseDistKm) || 0),
-    PER_KM_RATE: Math.max(0, Number(perKmRate) || 0),
-    RETURN_PER_KM_RATE: Math.max(0, Number(returnPerKmRate) || 0),
-  };
-  const sampleDelivery = calculateTripEarnings(4, 0, 18, previewRateCard);
-  const sampleReturn = calculateTripEarnings(2, 2, 16, previewRateCard);
-
-  const handleSaveRates = async (e?: React.FormEvent) => {
-    e?.preventDefault();
-    setSavingRates(true);
-    try {
-      await updateRateCard({
-        BASE_PAY: Number(basePay),
-        BASE_DISTANCE_KM: Number(baseDistKm),
-        PER_KM_RATE: Number(perKmRate),
-        RETURN_PER_KM_RATE: Number(returnPerKmRate),
-      });
-      notify('Live Rate Card saved to Firestore!', 'success');
-    } catch {
-      notify('Could not save rate card.', 'error');
-    } finally {
-      setSavingRates(false);
-    }
-  };
+  const pendingDepositsCount = cashDeposits.filter((d) => d.status === 'PENDING').length;
 
   const handleExportCsv = () => {
     const header = ['Order #', 'Shop', 'Customer', 'Rider', 'Status', 'Subtotal (INR)', 'Total (INR)'];
@@ -492,16 +488,7 @@ export const AdminPortal: React.FC = () => {
   };
 
   if (!authReady) {
-    return (
-      <div className={isDark ? 'dark' : ''}>
-        <div className="dg-admin-root dg-admin-canvas flex h-[100dvh] w-full flex-col items-center justify-center gap-3 overflow-hidden px-4" data-admin-accent={accent}>
-          <DukanGoLogo size="xl" variant="admin" />
-          <p className="text-sm font-bold text-slate-700 dark:text-slate-200">
-            Loading DukanGo Admin...
-          </p>
-        </div>
-      </div>
-    );
+    return <PortalSkeleton portal="admin" isDark={isDark} />;
   }
 
   if (!user) {
@@ -724,7 +711,12 @@ export const AdminPortal: React.FC = () => {
                 {GENERAL_ITEMS.map((item) => {
                   const Icon = item.icon;
                   const active = tab === item.id;
-                  const badge = item.id === 'kyc' && metrics.pendingKyc > 0 ? metrics.pendingKyc : 0;
+                  const badge =
+                    item.id === 'kyc' && metrics.pendingKyc > 0
+                      ? metrics.pendingKyc
+                      : item.id === 'support' && metrics.openTickets > 0
+                        ? metrics.openTickets
+                        : 0;
                   return (
                     <button
                       key={item.id}
@@ -1803,11 +1795,99 @@ export const AdminPortal: React.FC = () => {
                           >
                             Riders
                           </button>
+                          <button
+                            type="button"
+                            onClick={() => setPayoutSubTab('deposits')}
+                            className={`rounded-lg px-4 py-1.5 text-xs font-bold transition cursor-pointer ${
+                              payoutSubTab === 'deposits'
+                                ? 'dg-admin-accent-bg'
+                                : 'text-slate-600 dark:text-slate-400'
+                            }`}
+                          >
+                            Cash Deposits{pendingDepositsCount > 0 ? ` (${pendingDepositsCount})` : ''}
+                          </button>
                         </div>
                       </div>
 
                       <div className="dg-admin-surface rounded-3xl overflow-hidden divide-y divide-slate-100 dark:divide-white/5">
-                        {payoutSubTab === 'shops'
+                        {payoutSubTab === 'deposits' ? (
+                          cashDeposits.length === 0 ? (
+                            <p className="p-8 text-center text-xs text-slate-500">
+                              No rider cash deposit requests yet.
+                            </p>
+                          ) : (
+                            cashDeposits.map((dep) => {
+                              const busy = reviewingDepositId === dep.id;
+                              return (
+                                <div
+                                  key={dep.id}
+                                  className="flex flex-wrap items-center justify-between gap-3 p-4 sm:p-5"
+                                >
+                                  <div className="min-w-0">
+                                    <p className="text-sm font-bold text-slate-900 dark:text-white">
+                                      {dep.riderName}
+                                    </p>
+                                    <p className="font-mono text-xs text-slate-500">
+                                      UTR: {dep.utr} · UPI: {dep.upiId}
+                                    </p>
+                                  </div>
+                                  <div className="flex items-center gap-2.5">
+                                    <span className="font-mono text-sm font-extrabold text-slate-900 dark:text-white tabular-nums">
+                                      {formatINR(dep.amount)}
+                                    </span>
+                                    {dep.status === 'PENDING' ? (
+                                      <>
+                                        <button
+                                          type="button"
+                                          disabled={busy}
+                                          onClick={() => {
+                                            setReviewingDepositId(dep.id);
+                                            void reviewCashDeposit(dep, 'REJECTED')
+                                              .then(() => notify('Deposit rejected.', 'info'))
+                                              .catch(() => notify('Failed to reject deposit.', 'error'))
+                                              .finally(() => setReviewingDepositId(null));
+                                          }}
+                                          className="min-h-[38px] rounded-xl border border-rose-200 px-3 text-xs font-bold text-rose-700 hover:bg-rose-50 disabled:opacity-50 cursor-pointer"
+                                        >
+                                          Reject
+                                        </button>
+                                        <button
+                                          type="button"
+                                          disabled={busy}
+                                          onClick={() => {
+                                            setReviewingDepositId(dep.id);
+                                            void reviewCashDeposit(dep, 'APPROVED')
+                                              .then(() =>
+                                                notify(
+                                                  `Approved ₹${dep.amount} for ${dep.riderName}!`,
+                                                  'success'
+                                                )
+                                              )
+                                              .catch(() => notify('Failed to approve deposit.', 'error'))
+                                              .finally(() => setReviewingDepositId(null));
+                                          }}
+                                          className="dg-admin-btn-primary min-h-[38px] rounded-xl px-3.5 text-xs font-bold disabled:opacity-50 cursor-pointer"
+                                        >
+                                          Approve
+                                        </button>
+                                      </>
+                                    ) : (
+                                      <span
+                                        className={`rounded-lg px-2.5 py-1 text-[11px] font-bold ${
+                                          dep.status === 'APPROVED'
+                                            ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300'
+                                            : 'bg-rose-50 text-rose-700 dark:bg-rose-500/15 dark:text-rose-300'
+                                        }`}
+                                      >
+                                        {dep.status}
+                                      </span>
+                                    )}
+                                  </div>
+                                </div>
+                              );
+                            })
+                          )
+                        ) : payoutSubTab === 'shops'
                           ? shopPayoutRows.map(({ shop, orderCount, unpaidOrders, dueAmount }) => (
                               <div
                                 key={shop.id}
@@ -1900,6 +1980,19 @@ export const AdminPortal: React.FC = () => {
                     </motion.div>
                   )}
 
+                  {/* ---------------------- 7b. SUPPORT ---------------------- */}
+                  {tab === 'support' && (
+                    <motion.div
+                      key="tab-support"
+                      initial={{ opacity: 0, y: 10 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      exit={{ opacity: 0, y: -6 }}
+                      transition={{ duration: 0.24 }}
+                    >
+                      <AdminSupportView tickets={supportTickets} />
+                    </motion.div>
+                  )}
+
                   {/* ---------------------- 8. SETTINGS (matching video 0:23–0:28) ---------------------- */}
                   {tab === 'settings' && (
                     <motion.div
@@ -1925,7 +2018,8 @@ export const AdminPortal: React.FC = () => {
                           {(
                             [
                               { id: 'appearance', label: 'Appearance', icon: Palette },
-                              { id: 'rates', label: 'Rates & Config', icon: SlidersHorizontal },
+                              { id: 'rates', label: 'Rate Card & Commission', icon: SlidersHorizontal },
+                              { id: 'coupons', label: 'Coupons & Offers', icon: Ticket },
                               { id: 'notifications', label: 'Notifications', icon: Bell },
                               { id: 'releases', label: 'App Releases', icon: Smartphone },
                               { id: 'profile', label: 'Profile', icon: UserCircle2 },
@@ -2053,98 +2147,11 @@ export const AdminPortal: React.FC = () => {
                           )}
 
                           {settingsSubTab === 'rates' && (
-                            <form
-                              onSubmit={(e) => void handleSaveRates(e)}
-                              className="dg-admin-surface rounded-3xl p-6 space-y-5"
-                            >
-                              <div>
-                                <h2 className="text-lg font-extrabold text-slate-900 dark:text-white">
-                                  Live Rider Rate Card
-                                </h2>
-                                <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-                                  Changes sync immediately to Rider and Customer delivery calculations.
-                                </p>
-                              </div>
+                            <MasterRateCardSettings rateCard={rateCard} />
+                          )}
 
-                              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                                <label className="block">
-                                  <span className="text-xs font-bold text-slate-700 dark:text-slate-200">
-                                    Base Pay (₹)
-                                  </span>
-                                  <input
-                                    type="number"
-                                    min={0}
-                                    required
-                                    value={basePay}
-                                    onChange={(e) => setBasePay(e.target.value)}
-                                    className="mt-1.5 min-h-[44px] w-full rounded-xl border border-slate-200 bg-white px-3.5 font-mono text-sm font-bold text-slate-900 focus:border-[var(--dg-accent)] focus:outline-none dark:border-white/15 dark:bg-white/5 dark:text-white"
-                                  />
-                                </label>
-                                <label className="block">
-                                  <span className="text-xs font-bold text-slate-700 dark:text-slate-200">
-                                    Base Distance (km)
-                                  </span>
-                                  <input
-                                    type="number"
-                                    step="0.1"
-                                    min={0}
-                                    required
-                                    value={baseDistKm}
-                                    onChange={(e) => setBaseDistKm(e.target.value)}
-                                    className="mt-1.5 min-h-[44px] w-full rounded-xl border border-slate-200 bg-white px-3.5 font-mono text-sm font-bold text-slate-900 focus:border-[var(--dg-accent)] focus:outline-none dark:border-white/15 dark:bg-white/5 dark:text-white"
-                                  />
-                                </label>
-                                <label className="block">
-                                  <span className="text-xs font-bold text-slate-700 dark:text-slate-200">
-                                    Extra Per km Rate (₹)
-                                  </span>
-                                  <input
-                                    type="number"
-                                    min={0}
-                                    required
-                                    value={perKmRate}
-                                    onChange={(e) => setPerKmRate(e.target.value)}
-                                    className="mt-1.5 min-h-[44px] w-full rounded-xl border border-slate-200 bg-white px-3.5 font-mono text-sm font-bold text-slate-900 focus:border-[var(--dg-accent)] focus:outline-none dark:border-white/15 dark:bg-white/5 dark:text-white"
-                                  />
-                                </label>
-                                <label className="block">
-                                  <span className="text-xs font-bold text-slate-700 dark:text-slate-200">
-                                    Return Per km Rate (₹)
-                                  </span>
-                                  <input
-                                    type="number"
-                                    min={0}
-                                    required
-                                    value={returnPerKmRate}
-                                    onChange={(e) => setReturnPerKmRate(e.target.value)}
-                                    className="mt-1.5 min-h-[44px] w-full rounded-xl border border-slate-200 bg-white px-3.5 font-mono text-sm font-bold text-slate-900 focus:border-[var(--dg-accent)] focus:outline-none dark:border-white/15 dark:bg-white/5 dark:text-white"
-                                  />
-                                </label>
-                              </div>
-
-                              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 rounded-2xl border border-slate-100 bg-slate-50/70 p-4 text-xs dark:border-white/5 dark:bg-white/[0.03]">
-                                <div>
-                                  <p className="text-slate-500">Preview: 4 km Normal Delivery</p>
-                                  <p className="mt-0.5 text-lg font-extrabold font-mono text-slate-900 dark:text-white tabular-nums">
-                                    {formatINR(sampleDelivery.totalEarning)}
-                                  </p>
-                                </div>
-                                <div>
-                                  <p className="text-slate-500">Preview: 2 km + 2 km Return</p>
-                                  <p className="mt-0.5 text-lg font-extrabold font-mono text-slate-900 dark:text-white tabular-nums">
-                                    {formatINR(sampleReturn.totalEarning)}
-                                  </p>
-                                </div>
-                              </div>
-
-                              <button
-                                type="submit"
-                                disabled={savingRates}
-                                className="dg-admin-btn-primary inline-flex min-h-[46px] items-center justify-center rounded-xl px-6 text-xs font-bold disabled:opacity-50 cursor-pointer"
-                              >
-                                {savingRates ? 'Saving...' : 'Save Live Config'}
-                              </button>
-                            </form>
+                          {settingsSubTab === 'coupons' && (
+                            <AdminCouponsManager coupons={coupons} shops={shops} />
                           )}
 
                           {settingsSubTab === 'notifications' && <AdminNotificationsCard />}
@@ -2279,7 +2286,7 @@ export const AdminPortal: React.FC = () => {
                       </div>
 
                       <div className="mt-3 max-h-80 overflow-y-auto space-y-2">
-                        {!searchQuery.trim() ? (
+                        {!debouncedSearchQuery.trim() ? (
                           <p className="py-8 text-center text-xs text-slate-400">
                             Type a name, phone number, shop, or order #.
                           </p>

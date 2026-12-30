@@ -19,23 +19,34 @@ import { CATEGORY_IMAGES, REWARI_DEFAULT_COORDS, SHOP_CATEGORIES } from '../cons
 import { ThemeToggleButton } from '../context/ThemeContext';
 import { useToast } from '../context/ToastContext';
 import { useAuth } from '../firebase/AuthContext';
+import { useDebouncedValue } from '../hooks/useDebouncedValue';
 import {
   getCustomerProfile,
   saveCustomerProfile,
+  subscribeActiveCoupons,
   subscribeAllProducts,
   subscribeApprovedShops,
   subscribeCustomerOrders,
+  subscribeMySupportTickets,
   subscribeRateCard,
 } from '../firebase/firestoreService';
 import { CartItem, RateCardConfig, ShopCategory } from '../types/domain';
-import { CustomerProfileDoc, OrderDoc, ProductDoc, ShopDoc } from '../types/firebase';
-import { RIDER_PAY_CONFIG } from '../config/pricing';
+import {
+  CouponDoc,
+  CustomerProfileDoc,
+  OrderDoc,
+  ProductDoc,
+  ShopDoc,
+  SupportTicketDoc,
+} from '../types/firebase';
+import { DEFAULT_MASTER_RATE_CARD } from '../utils/distanceFee';
 import { calcDistanceKm, formatINR, sanitizeUrl, sendLocalNotification } from '../utils/format';
 import { PhoneOtpLoginCard } from '../components/auth/PhoneOtpLoginCard';
 import { CameraPhotoCapture } from '../components/media/CameraPhotoCapture';
 import { CustomerCheckout } from '../components/customer/CustomerCheckout';
 import { OrderTrackingView } from '../components/customer/OrderTrackingView';
 import { DukanGoLogo } from '../components/DukanGoLogo';
+import { PortalSkeleton } from '../components/PortalSkeleton';
 import { LocationPickerModal } from '../components/LocationPickerModal';
 import { openPolicyPage } from '../components/PolicyLinksRow';
 import { POLICY_LIST, POLICY_META } from '../pages/PoliciesPage';
@@ -71,17 +82,15 @@ export const CustomerPortal: React.FC = () => {
   const [shops, setShops] = useState<ShopDoc[]>([]);
   const [products, setProducts] = useState<ProductDoc[]>([]);
   const [orders, setOrders] = useState<OrderDoc[]>([]);
-  const [rateCard, setRateCard] = useState<RateCardConfig>({
-    BASE_PAY: RIDER_PAY_CONFIG.BASE_PAY,
-    BASE_DISTANCE_KM: RIDER_PAY_CONFIG.BASE_DISTANCE_KM,
-    PER_KM_RATE: RIDER_PAY_CONFIG.PER_KM_RATE,
-    RETURN_PER_KM_RATE: RIDER_PAY_CONFIG.RETURN_PER_KM_RATE,
-  });
+  const [activeCoupons, setActiveCoupons] = useState<CouponDoc[]>([]);
+  const [supportTickets, setSupportTickets] = useState<SupportTicketDoc[]>([]);
+  const [rateCard, setRateCard] = useState<RateCardConfig>(DEFAULT_MASTER_RATE_CARD);
 
   // UI state
   const [tab, setTab] = useState<CustomerTab>('shops');
   const [selectedCategory, setSelectedCategory] = useState<ShopCategory | 'All'>('All');
   const [searchQuery, setSearchQuery] = useState('');
+  const debouncedSearchQuery = useDebouncedValue(searchQuery, 300);
   const [selectedShopId, setSelectedShopId] = useState<string | null>(null);
   const [cart, setCart] = useState<CartItem[]>([]);
   const [conflictProduct, setConflictProduct] = useState<ProductDoc | null>(null);
@@ -167,11 +176,15 @@ export const CustomerPortal: React.FC = () => {
       setActiveOrderId((prev) => prev || list[0]?.id || null);
     });
     const u4 = subscribeRateCard(setRateCard);
+    const u5 = subscribeActiveCoupons(setActiveCoupons);
+    const u6 = subscribeMySupportTickets(authUid, setSupportTickets);
     return () => {
       u1();
       u2();
       u3();
       u4();
+      u5();
+      u6();
     };
   }, [authReady, authUid, profileUid]);
 
@@ -272,7 +285,7 @@ export const CustomerPortal: React.FC = () => {
   const approvedShopIds = useMemo(() => new Set(shops.map((s) => s.id)), [shops]);
 
   const filteredShops = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
+    const q = debouncedSearchQuery.trim().toLowerCase();
     return shopsWithDistance.filter((shop) => {
       const catOk = selectedCategory === 'All' || shop.category === selectedCategory;
       if (!catOk) return false;
@@ -286,17 +299,17 @@ export const CustomerPortal: React.FC = () => {
       );
       return matchesShop || matchesItem;
     });
-  }, [shopsWithDistance, products, selectedCategory, searchQuery]);
+  }, [shopsWithDistance, products, selectedCategory, debouncedSearchQuery]);
 
   const matchingItems = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
+    const q = debouncedSearchQuery.trim().toLowerCase();
     if (!q) return [];
     return products.filter(
       (p) =>
         approvedShopIds.has(p.shopId) &&
         (p.name.toLowerCase().includes(q) || (p.description || '').toLowerCase().includes(q))
     );
-  }, [products, approvedShopIds, searchQuery]);
+  }, [products, approvedShopIds, debouncedSearchQuery]);
 
   const selectedShop = useMemo(
     () => shopsWithDistance.find((s) => s.id === selectedShopId),
@@ -393,12 +406,24 @@ export const CustomerPortal: React.FC = () => {
           {product.description && (
             <p className="mt-0.5 text-xs text-neutral-600 line-clamp-2">{product.description}</p>
           )}
-          <p className="mt-1.5 text-xs text-neutral-500">
+          <p className="mt-1.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-neutral-500">
             <span className="font-mono text-sm font-bold text-neutral-950 tabular-nums">
               {formatINR(product.price)}
-            </span>{' '}
-            · {product.unit}
-            {showShopName && shop && <span> · {shop.name}</span>}
+            </span>
+            {(product.mrp ?? 0) > product.price &&
+              !product.offerDisabledByAdmin &&
+              !shop?.offersDisabledByAdmin && (
+                <>
+                  <span className="font-mono text-xs text-neutral-400 line-through tabular-nums">
+                    {formatINR(product.mrp ?? 0)}
+                  </span>
+                  <span className="rounded bg-emerald-50 px-1.5 py-0.5 text-[10px] font-bold text-emerald-700">
+                    {Math.round((((product.mrp ?? 0) - product.price) / (product.mrp ?? 1)) * 100)}% OFF
+                  </span>
+                </>
+              )}
+            <span>· {product.unit}</span>
+            {showShopName && shop && <span>· {shop.name}</span>}
           </p>
         </div>
 
@@ -459,14 +484,7 @@ export const CustomerPortal: React.FC = () => {
   };
 
   if (!authReady || profileLoading) {
-    return (
-      <div className="flex h-[100dvh] w-full flex-col items-center justify-center gap-4 overflow-hidden bg-[#f9f2e8]/60 px-4 pt-safe pb-safe">
-        <DukanGoLogo size="xl" className="dg-float" />
-        <p className="text-sm font-bold tracking-tight text-neutral-700">
-          Loading Dukan<span className="text-[#ff5a1f]">Go</span>...
-        </p>
-      </div>
-    );
+    return <PortalSkeleton portal="customer" />;
   }
 
   if (!user) {
@@ -791,7 +809,7 @@ export const CustomerPortal: React.FC = () => {
               ))}
             </div>
 
-            {searchQuery.trim() && matchingItems.length > 0 && (
+            {debouncedSearchQuery.trim() && matchingItems.length > 0 && (
               <section className="dg-fade-up rounded-3xl border border-neutral-200 bg-white p-5 shadow-sm">
                 <h2 className="text-base font-bold text-neutral-950">
                   Matching Items ({matchingItems.length})
@@ -852,6 +870,13 @@ export const CustomerPortal: React.FC = () => {
                         />
                         {shop.isOpen ? 'Online' : 'Closed'}
                       </span>
+                      {shop.storeSaleActive &&
+                        (shop.storeSalePercent ?? 0) > 0 &&
+                        !shop.offersDisabledByAdmin && (
+                          <span className="absolute top-3 right-3 rounded-xl bg-orange-600/95 px-2.5 py-1 text-[11px] font-extrabold text-white shadow-md backdrop-blur-md">
+                            {shop.storeSalePercent}% OFF SALE
+                          </span>
+                        )}
                     </div>
                     <div className="flex flex-1 flex-col p-4">
                       <div className="flex items-start justify-between gap-2">
@@ -913,6 +938,13 @@ export const CustomerPortal: React.FC = () => {
                   />
                   {selectedShop.isOpen ? 'Online' : 'Closed'}
                 </span>
+                {selectedShop.storeSaleActive &&
+                  (selectedShop.storeSalePercent ?? 0) > 0 &&
+                  !selectedShop.offersDisabledByAdmin && (
+                    <span className="absolute top-3 right-3 rounded-xl bg-orange-600/95 px-2.5 py-1 text-[11px] font-extrabold text-white shadow-md backdrop-blur-md">
+                      {selectedShop.storeSalePercent}% OFF SALE
+                    </span>
+                  )}
               </div>
               <div className="flex flex-col justify-center p-5 sm:p-6 lg:col-span-7">
                 <p className="text-xs font-semibold text-orange-700">{selectedShop.category}</p>
@@ -971,7 +1003,7 @@ export const CustomerPortal: React.FC = () => {
               />
             </div>
 
-            {searchQuery.trim() && (
+            {debouncedSearchQuery.trim() && (
               <div className="space-y-5">
                 {matchingItems.length > 0 && (
                   <section className="rounded-3xl border border-neutral-200 bg-white px-5 py-3">
@@ -1030,7 +1062,7 @@ export const CustomerPortal: React.FC = () => {
                 )}
                 {matchingItems.length === 0 && filteredShops.length === 0 && (
                   <p className="py-10 text-center text-sm text-neutral-500">
-                    No results for &quot;{searchQuery}&quot;.
+                    No results for &quot;{debouncedSearchQuery}&quot;.
                   </p>
                 )}
               </div>
@@ -1045,6 +1077,7 @@ export const CustomerPortal: React.FC = () => {
             cartShop={cartShop}
             profile={profile}
             rateCard={rateCard}
+            activeCoupons={activeCoupons}
             onUpdateQty={handleUpdateQty}
             onClearCart={() => setCart([])}
             onBrowseShops={() => setTab('shops')}
@@ -1063,6 +1096,8 @@ export const CustomerPortal: React.FC = () => {
               rateCard={rateCard}
               allOrders={orders}
               shops={shops}
+              profile={profile}
+              supportTickets={supportTickets}
               onSelectOrder={(id) => setActiveOrderId(id)}
             />
           ) : (
