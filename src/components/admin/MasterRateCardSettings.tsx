@@ -23,9 +23,13 @@ const CATEGORY_LABELS: { key: ShopCategory; label: string }[] = [
 
 interface MasterRateCardSettingsProps {
   rateCard: MasterRateCard;
+  readOnlySyncing?: boolean;
 }
 
-export const MasterRateCardSettings: React.FC<MasterRateCardSettingsProps> = ({ rateCard }) => {
+export const MasterRateCardSettings: React.FC<MasterRateCardSettingsProps> = ({
+  rateCard,
+  readOnlySyncing = false,
+}) => {
   const { notify } = useToast();
   const [draft, setDraft] = useState<MasterRateCard>(() => normalizeMasterRateCard(rateCard));
   const [saving, setSaving] = useState(false);
@@ -58,6 +62,7 @@ export const MasterRateCardSettings: React.FC<MasterRateCardSettingsProps> = ({ 
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (readOnlySyncing || saving) return;
     setSaving(true);
     try {
       await updateRateCard(draft);
@@ -445,11 +450,17 @@ export const MasterRateCardSettings: React.FC<MasterRateCardSettingsProps> = ({ 
 
       <button
         type="submit"
-        disabled={saving}
-        className="dg-admin-btn-primary inline-flex min-h-[46px] items-center justify-center gap-2 rounded-xl px-6 text-xs font-bold disabled:opacity-50 cursor-pointer"
+        disabled={saving || readOnlySyncing}
+        className="dg-admin-btn-primary inline-flex min-h-[46px] items-center justify-center gap-2 rounded-xl px-6 text-xs font-bold disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
       >
         <Save className="h-4 w-4" />
-        <span>{saving ? 'Saving Live Config...' : 'Save Rate Card & Commissions'}</span>
+        <span>
+          {readOnlySyncing
+            ? 'Syncing...'
+            : saving
+              ? 'Saving Live Config...'
+              : 'Save Rate Card & Commissions'}
+        </span>
       </button>
     </form>
   );

@@ -101,8 +101,31 @@ import {
 } from '../components/admin/adminTypes';
 import { AppReleasesCard } from '../components/admin/AppReleasesCard';
 import { DukanGoLogo } from '../components/DukanGoLogo';
-import { PortalSkeleton } from '../components/PortalSkeleton';
 import { ImageLightbox } from '../components/media/ImageLightbox';
+
+const ADMIN_SHELL_CACHE_KEY = 'dukango_admin_shell_v1';
+
+interface CachedAdminShell {
+  displayName: string;
+  email: string;
+  photoURL: string;
+}
+
+function readCachedAdminShell(): CachedAdminShell | null {
+  try {
+    const raw = localStorage.getItem(ADMIN_SHELL_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<CachedAdminShell>;
+    if (!parsed || typeof parsed !== 'object') return null;
+    return {
+      displayName: typeof parsed.displayName === 'string' ? parsed.displayName : 'DukanGo Admin',
+      email: typeof parsed.email === 'string' ? parsed.email : 'Verifying session...',
+      photoURL: typeof parsed.photoURL === 'string' ? parsed.photoURL : '',
+    };
+  } catch {
+    return null;
+  }
+}
 
 const MENU_ITEMS: {
   id: AdminTab;
@@ -146,6 +169,9 @@ const MOBILE_DOCK_ITEMS: {
 export const AdminPortal: React.FC = () => {
   const { user, authReady, isAdmin, signOutUser } = useAuth();
   const { notify } = useToast();
+  const [cachedShell, setCachedShell] = useState<CachedAdminShell | null>(() =>
+    readCachedAdminShell()
+  );
 
   const { isDark, toggleTheme } = useTheme();
   const [accent, setAccent] = useState<AdminAccent>(() => {
@@ -260,6 +286,31 @@ export const AdminPortal: React.FC = () => {
   }, []);
 
   const adminUid = user?.uid;
+
+  // Cache lightweight UI shell metadata only (never bypasses real auth or Firestore rules).
+  useEffect(() => {
+    if (!authReady) return;
+    if (user && isAdmin) {
+      const next: CachedAdminShell = {
+        displayName: user.displayName || 'DukanGo Admin',
+        email: user.email || user.phoneNumber || 'Authorized Admin',
+        photoURL: user.photoURL || '',
+      };
+      setCachedShell(next);
+      try {
+        localStorage.setItem(ADMIN_SHELL_CACHE_KEY, JSON.stringify(next));
+      } catch {
+        // Ignore storage quota errors
+      }
+    } else {
+      setCachedShell(null);
+      try {
+        localStorage.removeItem(ADMIN_SHELL_CACHE_KEY);
+      } catch {
+        // Ignore storage errors
+      }
+    }
+  }, [authReady, user, isAdmin]);
 
   useEffect(() => {
     if (!authReady || !adminUid || !isAdmin) return;
@@ -493,11 +544,7 @@ export const AdminPortal: React.FC = () => {
     setProfileTarget(target);
   };
 
-  if (!authReady) {
-    return <PortalSkeleton portal="admin" isDark={isDark} />;
-  }
-
-  if (!user) {
+  if (authReady && !user) {
     return (
       <div className={isDark ? 'dark' : ''}>
         <div className="dg-admin-root" data-admin-accent={accent}>
@@ -507,7 +554,7 @@ export const AdminPortal: React.FC = () => {
     );
   }
 
-  if (!isAdmin) {
+  if (authReady && user && !isAdmin) {
     return (
       <div className={isDark ? 'dark' : ''}>
         <div
@@ -544,33 +591,17 @@ export const AdminPortal: React.FC = () => {
     );
   }
 
-  if (initialLoading) {
-    return (
-      <div className={isDark ? 'dark' : ''}>
-        <div
-          className="dg-admin-root dg-admin-canvas flex h-[100dvh] w-full flex-col items-center justify-center gap-4 overflow-hidden px-4"
-          data-admin-accent={accent}
-        >
-          <div className="animate-pulse">
-            <DukanGoLogo size="xl" variant="admin" />
-          </div>
-          <div className="text-center space-y-1">
-            <p className="text-sm font-extrabold text-slate-900 dark:text-white">
-              Syncing Live Rewari Data...
-            </p>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              Connecting orders, shops, riders &amp; customers
-            </p>
-          </div>
-        </div>
-      </div>
-    );
-  }
+  const isSyncing = !authReady || !isAdmin || initialLoading;
+  const showDataSkeleton = !authReady || initialLoading;
 
-  const alertCount = metrics.pendingKyc + onTheWayOrders.length;
-  const adminAvatar = sanitizeUrl(user.photoURL);
-  const adminDisplay = user.displayName || 'DukanGo Admin';
-  const adminEmail = user.email || user.phoneNumber || 'Authorized Admin';
+  const alertCount = showDataSkeleton ? 0 : metrics.pendingKyc + onTheWayOrders.length;
+  const adminAvatar = sanitizeUrl(user?.photoURL || cachedShell?.photoURL || '');
+  const adminDisplay = user?.displayName || cachedShell?.displayName || 'DukanGo Admin';
+  const adminEmail =
+    user?.email ||
+    user?.phoneNumber ||
+    cachedShell?.email ||
+    'Verifying session...';
 
   // Top 5 mixed roster for Overview "Team & Partners" card
   const overviewRoster: {
@@ -1156,8 +1187,9 @@ export const AdminPortal: React.FC = () => {
                           </button>
                           <button
                             type="button"
+                            disabled={isSyncing}
                             onClick={handleExportCsv}
-                            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-full border border-slate-200 bg-white px-4 text-xs font-bold text-slate-800 transition hover:bg-slate-50 dark:border-white/10 dark:bg-[#131c18] dark:text-white dark:hover:bg-white/5 cursor-pointer"
+                            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-full border border-slate-200 bg-white px-4 text-xs font-bold text-slate-800 transition hover:bg-slate-50 disabled:opacity-50 disabled:cursor-not-allowed dark:border-white/10 dark:bg-[#131c18] dark:text-white dark:hover:bg-white/5 cursor-pointer"
                           >
                             <Download className="h-3.5 w-3.5" />
                             Export CSV
@@ -1180,12 +1212,21 @@ export const AdminPortal: React.FC = () => {
                               <ArrowUpRight className="h-4 w-4" />
                             </span>
                           </div>
-                          <p className="mt-4 text-4xl font-extrabold tracking-tight tabular-nums leading-none">
-                            {metrics.totalOrders}
-                          </p>
-                          <p className="mt-3 text-xs font-medium text-white/80 font-mono tabular-nums">
-                            {formatINR(metrics.totalRevenue)} prepaid revenue
-                          </p>
+                          {showDataSkeleton ? (
+                            <div className="mt-4 space-y-2.5">
+                              <div className="h-9 w-20 animate-pulse rounded-xl bg-white/25" />
+                              <div className="h-3.5 w-32 animate-pulse rounded-md bg-white/20" />
+                            </div>
+                          ) : (
+                            <>
+                              <p className="mt-4 text-4xl font-extrabold tracking-tight tabular-nums leading-none">
+                                {metrics.totalOrders}
+                              </p>
+                              <p className="mt-3 text-xs font-medium text-white/80 font-mono tabular-nums">
+                                {formatINR(metrics.totalRevenue)} prepaid revenue
+                              </p>
+                            </>
+                          )}
                         </button>
 
                         <button
@@ -1204,12 +1245,21 @@ export const AdminPortal: React.FC = () => {
                               <ArrowUpRight className="h-4 w-4" />
                             </span>
                           </div>
-                          <p className="mt-4 text-4xl font-extrabold tracking-tight text-slate-900 dark:text-white tabular-nums leading-none">
-                            {metrics.onlineRiders}
-                          </p>
-                          <p className="mt-3 text-xs font-medium text-slate-500 dark:text-slate-400 tabular-nums">
-                            {metrics.totalRiders} total · {metrics.offlineRiders} offline
-                          </p>
+                          {showDataSkeleton ? (
+                            <div className="mt-4 space-y-2.5">
+                              <div className="h-9 w-16 animate-pulse rounded-xl bg-slate-200/80 dark:bg-white/10" />
+                              <div className="h-3.5 w-28 animate-pulse rounded-md bg-slate-200/70 dark:bg-white/10" />
+                            </div>
+                          ) : (
+                            <>
+                              <p className="mt-4 text-4xl font-extrabold tracking-tight text-slate-900 dark:text-white tabular-nums leading-none">
+                                {metrics.onlineRiders}
+                              </p>
+                              <p className="mt-3 text-xs font-medium text-slate-500 dark:text-slate-400 tabular-nums">
+                                {metrics.totalRiders} total · {metrics.offlineRiders} offline
+                              </p>
+                            </>
+                          )}
                         </button>
 
                         <button
@@ -1228,19 +1278,28 @@ export const AdminPortal: React.FC = () => {
                               <ArrowUpRight className="h-4 w-4" />
                             </span>
                           </div>
-                          <p className="mt-4 text-4xl font-extrabold tracking-tight text-slate-900 dark:text-white tabular-nums leading-none">
-                            {metrics.onlineShops}
-                          </p>
-                          <p className="mt-3 text-xs font-medium text-slate-500 dark:text-slate-400 tabular-nums">
-                            {metrics.totalShops} registered shops
-                          </p>
+                          {showDataSkeleton ? (
+                            <div className="mt-4 space-y-2.5">
+                              <div className="h-9 w-16 animate-pulse rounded-xl bg-slate-200/80 dark:bg-white/10" />
+                              <div className="h-3.5 w-28 animate-pulse rounded-md bg-slate-200/70 dark:bg-white/10" />
+                            </div>
+                          ) : (
+                            <>
+                              <p className="mt-4 text-4xl font-extrabold tracking-tight text-slate-900 dark:text-white tabular-nums leading-none">
+                                {metrics.onlineShops}
+                              </p>
+                              <p className="mt-3 text-xs font-medium text-slate-500 dark:text-slate-400 tabular-nums">
+                                {metrics.totalShops} registered shops
+                              </p>
+                            </>
+                          )}
                         </button>
 
                         <button
                           type="button"
                           onClick={() => setTab('kyc')}
                           className={`dg-admin-surface group rounded-3xl p-5 text-left transition hover:border-slate-300 dark:hover:border-white/20 cursor-pointer ${
-                            metrics.pendingKyc > 0 ? 'ring-1 ring-amber-400/60' : ''
+                            !showDataSkeleton && metrics.pendingKyc > 0 ? 'ring-1 ring-amber-400/60' : ''
                           }`}
                         >
                           <div className="flex items-start justify-between">
@@ -1251,25 +1310,49 @@ export const AdminPortal: React.FC = () => {
                               <ArrowUpRight className="h-4 w-4" />
                             </span>
                           </div>
-                          <p
-                            className={`mt-4 text-4xl font-extrabold tracking-tight tabular-nums leading-none ${
-                              metrics.pendingKyc > 0
-                                ? 'text-amber-600 dark:text-amber-400'
-                                : 'text-slate-900 dark:text-white'
-                            }`}
-                          >
-                            {metrics.pendingKyc}
-                          </p>
-                          <p className="mt-3 text-xs font-medium text-slate-500 dark:text-slate-400 tabular-nums">
-                            {metrics.pendingRiders} riders · {metrics.pendingShops} shops
-                          </p>
+                          {showDataSkeleton ? (
+                            <div className="mt-4 space-y-2.5">
+                              <div className="h-9 w-14 animate-pulse rounded-xl bg-slate-200/80 dark:bg-white/10" />
+                              <div className="h-3.5 w-28 animate-pulse rounded-md bg-slate-200/70 dark:bg-white/10" />
+                            </div>
+                          ) : (
+                            <>
+                              <p
+                                className={`mt-4 text-4xl font-extrabold tracking-tight tabular-nums leading-none ${
+                                  metrics.pendingKyc > 0
+                                    ? 'text-amber-600 dark:text-amber-400'
+                                    : 'text-slate-900 dark:text-white'
+                                }`}
+                              >
+                                {metrics.pendingKyc}
+                              </p>
+                              <p className="mt-3 text-xs font-medium text-slate-500 dark:text-slate-400 tabular-nums">
+                                {metrics.pendingRiders} riders · {metrics.pendingShops} shops
+                              </p>
+                            </>
+                          )}
                         </button>
                       </div>
 
                       {/* Middle Bento Row (5 / 4 / 3 matching video) */}
                       <div className="grid grid-cols-1 gap-4 lg:grid-cols-12 items-stretch">
                         <div className="lg:col-span-5">
-                          <OrderAnalyticsBars orders={orders} />
+                          {showDataSkeleton ? (
+                            <div className="dg-admin-surface rounded-3xl p-5 h-full min-h-[220px] flex flex-col justify-between gap-4">
+                              <div className="h-4 w-32 animate-pulse rounded-md bg-slate-200/80 dark:bg-white/10" />
+                              <div className="flex items-end gap-2.5 h-32 pt-2">
+                                {[55, 80, 45, 90, 65, 50, 75].map((h, i) => (
+                                  <div
+                                    key={i}
+                                    style={{ height: `${h}%` }}
+                                    className="flex-1 animate-pulse rounded-t-xl bg-slate-200/75 dark:bg-white/10"
+                                  />
+                                ))}
+                              </div>
+                            </div>
+                          ) : (
+                            <OrderAnalyticsBars orders={orders} />
+                          )}
                         </div>
 
                         {/* Reminders / Priority Action Card */}
@@ -1278,7 +1361,12 @@ export const AdminPortal: React.FC = () => {
                             <h3 className="text-base font-bold text-slate-900 dark:text-white tracking-tight">
                               Reminders
                             </h3>
-                            {pendingRidersList[0] ? (
+                            {showDataSkeleton ? (
+                              <div className="mt-4 space-y-2.5">
+                                <div className="h-5 w-4/5 animate-pulse rounded-md bg-slate-200/80 dark:bg-white/10" />
+                                <div className="h-3.5 w-3/5 animate-pulse rounded-md bg-slate-200/60 dark:bg-white/10" />
+                              </div>
+                            ) : pendingRidersList[0] ? (
                               <div className="mt-4 space-y-2">
                                 <p className="text-lg font-extrabold leading-snug text-slate-900 dark:text-white">
                                   Verify Rider KYC: {pendingRidersList[0].name}
@@ -1310,6 +1398,7 @@ export const AdminPortal: React.FC = () => {
 
                           <button
                             type="button"
+                            disabled={showDataSkeleton}
                             onClick={() => {
                               if (pendingRidersList[0]) {
                                 openProfile({ kind: 'rider', data: pendingRidersList[0] });
@@ -1319,11 +1408,13 @@ export const AdminPortal: React.FC = () => {
                                 setTab('calendar');
                               }
                             }}
-                            className="dg-admin-btn-primary mt-5 inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-full text-xs font-bold cursor-pointer"
+                            className="dg-admin-btn-primary mt-5 inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-full text-xs font-bold disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
                           >
-                            {pendingRidersList[0] || pendingShopsList[0]
-                              ? 'Open Profile & Verify'
-                              : 'Open Calendar'}
+                            {showDataSkeleton
+                              ? 'Syncing...'
+                              : pendingRidersList[0] || pendingShopsList[0]
+                                ? 'Open Profile & Verify'
+                                : 'Open Calendar'}
                           </button>
                         </div>
 
@@ -1342,7 +1433,19 @@ export const AdminPortal: React.FC = () => {
                             </button>
                           </div>
 
-                          {orders.length === 0 ? (
+                          {showDataSkeleton ? (
+                            <div className="space-y-3 flex-1 py-1">
+                              {[0, 1, 2, 3].map((i) => (
+                                <div key={i} className="flex items-center gap-2.5 p-1.5">
+                                  <div className="h-8 w-8 shrink-0 animate-pulse rounded-lg bg-slate-200/80 dark:bg-white/10" />
+                                  <div className="min-w-0 flex-1 space-y-1.5">
+                                    <div className="h-3 w-3/4 animate-pulse rounded-md bg-slate-200/80 dark:bg-white/10" />
+                                    <div className="h-2.5 w-1/2 animate-pulse rounded-md bg-slate-200/60 dark:bg-white/10" />
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
+                          ) : orders.length === 0 ? (
                             <p className="my-auto text-center text-xs text-slate-400 py-8">
                               No orders placed yet.
                             </p>
@@ -1393,7 +1496,20 @@ export const AdminPortal: React.FC = () => {
                             </button>
                           </div>
 
-                          {overviewRoster.length === 0 ? (
+                          {showDataSkeleton ? (
+                            <div className="divide-y divide-slate-100 dark:divide-white/5 flex-1">
+                              {[0, 1, 2, 3].map((i) => (
+                                <div key={i} className="flex items-center gap-3 py-2.5 px-1.5">
+                                  <div className="h-9 w-9 shrink-0 animate-pulse rounded-full bg-slate-200/80 dark:bg-white/10" />
+                                  <div className="min-w-0 flex-1 space-y-1.5">
+                                    <div className="h-3.5 w-2/5 animate-pulse rounded-md bg-slate-200/80 dark:bg-white/10" />
+                                    <div className="h-2.5 w-3/5 animate-pulse rounded-md bg-slate-200/60 dark:bg-white/10" />
+                                  </div>
+                                  <div className="h-5 w-14 animate-pulse rounded-full bg-slate-200/70 dark:bg-white/10" />
+                                </div>
+                              ))}
+                            </div>
+                          ) : overviewRoster.length === 0 ? (
                             <p className="my-auto py-8 text-center text-xs text-slate-400">
                               Registered riders and shops appear here.
                             </p>
@@ -1449,11 +1565,18 @@ export const AdminPortal: React.FC = () => {
 
                         {/* Semi-circular Order Progress Gauge */}
                         <div className="lg:col-span-4">
-                          <FulfillmentGauge
-                            delivered={metrics.deliveredOrders}
-                            inProgress={metrics.inProgressOrders}
-                            pending={metrics.placedPending}
-                          />
+                          {showDataSkeleton ? (
+                            <div className="dg-admin-surface rounded-3xl p-5 h-full min-h-[220px] flex flex-col items-center justify-center gap-4">
+                              <div className="h-24 w-44 animate-pulse rounded-t-full bg-slate-200/75 dark:bg-white/10" />
+                              <div className="h-3.5 w-36 animate-pulse rounded-md bg-slate-200/60 dark:bg-white/10" />
+                            </div>
+                          ) : (
+                            <FulfillmentGauge
+                              delivered={metrics.deliveredOrders}
+                              inProgress={metrics.inProgressOrders}
+                              pending={metrics.placedPending}
+                            />
+                          )}
                         </div>
 
                         {/* Dark Wavy Live Shift Time Tracker */}
@@ -1616,7 +1739,23 @@ export const AdminPortal: React.FC = () => {
                         </p>
                       </div>
 
-                      {metrics.pendingKyc === 0 ? (
+                      {showDataSkeleton ? (
+                        <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+                          {[0, 1].map((i) => (
+                            <div key={i} className="dg-admin-surface rounded-3xl p-5 space-y-4">
+                              <div className="space-y-2">
+                                <div className="h-3 w-24 animate-pulse rounded-md bg-slate-200/80 dark:bg-white/10" />
+                                <div className="h-5 w-48 animate-pulse rounded-md bg-slate-200/80 dark:bg-white/10" />
+                                <div className="h-3 w-64 animate-pulse rounded-md bg-slate-200/60 dark:bg-white/10" />
+                              </div>
+                              <div className="flex gap-2">
+                                <div className="h-10 flex-1 animate-pulse rounded-xl bg-slate-200/70 dark:bg-white/10" />
+                                <div className="h-10 flex-1 animate-pulse rounded-xl bg-slate-200/60 dark:bg-white/10" />
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      ) : metrics.pendingKyc === 0 ? (
                         <div className="dg-admin-surface rounded-3xl py-16 text-center px-4">
                           <CheckCircle2 className="mx-auto h-10 w-10 dg-admin-accent-text" />
                           <p className="mt-3 text-base font-extrabold text-slate-900 dark:text-white">
@@ -1659,17 +1798,19 @@ export const AdminPortal: React.FC = () => {
                                 <div className="flex gap-2">
                                   <button
                                     type="button"
+                                    disabled={isSyncing}
                                     onClick={() =>
                                       void setRiderApprovalStatus(rider.uid, 'APPROVED')
                                         .then(() => notify(`${rider.name} approved live!`, 'success'))
                                         .catch(() => notify('Approval failed', 'error'))
                                     }
-                                    className="flex-1 dg-admin-btn-primary min-h-[40px] rounded-xl text-xs font-bold cursor-pointer"
+                                    className="flex-1 dg-admin-btn-primary min-h-[40px] rounded-xl text-xs font-bold disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
                                   >
                                     Approve Live
                                   </button>
                                   <button
                                     type="button"
+                                    disabled={isSyncing}
                                     onClick={() =>
                                       setConfirmAction({
                                         title: `Reject ${rider.name}?`,
@@ -1682,7 +1823,7 @@ export const AdminPortal: React.FC = () => {
                                         },
                                       })
                                     }
-                                    className="flex-1 min-h-[40px] rounded-xl border border-rose-200 bg-rose-50 text-xs font-bold text-rose-700 hover:bg-rose-100 dark:border-rose-500/35 dark:bg-rose-950/40 dark:text-rose-300 cursor-pointer"
+                                    className="flex-1 min-h-[40px] rounded-xl border border-rose-200 bg-rose-50 text-xs font-bold text-rose-700 hover:bg-rose-100 disabled:opacity-50 disabled:cursor-not-allowed dark:border-rose-500/35 dark:bg-rose-950/40 dark:text-rose-300 cursor-pointer"
                                   >
                                     Reject
                                   </button>
@@ -1754,6 +1895,7 @@ export const AdminPortal: React.FC = () => {
                                 <div className="flex gap-2">
                                   <button
                                     type="button"
+                                    disabled={isSyncing}
                                     onClick={() =>
                                       void setShopApprovalStatus(shop.id, 'APPROVED', selectedMainCat)
                                         .then(() =>
@@ -1764,12 +1906,13 @@ export const AdminPortal: React.FC = () => {
                                         )
                                         .catch(() => notify('Approval failed', 'error'))
                                     }
-                                    className="flex-1 dg-admin-btn-primary min-h-[40px] rounded-xl text-xs font-bold cursor-pointer"
+                                    className="flex-1 dg-admin-btn-primary min-h-[40px] rounded-xl text-xs font-bold disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
                                   >
                                     Approve Live
                                   </button>
                                   <button
                                     type="button"
+                                    disabled={isSyncing}
                                     onClick={() =>
                                       setConfirmAction({
                                         title: `Reject ${shop.name}?`,
@@ -1782,7 +1925,7 @@ export const AdminPortal: React.FC = () => {
                                         },
                                       })
                                     }
-                                    className="flex-1 min-h-[40px] rounded-xl border border-rose-200 bg-rose-50 text-xs font-bold text-rose-700 hover:bg-rose-100 dark:border-rose-500/35 dark:bg-rose-950/40 dark:text-rose-300 cursor-pointer"
+                                    className="flex-1 min-h-[40px] rounded-xl border border-rose-200 bg-rose-50 text-xs font-bold text-rose-700 hover:bg-rose-100 disabled:opacity-50 disabled:cursor-not-allowed dark:border-rose-500/35 dark:bg-rose-950/40 dark:text-rose-300 cursor-pointer"
                                   >
                                     Reject
                                   </button>
@@ -1853,7 +1996,19 @@ export const AdminPortal: React.FC = () => {
                       </div>
 
                       <div className="dg-admin-surface rounded-3xl overflow-hidden divide-y divide-slate-100 dark:divide-white/5">
-                        {payoutSubTab === 'deposits' ? (
+                        {showDataSkeleton ? (
+                          <div className="divide-y divide-slate-100 dark:divide-white/5">
+                            {[0, 1, 2, 3].map((i) => (
+                              <div key={i} className="flex items-center justify-between gap-3 p-4 sm:p-5">
+                                <div className="space-y-2 flex-1">
+                                  <div className="h-4 w-40 animate-pulse rounded-md bg-slate-200/80 dark:bg-white/10" />
+                                  <div className="h-3 w-56 animate-pulse rounded-md bg-slate-200/60 dark:bg-white/10" />
+                                </div>
+                                <div className="h-9 w-24 animate-pulse rounded-xl bg-slate-200/70 dark:bg-white/10" />
+                              </div>
+                            ))}
+                          </div>
+                        ) : payoutSubTab === 'deposits' ? (
                           cashDeposits.length === 0 ? (
                             <p className="p-8 text-center text-xs text-slate-500">
                               No rider cash deposit requests yet.
@@ -1882,7 +2037,7 @@ export const AdminPortal: React.FC = () => {
                                       <>
                                         <button
                                           type="button"
-                                          disabled={busy}
+                                          disabled={busy || isSyncing}
                                           onClick={() => {
                                             setReviewingDepositId(dep.id);
                                             void reviewCashDeposit(dep, 'REJECTED')
@@ -1890,13 +2045,13 @@ export const AdminPortal: React.FC = () => {
                                               .catch(() => notify('Failed to reject deposit.', 'error'))
                                               .finally(() => setReviewingDepositId(null));
                                           }}
-                                          className="min-h-[38px] rounded-xl border border-rose-200 px-3 text-xs font-bold text-rose-700 hover:bg-rose-50 disabled:opacity-50 cursor-pointer"
+                                          className="min-h-[38px] rounded-xl border border-rose-200 px-3 text-xs font-bold text-rose-700 hover:bg-rose-50 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
                                         >
                                           Reject
                                         </button>
                                         <button
                                           type="button"
-                                          disabled={busy}
+                                          disabled={busy || isSyncing}
                                           onClick={() => {
                                             setReviewingDepositId(dep.id);
                                             void reviewCashDeposit(dep, 'APPROVED')
@@ -1955,6 +2110,7 @@ export const AdminPortal: React.FC = () => {
                                   {dueAmount > 0 ? (
                                     <button
                                       type="button"
+                                      disabled={isSyncing}
                                       onClick={() =>
                                         void markOrdersShopPayoutPaid(unpaidOrders)
                                           .then(() =>
@@ -1962,7 +2118,7 @@ export const AdminPortal: React.FC = () => {
                                           )
                                           .catch(() => notify('Settlement failed', 'error'))
                                       }
-                                      className="dg-admin-btn-primary rounded-xl px-3.5 py-2 text-xs font-bold cursor-pointer"
+                                      className="dg-admin-btn-primary rounded-xl px-3.5 py-2 text-xs font-bold disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
                                     >
                                       Mark Paid
                                     </button>
@@ -1999,6 +2155,7 @@ export const AdminPortal: React.FC = () => {
                                     {dueAmount > 0 ? (
                                       <button
                                         type="button"
+                                        disabled={isSyncing}
                                         onClick={() =>
                                           void markOrdersRiderPayoutPaid(unpaidOrders)
                                             .then(() =>
@@ -2006,7 +2163,7 @@ export const AdminPortal: React.FC = () => {
                                             )
                                             .catch(() => notify('Settlement failed', 'error'))
                                         }
-                                        className="dg-admin-btn-primary rounded-xl px-3.5 py-2 text-xs font-bold cursor-pointer"
+                                        className="dg-admin-btn-primary rounded-xl px-3.5 py-2 text-xs font-bold disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
                                       >
                                         Mark Paid
                                       </button>
@@ -2190,7 +2347,7 @@ export const AdminPortal: React.FC = () => {
                           )}
 
                           {settingsSubTab === 'rates' && (
-                            <MasterRateCardSettings rateCard={rateCard} />
+                            <MasterRateCardSettings rateCard={rateCard} readOnlySyncing={isSyncing} />
                           )}
 
                           {settingsSubTab === 'coupons' && (
@@ -2199,7 +2356,7 @@ export const AdminPortal: React.FC = () => {
 
                           {settingsSubTab === 'notifications' && <AdminNotificationsCard />}
 
-                          {settingsSubTab === 'releases' && <AppReleasesCard />}
+                          {settingsSubTab === 'releases' && <AppReleasesCard readOnlySyncing={isSyncing} />}
 
                           {settingsSubTab === 'profile' && (
                             <div className="dg-admin-surface rounded-3xl p-6 space-y-5">

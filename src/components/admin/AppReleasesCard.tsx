@@ -60,7 +60,13 @@ function parseVersionCodeFromNotes(raw: string): number | null {
   return Number.isFinite(parsed) && parsed >= 1 ? parsed : null;
 }
 
-export const AppReleasesCard: React.FC = () => {
+interface AppReleasesCardProps {
+  readOnlySyncing?: boolean;
+}
+
+export const AppReleasesCard: React.FC<AppReleasesCardProps> = ({
+  readOnlySyncing = false,
+}) => {
   const { notify } = useToast();
   const [selectedPortal, setSelectedPortal] = useState<UserRole>('customer');
   const [releases, setReleases] = useState<Record<UserRole, AppReleaseEntry>>(DEFAULT_RELEASES);
@@ -206,6 +212,7 @@ export const AppReleasesCard: React.FC = () => {
 
   const handlePublish = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (readOnlySyncing || saving) return;
     for (const portal of PORTAL_LIST) {
       const entry = releases[portal];
       if (entry.apkUrl.trim() && !isSafeHttpsUrl(entry.apkUrl)) {
@@ -406,11 +413,17 @@ export const AppReleasesCard: React.FC = () => {
 
         <button
           type="submit"
-          disabled={saving}
-          className="dg-emerald-cta inline-flex min-h-[50px] w-full items-center justify-center gap-2 rounded-2xl px-5 text-sm font-bold text-white transition active:scale-[0.98] disabled:opacity-50 cursor-pointer"
+          disabled={saving || readOnlySyncing}
+          className="dg-emerald-cta inline-flex min-h-[50px] w-full items-center justify-center gap-2 rounded-2xl px-5 text-sm font-bold text-white transition active:scale-[0.98] disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
         >
           <ArrowDownToLine className="h-4 w-4" />
-          <span>{saving ? 'Publishing Live...' : 'Publish Live Update for All 4 Apps'}</span>
+          <span>
+            {readOnlySyncing
+              ? 'Syncing...'
+              : saving
+                ? 'Publishing Live...'
+                : 'Publish Live Update for All 4 Apps'}
+          </span>
         </button>
       </form>
     </div>
