@@ -64,12 +64,24 @@ import { LocationPickerModal } from '../components/LocationPickerModal';
 import { PWAInstallButton } from '../components/PWAInstallButton';
 import { TripSummaryModal } from '../components/rider/TripSummaryModal';
 import { RiderPocketTab } from '../components/rider/RiderPocketTab';
+import { useLanguage } from '../i18n/LanguageContext';
+import { LanguageSelector } from '../components/LanguageSelector';
+import {
+  DEFAULT_CITY,
+  DEFAULT_STATE,
+  INDIAN_STATES,
+  inferStateCity,
+  normalizeCityName,
+  normalizeStateName,
+  reverseGeocodeWithRegion,
+} from '../utils/location';
 
 type RiderTab = 'requests' | 'active' | 'earnings' | 'profile';
 
 export const RiderPortal: React.FC = () => {
   const { user, authReady, signOutUser } = useAuth();
   const { notify } = useToast();
+  const { t } = useLanguage();
 
   const [riderLoading, setRiderLoading] = useState(false);
   const [hasLoadedRider, setHasLoadedRider] = useState(false);
@@ -92,7 +104,12 @@ export const RiderPortal: React.FC = () => {
   const [panPhotoUrl, setPanPhotoUrl] = useState('');
   const [rcNumber, setRcNumber] = useState('');
   const [rcPhotoUrl, setRcPhotoUrl] = useState('');
-  const [area, setArea] = useState('Brass Market & Model Town, Rewari');
+  const [area, setArea] = useState('');
+  const [formState, setFormState] = useState(DEFAULT_STATE);
+  const [formCity, setFormCity] = useState(DEFAULT_CITY);
+  const [riderLat, setRiderLat] = useState(REWARI_DEFAULT_COORDS.lat);
+  const [riderLng, setRiderLng] = useState(REWARI_DEFAULT_COORDS.lng);
+  const [locating, setLocating] = useState(false);
   const [idCardUrl, setIdCardUrl] = useState('');
   const [submittingKyc, setSubmittingKyc] = useState(false);
   const prevAvailableRef = useRef<Set<string>>(new Set());
@@ -237,7 +254,18 @@ export const RiderPortal: React.FC = () => {
   useEffect(() => {
     if (rider && editingRejected) {
       setFullName((v) => v || rider.name);
-      setArea(rider.area || 'Brass Market & Model Town, Rewari');
+      setArea(rider.area || '');
+      const region = inferStateCity({
+        state: rider.state,
+        city: rider.city,
+        address: rider.area,
+      });
+      setFormState(region.state);
+      setFormCity(region.city);
+      if (typeof rider.lat === 'number' && typeof rider.lng === 'number') {
+        setRiderLat(rider.lat);
+        setRiderLng(rider.lng);
+      }
       const parts = rider.vehicle?.split('·');
       if (parts && parts.length > 1) {
         setVehicleModel(parts.slice(1).join('·').trim());
@@ -414,6 +442,8 @@ export const RiderPortal: React.FC = () => {
           vehicleNumber,
           licenseNumber,
           area,
+          state: normalizeStateName(formState),
+          city: normalizeCityName(formCity),
           idCardUrl: licensePhotoUrl || idCardUrl,
           aadhaarNumber,
           aadhaarPhotoUrl,
@@ -422,8 +452,8 @@ export const RiderPortal: React.FC = () => {
           licensePhotoUrl,
           rcNumber: (rcNumber || vehicleNumber).toUpperCase(),
           rcPhotoUrl,
-          lat: REWARI_DEFAULT_COORDS.lat,
-          lng: REWARI_DEFAULT_COORDS.lng,
+          lat: riderLat,
+          lng: riderLng,
         },
         isResubmit
       );
@@ -652,11 +682,45 @@ export const RiderPortal: React.FC = () => {
   }
 
   if (!rider || editingRejected) {
+    const handleCaptureRiderGps = () => {
+      if (!navigator.geolocation) {
+        notify('GPS not supported on this device. Opening map picker.', 'info');
+        setMapPickerOpen(true);
+        return;
+      }
+      setLocating(true);
+      navigator.geolocation.getCurrentPosition(
+        (pos) => {
+          const nextLat = Number(pos.coords.latitude.toFixed(6));
+          const nextLng = Number(pos.coords.longitude.toFixed(6));
+          setRiderLat(nextLat);
+          setRiderLng(nextLng);
+          setLocating(false);
+          notify('GPS location captured!', 'success');
+          void reverseGeocodeWithRegion(nextLat, nextLng)
+            .then((geo) => {
+              if (geo.state) setFormState(geo.state);
+              if (geo.city) setFormCity(geo.city);
+              if (geo.address) setArea((prev) => prev || geo.address);
+            })
+            .catch(() => {
+              // Silent fallback
+            });
+        },
+        () => {
+          setLocating(false);
+          notify('Could not detect GPS. Tap "Pin on Map" to choose your city.', 'info');
+          setMapPickerOpen(true);
+        },
+        { enableHighAccuracy: true, timeout: 8000 }
+      );
+    };
+
     return (
-      <div className="flex h-[100dvh] w-full flex-col overflow-y-auto overflow-x-hidden [-webkit-overflow-scrolling:touch] bg-[#f9f2e8]/45 px-3 sm:px-4 py-6 sm:py-8 pt-safe pb-safe pl-safe pr-safe">
+      <div className="flex h-[100dvh] w-full flex-col overflow-y-auto overflow-x-hidden [-webkit-overflow-scrolling:touch] bg-[#f9f2e8]/45 dark:bg-[#0d1110] px-3 sm:px-4 py-6 sm:py-8 pt-safe pb-safe pl-safe pr-safe">
         <form
           onSubmit={handleSubmitKyc}
-          className="dg-fade-up mx-auto my-auto w-full max-w-xl rounded-3xl border border-neutral-200/80 bg-white/95 backdrop-blur-md p-5 sm:p-8 shadow-xl space-y-5"
+          className="dg-fade-up mx-auto my-auto w-full max-w-xl rounded-3xl border border-neutral-200/80 dark:border-white/10 bg-white/95 dark:bg-[#161b19] backdrop-blur-md p-5 sm:p-8 shadow-xl space-y-5"
         >
           <div className="flex items-start justify-between gap-3">
             <div className="flex items-center gap-3 min-w-0">
@@ -665,32 +729,36 @@ export const RiderPortal: React.FC = () => {
                   src={sanitizeUrl(profilePhotoUrl)}
                   alt="Rider"
                   referrerPolicy="no-referrer"
-                  className="h-14 w-14 shrink-0 rounded-2xl object-cover border border-neutral-200 shadow-xs"
+                  className="h-14 w-14 shrink-0 rounded-2xl object-cover border border-neutral-200 dark:border-white/10 shadow-xs"
                 />
               ) : (
                 <DukanGoLogo size="md" className="shrink-0" />
               )}
               <div className="min-w-0">
-                <h1 className="text-lg sm:text-xl font-extrabold text-neutral-950 truncate">
-                  {editingRejected ? 'Resubmit Rider KYC' : 'Rider Partner Registration'}
+                <h1 className="text-lg sm:text-xl font-extrabold text-neutral-950 dark:text-zinc-100 truncate">
+                  {editingRejected ? 'Resubmit Rider KYC' : t('rider.registrationTitle')}
                 </h1>
-                <p className="text-xs text-neutral-600 leading-relaxed">
-                  Once Admin approves your KYC, you can go online &amp; accept prepaid orders immediately.
+                <p className="text-xs text-neutral-600 dark:text-zinc-400 leading-relaxed">
+                  Once Admin approves your KYC, you can go online &amp; accept orders in your city immediately.
                 </p>
               </div>
             </div>
-            <button
-              type="button"
-              onClick={() => void signOutUser()}
-              className="text-xs font-semibold text-neutral-500 hover:text-neutral-900 shrink-0 cursor-pointer"
-            >
-              Sign out
-            </button>
+            <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+              <LanguageSelector variant="compact" />
+              <ThemeToggleButton />
+              <button
+                type="button"
+                onClick={() => void signOutUser()}
+                className="text-xs font-semibold text-neutral-500 dark:text-zinc-400 hover:text-neutral-900 dark:hover:text-zinc-100 shrink-0 cursor-pointer whitespace-nowrap"
+              >
+                {t('common.signOut')}
+              </button>
+            </div>
           </div>
 
           <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
             <label className="block">
-              <span className="text-xs font-semibold text-neutral-700">Full Name *</span>
+              <span className="text-xs font-semibold text-neutral-700 dark:text-zinc-300">Full Name *</span>
               <input
                 type="text"
                 required
@@ -698,11 +766,11 @@ export const RiderPortal: React.FC = () => {
                 maxLength={100}
                 value={fullName}
                 onChange={(e) => setFullName(e.target.value)}
-                className="mt-1 min-h-[44px] w-full rounded-xl border border-neutral-300 px-3.5 text-base sm:text-sm"
+                className="mt-1 min-h-[44px] w-full rounded-xl border border-neutral-300 dark:border-white/15 bg-white dark:bg-[#0f1412] text-neutral-950 dark:text-zinc-100 px-3.5 text-base sm:text-sm"
               />
             </label>
             <label className="block">
-              <span className="text-xs font-semibold text-neutral-700">Verified Mobile Number *</span>
+              <span className="text-xs font-semibold text-neutral-700 dark:text-zinc-300">Verified Mobile Number *</span>
               <input
                 type="tel"
                 required
@@ -714,42 +782,92 @@ export const RiderPortal: React.FC = () => {
                 placeholder="+91 98965 00000"
                 className={`mt-1 min-h-[44px] w-full rounded-xl border px-3.5 font-mono text-sm ${
                   user.phoneNumber
-                    ? 'border-emerald-200 bg-emerald-50 text-emerald-900 font-bold'
-                    : 'border-neutral-300'
+                    ? 'border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/50 text-emerald-900 dark:text-emerald-200 font-bold'
+                    : 'border-neutral-300 dark:border-white/15 bg-white dark:bg-[#0f1412] text-neutral-950 dark:text-zinc-100'
                 }`}
               />
             </label>
             <label className="block">
-              <span className="text-xs font-semibold text-neutral-700">Email (optional)</span>
+              <span className="text-xs font-semibold text-neutral-700 dark:text-zinc-300">Email (optional)</span>
               <input
                 type="email"
                 maxLength={160}
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 placeholder="rider@example.com"
-                className="mt-1 min-h-[44px] w-full rounded-xl border border-neutral-300 px-3.5 text-base sm:text-sm"
+                className="mt-1 min-h-[44px] w-full rounded-xl border border-neutral-300 dark:border-white/15 bg-white dark:bg-[#0f1412] text-neutral-950 dark:text-zinc-100 px-3.5 text-base sm:text-sm"
               />
             </label>
             <label className="block">
-              <span className="text-xs font-semibold text-neutral-700">Area in Rewari *</span>
+              <span className="text-xs font-semibold text-neutral-700 dark:text-zinc-300">{t('partner.stateLabel')} *</span>
+              <select
+                required
+                value={formState}
+                onChange={(e) => setFormState(e.target.value)}
+                className="mt-1 min-h-[44px] w-full rounded-xl border border-neutral-300 dark:border-white/15 bg-white dark:bg-[#0f1412] text-neutral-950 dark:text-zinc-100 px-3 text-sm font-medium"
+              >
+                {INDIAN_STATES.map((st) => (
+                  <option key={st} value={st}>
+                    {st}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="block">
+              <span className="text-xs font-semibold text-neutral-700 dark:text-zinc-300">{t('partner.cityLabel')} *</span>
+              <input
+                type="text"
+                required
+                minLength={2}
+                maxLength={80}
+                value={formCity}
+                onChange={(e) => setFormCity(e.target.value)}
+                placeholder="e.g. Rewari, Gurugram, Jaipur"
+                className="mt-1 min-h-[44px] w-full rounded-xl border border-neutral-300 dark:border-white/15 bg-white dark:bg-[#0f1412] text-neutral-950 dark:text-zinc-100 px-3.5 text-base sm:text-sm"
+              />
+            </label>
+            <label className="block">
+              <span className="text-xs font-semibold text-neutral-700 dark:text-zinc-300">
+                Area / Locality ({formCity || 'Your City'}) *
+              </span>
               <input
                 type="text"
                 required
                 maxLength={160}
                 value={area}
                 onChange={(e) => setArea(e.target.value)}
-                className="mt-1 min-h-[44px] w-full rounded-xl border border-neutral-300 px-3.5 text-base sm:text-sm"
+                placeholder="e.g. Main Market & Model Town"
+                className="mt-1 min-h-[44px] w-full rounded-xl border border-neutral-300 dark:border-white/15 bg-white dark:bg-[#0f1412] text-neutral-950 dark:text-zinc-100 px-3.5 text-base sm:text-sm"
               />
             </label>
+            <div className="sm:col-span-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
+              <button
+                type="button"
+                onClick={handleCaptureRiderGps}
+                disabled={locating}
+                className="flex min-h-[42px] w-full items-center justify-center gap-2 rounded-xl border border-neutral-300 dark:border-white/15 bg-neutral-50 dark:bg-white/5 text-xs font-bold text-neutral-800 dark:text-zinc-200 hover:bg-neutral-100 dark:hover:bg-white/10 cursor-pointer"
+              >
+                <Navigation className="h-4 w-4 text-orange-600" />
+                <span>{locating ? 'Detecting GPS...' : 'Auto-Detect City GPS'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setMapPickerOpen(true)}
+                className="flex min-h-[42px] w-full items-center justify-center gap-2 rounded-xl border border-orange-300 dark:border-orange-700 bg-orange-50 dark:bg-orange-950/40 text-xs font-bold text-orange-700 dark:text-orange-300 hover:bg-orange-100 dark:hover:bg-orange-950/60 cursor-pointer"
+              >
+                <MapPin className="h-4 w-4" />
+                <span>Pin Location on Map</span>
+              </button>
+            </div>
 
-            <div className="sm:col-span-2 border-t border-neutral-100 pt-3">
-              <p className="text-xs font-bold text-neutral-950">
+            <div className="sm:col-span-2 border-t border-neutral-100 dark:border-white/10 pt-3">
+              <p className="text-xs font-bold text-neutral-950 dark:text-zinc-100">
                 1. Aadhaar Card &amp; PAN Card (Number + Live Photo)
               </p>
             </div>
 
             <label className="block">
-              <span className="text-xs font-semibold text-neutral-700">Aadhaar Number *</span>
+              <span className="text-xs font-semibold text-neutral-700 dark:text-zinc-300">Aadhaar Number *</span>
               <input
                 type="text"
                 required
@@ -758,11 +876,11 @@ export const RiderPortal: React.FC = () => {
                 value={aadhaarNumber}
                 onChange={(e) => setAadhaarNumber(e.target.value)}
                 placeholder="1234 5678 9012"
-                className="mt-1 min-h-[44px] w-full rounded-xl border border-neutral-300 px-3.5 font-mono text-sm"
+                className="mt-1 min-h-[44px] w-full rounded-xl border border-neutral-300 dark:border-white/15 bg-white dark:bg-[#0f1412] text-neutral-950 dark:text-zinc-100 px-3.5 font-mono text-sm"
               />
             </label>
             <label className="block">
-              <span className="text-xs font-semibold text-neutral-700">PAN Card Number *</span>
+              <span className="text-xs font-semibold text-neutral-700 dark:text-zinc-300">PAN Card Number *</span>
               <input
                 type="text"
                 required
@@ -770,7 +888,7 @@ export const RiderPortal: React.FC = () => {
                 value={panNumber}
                 onChange={(e) => setPanNumber(e.target.value.toUpperCase())}
                 placeholder="ABCDE1234F"
-                className="mt-1 min-h-[44px] w-full rounded-xl border border-neutral-300 px-3.5 font-mono text-sm uppercase"
+                className="mt-1 min-h-[44px] w-full rounded-xl border border-neutral-300 dark:border-white/15 bg-white dark:bg-[#0f1412] text-neutral-950 dark:text-zinc-100 px-3.5 font-mono text-sm uppercase"
               />
             </label>
             <CameraPhotoCapture
@@ -790,14 +908,14 @@ export const RiderPortal: React.FC = () => {
               maxChars={54000}
             />
 
-            <div className="sm:col-span-2 border-t border-neutral-100 pt-3">
-              <p className="text-xs font-bold text-neutral-950">
+            <div className="sm:col-span-2 border-t border-neutral-100 dark:border-white/10 pt-3">
+              <p className="text-xs font-bold text-neutral-950 dark:text-zinc-100">
                 2. Bike Driving License &amp; Bike RC (Number + Live Photo)
               </p>
             </div>
 
             <label className="block">
-              <span className="text-xs font-semibold text-neutral-700">Bike Model *</span>
+              <span className="text-xs font-semibold text-neutral-700 dark:text-zinc-300">Bike Model *</span>
               <input
                 type="text"
                 required
@@ -805,11 +923,11 @@ export const RiderPortal: React.FC = () => {
                 value={vehicleModel}
                 onChange={(e) => setVehicleModel(e.target.value)}
                 placeholder="Honda Activa / Splendor"
-                className="mt-1 min-h-[44px] w-full rounded-xl border border-neutral-300 px-3.5 text-base sm:text-sm"
+                className="mt-1 min-h-[44px] w-full rounded-xl border border-neutral-300 dark:border-white/15 bg-white dark:bg-[#0f1412] text-neutral-950 dark:text-zinc-100 px-3.5 text-base sm:text-sm"
               />
             </label>
             <label className="block">
-              <span className="text-xs font-semibold text-neutral-700">Bike RC / Number Plate *</span>
+              <span className="text-xs font-semibold text-neutral-700 dark:text-zinc-300">Bike RC / Number Plate *</span>
               <input
                 type="text"
                 required
@@ -822,11 +940,11 @@ export const RiderPortal: React.FC = () => {
                   setRcNumber(val);
                 }}
                 placeholder="HR 36 AB 4821"
-                className="mt-1 min-h-[44px] w-full rounded-xl border border-neutral-300 px-3.5 font-mono text-sm uppercase"
+                className="mt-1 min-h-[44px] w-full rounded-xl border border-neutral-300 dark:border-white/15 bg-white dark:bg-[#0f1412] text-neutral-950 dark:text-zinc-100 px-3.5 font-mono text-sm uppercase"
               />
             </label>
             <label className="block sm:col-span-2">
-              <span className="text-xs font-semibold text-neutral-700">Driving License Number *</span>
+              <span className="text-xs font-semibold text-neutral-700 dark:text-zinc-300">Driving License Number *</span>
               <input
                 type="text"
                 required
@@ -835,7 +953,7 @@ export const RiderPortal: React.FC = () => {
                 value={licenseNumber}
                 onChange={(e) => setLicenseNumber(e.target.value.toUpperCase())}
                 placeholder="HR36 20210012345"
-                className="mt-1 min-h-[44px] w-full rounded-xl border border-neutral-300 px-3.5 font-mono text-sm uppercase"
+                className="mt-1 min-h-[44px] w-full rounded-xl border border-neutral-300 dark:border-white/15 bg-white dark:bg-[#0f1412] text-neutral-950 dark:text-zinc-100 px-3.5 font-mono text-sm uppercase"
               />
             </label>
             <CameraPhotoCapture
@@ -855,8 +973,8 @@ export const RiderPortal: React.FC = () => {
               maxChars={54000}
             />
 
-            <div className="sm:col-span-2 border-t border-neutral-100 pt-3">
-              <p className="text-xs font-bold text-neutral-950">3. Live Selfie Upload</p>
+            <div className="sm:col-span-2 border-t border-neutral-100 dark:border-white/10 pt-3">
+              <p className="text-xs font-bold text-neutral-950 dark:text-zinc-100">3. Live Selfie Upload</p>
             </div>
             <div className="sm:col-span-2">
               <CameraPhotoCapture
@@ -877,7 +995,7 @@ export const RiderPortal: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setEditingRejected(false)}
-                className="min-h-[50px] rounded-2xl border border-neutral-300 px-6 text-sm font-bold text-neutral-800 cursor-pointer"
+                className="min-h-[50px] rounded-2xl border border-neutral-300 dark:border-white/15 px-6 text-sm font-bold text-neutral-800 dark:text-zinc-200 cursor-pointer"
               >
                 Cancel
               </button>
@@ -885,12 +1003,31 @@ export const RiderPortal: React.FC = () => {
             <button
               type="submit"
               disabled={submittingKyc}
-              className="min-h-[50px] flex-1 rounded-2xl bg-gradient-to-r from-[#ff7a3d] to-[#ff5a1f] px-6 text-sm font-bold text-white shadow-md shadow-orange-500/20 hover:brightness-105 active:scale-[0.97] disabled:bg-none disabled:bg-neutral-300 disabled:shadow-none transition cursor-pointer"
+              className="min-h-[50px] flex-1 rounded-2xl bg-gradient-to-r from-[#ff7a3d] to-[#ff5a1f] px-6 text-sm font-bold text-white shadow-md shadow-orange-500/20 hover:brightness-105 active:scale-[0.97] disabled:bg-none disabled:bg-neutral-300 dark:disabled:bg-neutral-700 disabled:shadow-none transition cursor-pointer"
             >
               {submittingKyc ? 'Submitting KYC...' : 'Submit Rider KYC for Approval'}
             </button>
           </div>
         </form>
+
+        <LocationPickerModal
+          open={mapPickerOpen}
+          initialLat={riderLat}
+          initialLng={riderLng}
+          initialAddress={area}
+          title="Pin Your Operating City"
+          subtitle="Helps assign nearby orders accurately across India."
+          onConfirm={(loc) => {
+            setRiderLat(Number(loc.lat.toFixed(6)));
+            setRiderLng(Number(loc.lng.toFixed(6)));
+            if (loc.address) setArea(loc.address);
+            if (loc.state) setFormState(loc.state);
+            if (loc.city) setFormCity(loc.city);
+            setMapPickerOpen(false);
+            notify('Operating location pinned!', 'success');
+          }}
+          onClose={() => setMapPickerOpen(false)}
+        />
       </div>
     );
   }
@@ -898,18 +1035,18 @@ export const RiderPortal: React.FC = () => {
   // Instant full-screen notice if Admin removed/deleted the rider live
   if (removedByAdmin && !rider) {
     return (
-      <div className="flex h-[100dvh] w-full flex-col overflow-y-auto overflow-x-hidden [-webkit-overflow-scrolling:touch] bg-[#f9f2e8]/45 px-4 py-10 pt-safe pb-safe pl-safe pr-safe">
-        <div className="dg-slide-up mx-auto my-auto w-full max-w-md rounded-3xl border border-rose-200 bg-white/95 backdrop-blur-md p-6 sm:p-7 text-center shadow-xl space-y-4">
+      <div className="flex h-[100dvh] w-full flex-col overflow-y-auto overflow-x-hidden [-webkit-overflow-scrolling:touch] bg-[#f9f2e8]/45 dark:bg-[#0d1110] px-4 py-10 pt-safe pb-safe pl-safe pr-safe">
+        <div className="dg-slide-up mx-auto my-auto w-full max-w-md rounded-3xl border border-rose-200 dark:border-rose-800 bg-white/95 dark:bg-[#161b19] backdrop-blur-md p-6 sm:p-7 text-center shadow-xl space-y-4">
           <div className="flex justify-center">
             <DukanGoLogo size="sm" showWordmark wordmarkSuffix="Rider" />
           </div>
-          <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-2xl bg-rose-50 text-rose-700">
+          <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-2xl bg-rose-50 dark:bg-rose-950/50 text-rose-700 dark:text-rose-400">
             <Trash2 className="h-8 w-8" />
           </div>
-          <h1 className="text-2xl font-extrabold text-neutral-950">
+          <h1 className="text-2xl font-extrabold text-neutral-950 dark:text-zinc-100">
             Account Removed by Admin
           </h1>
-          <p className="text-sm text-neutral-600 leading-relaxed">
+          <p className="text-sm text-neutral-600 dark:text-zinc-400 leading-relaxed">
             Aapka DukanGo Rider account Admin ne remove / delete kar diya hai. Ab aap delivery requests accept nahi kar sakte. Zyada jaankari ke liye Admin support se sampark karein.
           </p>
           <div className="grid grid-cols-1 gap-2.5 pt-2">
@@ -926,7 +1063,7 @@ export const RiderPortal: React.FC = () => {
             <button
               type="button"
               onClick={() => void signOutUser()}
-              className="min-h-[42px] w-full rounded-xl border border-neutral-200 text-xs font-bold text-neutral-700 cursor-pointer"
+              className="min-h-[42px] w-full rounded-xl border border-neutral-200 dark:border-white/15 text-xs font-bold text-neutral-700 dark:text-zinc-300 cursor-pointer"
             >
               Sign Out
             </button>
@@ -941,14 +1078,16 @@ export const RiderPortal: React.FC = () => {
     const isRejected = rider.approvalStatus === 'REJECTED';
     const isBlocked = rider.approvalStatus === 'BLOCKED';
     return (
-      <div className="flex h-[100dvh] w-full flex-col overflow-y-auto overflow-x-hidden [-webkit-overflow-scrolling:touch] bg-[#f9f2e8]/45 px-4 py-10 pt-safe pb-safe pl-safe pr-safe">
-        <div className="dg-slide-up mx-auto my-auto w-full max-w-md rounded-3xl border border-neutral-200 bg-white/95 backdrop-blur-md p-6 sm:p-7 text-center shadow-xl space-y-4">
+      <div className="flex h-[100dvh] w-full flex-col overflow-y-auto overflow-x-hidden [-webkit-overflow-scrolling:touch] bg-[#f9f2e8]/45 dark:bg-[#0d1110] px-4 py-10 pt-safe pb-safe pl-safe pr-safe">
+        <div className="dg-slide-up mx-auto my-auto w-full max-w-md rounded-3xl border border-neutral-200 dark:border-white/10 bg-white/95 dark:bg-[#161b19] backdrop-blur-md p-6 sm:p-7 text-center shadow-xl space-y-4">
           <div className="flex justify-center">
             <DukanGoLogo size="sm" showWordmark wordmarkSuffix="Rider" />
           </div>
           <div
             className={`mx-auto flex h-16 w-16 items-center justify-center rounded-2xl ${
-              isRejected || isBlocked ? 'bg-rose-50 text-rose-700' : 'bg-orange-50 text-orange-700'
+              isRejected || isBlocked
+                ? 'bg-rose-50 dark:bg-rose-950/50 text-rose-700 dark:text-rose-400'
+                : 'bg-orange-50 dark:bg-orange-950/50 text-orange-700 dark:text-orange-400'
             }`}
           >
             {isRejected || isBlocked ? (
@@ -957,24 +1096,29 @@ export const RiderPortal: React.FC = () => {
               <Clock className="h-8 w-8" />
             )}
           </div>
-          <h1 className="text-2xl font-extrabold text-neutral-950">
+          <h1 className="text-2xl font-extrabold text-neutral-950 dark:text-zinc-100">
             {isRejected
               ? 'Rider KYC Rejected'
               : isBlocked
                 ? 'Account Blocked by Admin'
                 : 'Rider Verification Pending'}
           </h1>
-          <p className="text-sm text-neutral-600">
+          <p className="text-sm text-neutral-600 dark:text-zinc-400">
             {isRejected
               ? 'Please update your license/vehicle details and resubmit for approval.'
               : isBlocked
                 ? 'Your delivery partner account is currently blocked. Please contact operations.'
                 : 'Your KYC has been received. This screen unlocks automatically the instant Admin approves your account.'}
           </p>
-          <div className="rounded-2xl bg-neutral-50 p-4 text-left text-xs space-y-1.5 border border-neutral-100">
+          <div className="rounded-2xl bg-neutral-50 dark:bg-[#0f1412] p-4 text-left text-xs text-neutral-800 dark:text-zinc-300 space-y-1.5 border border-neutral-100 dark:border-white/10">
             <p>
               <strong>Rider:</strong> {rider.name}
             </p>
+            {(rider.city || rider.state) && (
+              <p>
+                <strong>Location:</strong> {[rider.city, rider.state].filter(Boolean).join(', ')}
+              </p>
+            )}
             <p>
               <strong>Vehicle:</strong> {rider.vehicle}
             </p>
@@ -1001,7 +1145,7 @@ export const RiderPortal: React.FC = () => {
           <button
             type="button"
             onClick={() => void signOutUser()}
-            className="min-h-[42px] w-full rounded-xl border border-neutral-200 text-xs font-bold text-neutral-700 cursor-pointer"
+            className="min-h-[42px] w-full rounded-xl border border-neutral-200 dark:border-white/15 text-xs font-bold text-neutral-700 dark:text-zinc-300 cursor-pointer"
           >
             Sign Out
           </button>
@@ -1011,13 +1155,13 @@ export const RiderPortal: React.FC = () => {
   }
 
   return (
-    <div className="h-[100dvh] w-full flex flex-col overflow-hidden bg-white text-neutral-950">
+    <div className="h-[100dvh] w-full flex flex-col overflow-hidden bg-white dark:bg-[#0d1110] text-neutral-950 dark:text-zinc-100">
       {/* Standalone Rider Header — ZERO links to Customer/Shopkeeper/Admin */}
-      <header className="shrink-0 z-30 border-b border-neutral-200/80 dg-glass-strong pt-safe pl-safe pr-safe">
+      <header className="shrink-0 z-30 border-b border-neutral-200/80 dark:border-white/10 dg-glass-strong pt-safe pl-safe pr-safe">
         <div className="mx-auto flex h-14 max-w-6xl items-center justify-between gap-2 px-3 sm:px-6">
           <div className="flex items-center gap-2 min-w-0">
             <DukanGoLogo size="xs" showWordmark wordmarkSuffix="Rider" />
-            <span className="hidden md:inline text-xs font-medium text-neutral-500 truncate">
+            <span className="hidden md:inline text-xs font-medium text-neutral-500 dark:text-zinc-400 truncate">
               · {rider.name}
             </span>
           </div>
@@ -1027,10 +1171,11 @@ export const RiderPortal: React.FC = () => {
               onClick={() => setMapPickerOpen(true)}
               aria-label="Pin My Location"
               title="Pin My Location on Map"
-              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-neutral-200 bg-white text-orange-600 hover:bg-orange-50 cursor-pointer"
+              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-neutral-200 dark:border-white/15 bg-white dark:bg-[#161b19] text-orange-600 dark:text-orange-400 hover:bg-orange-50 dark:hover:bg-orange-950/40 cursor-pointer"
             >
               <MapPin className="h-4 w-4" />
             </button>
+            <LanguageSelector variant="compact" />
             <ThemeToggleButton />
             <PWAInstallButton compact />
             <button
@@ -1038,10 +1183,10 @@ export const RiderPortal: React.FC = () => {
               role="switch"
               aria-checked={rider.isOnline}
               onClick={() => void handleToggleOnline()}
-              className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-xl px-3 text-xs font-bold whitespace-nowrap active:scale-[0.97] transition cursor-pointer ${
+              className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-xl px-2.5 sm:px-3 text-xs font-bold whitespace-nowrap active:scale-[0.97] transition cursor-pointer ${
                 rider.isOnline
                   ? 'bg-emerald-700 text-white shadow-sm hover:bg-emerald-800'
-                  : 'bg-neutral-200 text-neutral-700 hover:bg-neutral-300'
+                  : 'bg-neutral-200 dark:bg-zinc-800 text-neutral-700 dark:text-zinc-300 hover:bg-neutral-300 dark:hover:bg-zinc-700'
               }`}
             >
               {rider.isOnline ? (
@@ -1051,7 +1196,7 @@ export const RiderPortal: React.FC = () => {
               ) : (
                 <Power className="h-3.5 w-3.5" />
               )}
-              <span>{rider.isOnline ? 'Online' : 'Offline'}</span>
+              <span>{rider.isOnline ? t('common.online') : t('common.offline')}</span>
             </button>
           </div>
         </div>
@@ -1060,21 +1205,21 @@ export const RiderPortal: React.FC = () => {
       <main className="dg-scroll-body w-full pl-safe pr-safe">
         <div className="mx-auto w-full max-w-6xl px-3 sm:px-6 pt-4 pb-[calc(96px+env(safe-area-inset-bottom))] lg:pb-12">
         {/* Desktop tabs */}
-        <div className="mb-6 hidden lg:flex items-center justify-between border-b border-neutral-200 pb-3">
+        <div className="mb-6 hidden lg:flex items-center justify-between border-b border-neutral-200 dark:border-white/10 pb-3">
           <div className="flex items-center gap-1">
             {(
               [
                 {
                   id: 'requests',
                   label:
-                    rankedRequests.length > 0 ? `Requests (${rankedRequests.length})` : 'Requests',
+                    rankedRequests.length > 0 ? `${t('nav.requests')} (${rankedRequests.length})` : t('nav.requests'),
                 },
                 {
                   id: 'active',
-                  label: activeTrips.length > 0 ? `Active Trip (${activeTrips.length})` : 'Active Trip',
+                  label: activeTrips.length > 0 ? `${t('nav.activeTrip')} (${activeTrips.length})` : t('nav.activeTrip'),
                 },
-                { id: 'earnings', label: 'Pocket & Earnings' },
-                { id: 'profile', label: 'Profile & KYC' },
+                { id: 'earnings', label: t('nav.earnings') },
+                { id: 'profile', label: t('nav.profile') },
               ] as const
             ).map((item) => (
               <button
@@ -1083,15 +1228,15 @@ export const RiderPortal: React.FC = () => {
                 onClick={() => setTab(item.id)}
                 className={`min-h-[40px] rounded-xl px-4 text-sm font-semibold whitespace-nowrap shrink-0 cursor-pointer ${
                   tab === item.id
-                    ? 'bg-neutral-950 text-white'
-                    : 'text-neutral-600 hover:bg-neutral-100 hover:text-neutral-950'
+                    ? 'bg-neutral-950 dark:bg-orange-600 text-white'
+                    : 'text-neutral-600 dark:text-zinc-400 hover:bg-neutral-100 dark:hover:bg-white/10 hover:text-neutral-950 dark:hover:text-zinc-100'
                 }`}
               >
                 {item.label}
               </button>
             ))}
           </div>
-          <span className="font-mono text-xs text-neutral-600">
+          <span className="font-mono text-xs text-neutral-600 dark:text-zinc-400">
             ₹{rateCard.riderTier1Pay} (0–{rateCard.deliveryTier1MaxKm} km) · ₹{rateCard.riderTier2Pay} (–{rateCard.deliveryTier2MaxKm} km) · +₹{rateCard.riderExtraPerKm}/km
             {rateCard.rainSurgeEnabled ? ` · +₹${rateCard.rainSurgeAmount} Rain` : ''}
           </span>
@@ -1117,20 +1262,20 @@ export const RiderPortal: React.FC = () => {
         {/* REQUESTS */}
         {tab === 'requests' && (
           <div className="space-y-4">
-            <h1 className="text-2xl font-extrabold tracking-tight text-neutral-950">
-              Nearby Delivery Requests
+            <h1 className="text-2xl font-extrabold tracking-tight text-neutral-950 dark:text-zinc-100">
+              {t('rider.nearbyRequests')}
             </h1>
 
             {pocketSnapshot.shouldAutoOffline && (
               <button
                 type="button"
                 onClick={() => setTab('earnings')}
-                className="flex w-full items-start gap-3 rounded-2xl border-2 border-rose-500 bg-rose-50 p-4 text-left text-rose-950 cursor-pointer"
+                className="flex w-full items-start gap-3 rounded-2xl border-2 border-rose-500 bg-rose-50 dark:bg-rose-950/40 p-4 text-left text-rose-950 dark:text-rose-200 cursor-pointer"
               >
-                <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-rose-700" />
+                <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-rose-700 dark:text-rose-400" />
                 <div className="min-w-0 flex-1">
                   <p className="text-sm font-extrabold">Auto-Offline: Deposit COD Cash Required</p>
-                  <p className="text-xs text-rose-800">
+                  <p className="text-xs text-rose-800 dark:text-rose-300">
                     Available Cash Limit: {formatINR(pocketSnapshot.availableCashLimit)}. Tap to open Pocket &amp; submit UPI deposit.
                   </p>
                 </div>
@@ -1138,24 +1283,24 @@ export const RiderPortal: React.FC = () => {
             )}
 
             {!rider.isOnline ? (
-              <div className="rounded-3xl border border-neutral-200 bg-neutral-50 py-14 text-center px-4">
-                <Bike className="mx-auto h-8 w-8 text-neutral-400" />
-                <p className="mt-3 text-base font-bold text-neutral-900">You are currently offline</p>
-                <p className="mt-1 text-sm text-neutral-600">
-                  Go online to receive prepaid pickup requests near {rider.area}.
+              <div className="rounded-3xl border border-neutral-200 dark:border-white/10 bg-neutral-50 dark:bg-[#161b19] py-14 text-center px-4">
+                <Bike className="mx-auto h-8 w-8 text-neutral-400 dark:text-zinc-500" />
+                <p className="mt-3 text-base font-bold text-neutral-900 dark:text-zinc-100">You are currently offline</p>
+                <p className="mt-1 text-sm text-neutral-600 dark:text-zinc-400">
+                  Go online to receive pickup requests near {rider.area || rider.city || 'you'}.
                 </p>
                 <button
                   type="button"
                   onClick={() => void handleToggleOnline()}
                   className="mt-5 min-h-[46px] rounded-xl bg-emerald-700 px-6 text-sm font-bold text-white cursor-pointer"
                 >
-                  Go Online Now
+                  {t('rider.goOnline')}
                 </button>
               </div>
             ) : rankedRequests.length === 0 ? (
-              <div className="rounded-3xl border border-neutral-200 bg-neutral-50 py-14 text-center px-4">
-                <p className="text-base font-bold text-neutral-900">No ready requests right now</p>
-                <p className="mt-1 text-sm text-neutral-600">
+              <div className="rounded-3xl border border-neutral-200 dark:border-white/10 bg-neutral-50 dark:bg-[#161b19] py-14 text-center px-4">
+                <p className="text-base font-bold text-neutral-900 dark:text-zinc-100">No ready requests right now</p>
+                <p className="mt-1 text-sm text-neutral-600 dark:text-zinc-400">
                   Orders appear automatically once a shopkeeper accepts and sets prep time.
                 </p>
                 {activeTrips.length > 0 && (
@@ -1193,12 +1338,12 @@ export const RiderPortal: React.FC = () => {
                             ? pocketSnapshot.tier.prepaidOnly
                               ? 'Prepaid Only Tier'
                               : `Low Cash Limit (${formatINR(pocketSnapshot.availableCashLimit)})`
-                            : 'Accept Delivery';
+                            : t('rider.acceptTrip');
 
                     return (
                       <article
                         key={order.id}
-                        className="rounded-3xl border-2 border-neutral-950 bg-white p-5 space-y-4"
+                        className="rounded-3xl border-2 border-neutral-950 dark:border-white/25 bg-white dark:bg-[#161b19] p-5 space-y-4"
                       >
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           {isCod ? (
@@ -1212,60 +1357,60 @@ export const RiderPortal: React.FC = () => {
                               PREPAID — Do Not Collect Money
                             </span>
                           )}
-                          <span className="text-xs font-bold text-orange-700 whitespace-nowrap">
+                          <span className="text-xs font-bold text-orange-700 dark:text-orange-400 whitespace-nowrap">
                             {isNearestMatch ? 'Nearest Rider Match' : 'Available Request'}
                           </span>
                         </div>
 
                         <div className="flex items-start justify-between gap-3">
                           <div>
-                            <p className="font-mono text-xs text-neutral-500">
+                            <p className="font-mono text-xs text-neutral-500 dark:text-zinc-400">
                               {order.orderNumber} · {myDistanceKm} km from you
                             </p>
-                            <h2 className="mt-0.5 text-lg font-extrabold text-neutral-950">
+                            <h2 className="mt-0.5 text-lg font-extrabold text-neutral-950 dark:text-zinc-100">
                               {order.shopName}
                             </h2>
-                            <p className="text-xs text-neutral-600">
+                            <p className="text-xs text-neutral-600 dark:text-zinc-400">
                               Pickup: {order.shopAddress} · {order.distanceKm} km drop
                             </p>
                             <div className="mt-1.5 flex flex-wrap gap-1.5 text-[11px] font-bold">
                               {pickupInfo.pickupBonus > 0 && (
-                                <span className="rounded-md bg-orange-50 px-2 py-0.5 text-orange-800">
+                                <span className="rounded-md bg-orange-50 dark:bg-orange-950/60 px-2 py-0.5 text-orange-800 dark:text-orange-300">
                                   +{formatINR(pickupInfo.pickupBonus)} pickup bonus
                                 </span>
                               )}
                               {rainSurge > 0 && (
-                                <span className="rounded-md bg-sky-50 px-2 py-0.5 text-sky-800">
+                                <span className="rounded-md bg-sky-50 dark:bg-sky-950/60 px-2 py-0.5 text-sky-800 dark:text-sky-300">
                                   +{formatINR(rainSurge)} rain surge
                                 </span>
                               )}
                               {isCod && (
-                                <span className="rounded-md bg-amber-50 px-2 py-0.5 text-amber-900">
+                                <span className="rounded-md bg-amber-50 dark:bg-amber-950/60 px-2 py-0.5 text-amber-900 dark:text-amber-300">
                                   Item bill: {formatINR(order.subtotal)}
                                 </span>
                               )}
                             </div>
                             {order.prepTimeMinutes && (
-                              <p className="mt-1 inline-flex items-center gap-1 text-xs font-semibold text-neutral-900">
+                              <p className="mt-1 inline-flex items-center gap-1 text-xs font-semibold text-neutral-900 dark:text-zinc-200">
                                 <Clock className="h-3.5 w-3.5 text-orange-600" />
                                 Ready in ~{order.prepTimeMinutes} min
                               </p>
                             )}
                           </div>
-                          <div className="rounded-2xl bg-neutral-100 px-3.5 py-2 text-right shrink-0">
-                            <p className="text-[11px] font-semibold text-neutral-600">Trip Earning</p>
-                            <p className="font-mono text-xl font-extrabold text-neutral-950 tabular-nums">
+                          <div className="rounded-2xl bg-neutral-100 dark:bg-white/10 px-3.5 py-2 text-right shrink-0">
+                            <p className="text-[11px] font-semibold text-neutral-600 dark:text-zinc-400">Trip Earning</p>
+                            <p className="font-mono text-xl font-extrabold text-neutral-950 dark:text-zinc-100 tabular-nums">
                               {formatINR(estimatedEarning)}
                             </p>
                           </div>
                         </div>
 
-                        <div className="rounded-2xl bg-neutral-50 p-3.5 text-sm">
+                        <div className="rounded-2xl bg-neutral-50 dark:bg-[#0f1412] p-3.5 text-sm">
                           <div className="flex items-start gap-2">
-                            <MapPin className="mt-0.5 h-4 w-4 shrink-0 text-emerald-700" />
+                            <MapPin className="mt-0.5 h-4 w-4 shrink-0 text-emerald-700 dark:text-emerald-400" />
                             <div>
-                              <p className="text-xs font-semibold text-neutral-500">Drop Location</p>
-                              <p className="text-sm font-medium text-neutral-950">
+                              <p className="text-xs font-semibold text-neutral-500 dark:text-zinc-400">Drop Location</p>
+                              <p className="text-sm font-medium text-neutral-950 dark:text-zinc-100">
                                 {order.deliveryAddress}
                               </p>
                             </div>
@@ -1277,7 +1422,7 @@ export const RiderPortal: React.FC = () => {
                             href={buildGoogleMapsDirectionsUrl(order.shopLat, order.shopLng)}
                             target="_blank"
                             rel="noopener noreferrer"
-                            className="inline-flex min-h-[46px] items-center justify-center gap-1.5 rounded-xl border border-neutral-300 bg-white text-sm font-semibold text-neutral-900 hover:bg-neutral-50"
+                            className="inline-flex min-h-[46px] items-center justify-center gap-1.5 rounded-xl border border-neutral-300 dark:border-white/15 bg-white dark:bg-transparent text-sm font-semibold text-neutral-900 dark:text-zinc-100 hover:bg-neutral-50 dark:hover:bg-white/5"
                           >
                             <span>Route to Shop</span>
                             <ExternalLink className="h-3.5 w-3.5" />
@@ -1286,7 +1431,7 @@ export const RiderPortal: React.FC = () => {
                             type="button"
                             disabled={acceptDisabled}
                             onClick={() => void handleAcceptRequest(order)}
-                            className="min-h-[46px] rounded-xl bg-gradient-to-r from-[#ff7a3d] to-[#ff5a1f] px-3 text-sm font-bold text-white shadow-sm hover:brightness-105 active:scale-[0.97] disabled:bg-none disabled:bg-neutral-300 disabled:text-neutral-700 disabled:cursor-not-allowed transition cursor-pointer"
+                            className="min-h-[46px] rounded-xl bg-gradient-to-r from-[#ff7a3d] to-[#ff5a1f] px-3 text-sm font-bold text-white shadow-sm hover:brightness-105 active:scale-[0.97] disabled:bg-none disabled:bg-neutral-300 dark:disabled:bg-neutral-700 disabled:text-neutral-700 dark:disabled:text-neutral-300 disabled:cursor-not-allowed transition cursor-pointer"
                           >
                             {acceptLabel}
                           </button>
@@ -1303,17 +1448,17 @@ export const RiderPortal: React.FC = () => {
         {/* ACTIVE TRIP — Strictly NO Cancel Button for Rider */}
         {tab === 'active' && (
           <div className="space-y-6">
-            <h1 className="text-2xl font-extrabold tracking-tight text-neutral-950">
+            <h1 className="text-2xl font-extrabold tracking-tight text-neutral-950 dark:text-zinc-100">
               Active Delivery Trip
             </h1>
 
             {activeTrips.length === 0 ? (
-              <div className="rounded-3xl border border-neutral-200 bg-neutral-50 py-14 text-center">
-                <p className="text-base font-bold text-neutral-900">No active trip in progress</p>
+              <div className="rounded-3xl border border-neutral-200 dark:border-white/10 bg-neutral-50 dark:bg-[#161b19] py-14 text-center">
+                <p className="text-base font-bold text-neutral-900 dark:text-zinc-100">No active trip in progress</p>
                 <button
                   type="button"
                   onClick={() => setTab('requests')}
-                  className="mt-4 min-h-[44px] rounded-xl bg-neutral-950 px-5 text-sm font-semibold text-white cursor-pointer"
+                  className="mt-4 min-h-[44px] rounded-xl bg-neutral-950 dark:bg-orange-600 px-5 text-sm font-semibold text-white cursor-pointer"
                 >
                   Check Delivery Requests
                 </button>
@@ -1327,8 +1472,8 @@ export const RiderPortal: React.FC = () => {
                 return (
                   <div
                     key={order.id}
-                    className={`grid grid-cols-1 gap-6 rounded-3xl border bg-white p-5 sm:p-6 lg:grid-cols-12 ${
-                      isReturning ? 'border-rose-400' : 'border-neutral-200'
+                    className={`grid grid-cols-1 gap-6 rounded-3xl border bg-white dark:bg-[#161b19] p-5 sm:p-6 lg:grid-cols-12 ${
+                      isReturning ? 'border-rose-400 dark:border-rose-700' : 'border-neutral-200 dark:border-white/10'
                     }`}
                   >
                     {isReturning && (
@@ -1382,21 +1527,21 @@ export const RiderPortal: React.FC = () => {
                             PREPAID — Do Not Collect Money
                           </span>
                         )}
-                        <span className="font-mono text-xs font-bold text-neutral-950 tabular-nums">
+                        <span className="font-mono text-xs font-bold text-neutral-950 dark:text-zinc-100 tabular-nums">
                           Est. Earn {formatINR(order.riderEarningAmount ?? order.riderEarning)}
                         </span>
                       </div>
 
                       <div className="flex items-start justify-between gap-3">
                         <div>
-                          <p className="font-mono text-xs font-semibold text-neutral-500">
+                          <p className="font-mono text-xs font-semibold text-neutral-500 dark:text-zinc-400">
                             {order.orderNumber}
                             {order.prepTimeMinutes ? ` · Ready in ${order.prepTimeMinutes} min` : ''}
                           </p>
-                          <h2 className="mt-0.5 text-xl font-extrabold text-neutral-950">
+                          <h2 className="mt-0.5 text-xl font-extrabold text-neutral-950 dark:text-zinc-100">
                             {isReturning || !order.pickupVerified ? order.shopName : order.customerName}
                           </h2>
-                          <p className="text-xs text-neutral-600">
+                          <p className="text-xs text-neutral-600 dark:text-zinc-400">
                             {isReturning || !order.pickupVerified
                               ? order.shopAddress
                               : order.deliveryAddress}
@@ -1405,7 +1550,7 @@ export const RiderPortal: React.FC = () => {
                         {order.customerPhone && (
                           <a
                             href={`tel:${order.customerPhone}`}
-                            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-neutral-200 px-3 text-xs font-semibold text-neutral-900 shrink-0"
+                            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-neutral-200 dark:border-white/15 px-3 text-xs font-semibold text-neutral-900 dark:text-zinc-100 shrink-0"
                           >
                             <Phone className="h-3.5 w-3.5" />
                             <span>Call</span>
@@ -1420,7 +1565,7 @@ export const RiderPortal: React.FC = () => {
                           href={buildGoogleMapsDirectionsUrl(order.shopLat, order.shopLng)}
                           target="_blank"
                           rel="noopener noreferrer"
-                          className="inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl border border-neutral-200 bg-neutral-50 text-xs font-semibold text-neutral-900"
+                          className="inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl border border-neutral-200 dark:border-white/15 bg-neutral-50 dark:bg-white/5 text-xs font-semibold text-neutral-900 dark:text-zinc-100"
                         >
                           <span>{isReturning ? 'Back to Shop' : 'Navigate to Shop'}</span>
                           <ExternalLink className="h-3.5 w-3.5" />
@@ -1435,7 +1580,7 @@ export const RiderPortal: React.FC = () => {
                             )}
                             target="_blank"
                             rel="noopener noreferrer"
-                            className="inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl border border-neutral-200 bg-neutral-50 text-xs font-semibold text-neutral-900"
+                            className="inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl border border-neutral-200 dark:border-white/15 bg-neutral-50 dark:bg-white/5 text-xs font-semibold text-neutral-900 dark:text-zinc-100"
                           >
                             <span>Navigate to Drop</span>
                             <ExternalLink className="h-3.5 w-3.5" />
@@ -1444,7 +1589,7 @@ export const RiderPortal: React.FC = () => {
                           <button
                             type="button"
                             onClick={() => void handleStepRouteProgress(order)}
-                            className="inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 text-xs font-bold text-rose-800 cursor-pointer"
+                            className="inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl border border-rose-200 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/50 text-xs font-bold text-rose-800 dark:text-rose-300 cursor-pointer"
                           >
                             Update Return GPS
                           </button>
@@ -1454,25 +1599,25 @@ export const RiderPortal: React.FC = () => {
 
                     <div className="space-y-4 lg:col-span-6">
                       {isReturning ? (
-                        <div className="rounded-2xl border-2 border-rose-700 bg-rose-50/50 p-5 space-y-4">
-                          <div className="flex items-center gap-2 text-rose-800">
+                        <div className="rounded-2xl border-2 border-rose-700 bg-rose-50/50 dark:bg-rose-950/30 p-5 space-y-4">
+                          <div className="flex items-center gap-2 text-rose-800 dark:text-rose-300">
                             <RotateCcw className="h-5 w-5" />
                             <h3 className="text-base font-bold">Confirm Return to Shop</h3>
                           </div>
-                          <p className="text-sm text-neutral-700">
+                          <p className="text-sm text-neutral-700 dark:text-zinc-300">
                             Hand the cancelled package back to <strong>{order.shopName}</strong> and enter the 4-digit Return OTP shown on the shopkeeper&apos;s screen.
                           </p>
-                          <div className="rounded-xl bg-white p-3.5 text-xs space-y-1.5 border border-rose-200">
+                          <div className="rounded-xl bg-white dark:bg-[#0f1412] p-3.5 text-xs space-y-1.5 border border-rose-200 dark:border-rose-800/70">
                             <div className="flex justify-between">
-                              <span className="text-neutral-600">Base Pay + Distance</span>
-                              <span className="font-mono font-bold tabular-nums">
+                              <span className="text-neutral-600 dark:text-zinc-400">Base Pay + Distance</span>
+                              <span className="font-mono font-bold tabular-nums text-neutral-950 dark:text-zinc-100">
                                 {formatINR(
                                   (order.earningsBreakdown?.basePay || rateCard.BASE_PAY) +
                                     (order.earningsBreakdown?.distancePay || 0)
                                 )}
                               </span>
                             </div>
-                            <div className="flex justify-between text-rose-800">
+                            <div className="flex justify-between text-rose-800 dark:text-rose-300">
                               <span>
                                 Return Pay ({order.earningsBreakdown?.returnDistanceKm || 0} km × ₹
                                 {rateCard.RETURN_PER_KM_RATE})
@@ -1481,7 +1626,7 @@ export const RiderPortal: React.FC = () => {
                                 +{formatINR(order.earningsBreakdown?.returnPay || 0)}
                               </span>
                             </div>
-                            <div className="flex justify-between border-t border-neutral-200 pt-1.5 font-bold text-neutral-950">
+                            <div className="flex justify-between border-t border-neutral-200 dark:border-white/10 pt-1.5 font-bold text-neutral-950 dark:text-zinc-100">
                               <span>Estimated Total</span>
                               <span className="font-mono tabular-nums">
                                 {formatINR(order.riderEarning)}
@@ -1501,7 +1646,7 @@ export const RiderPortal: React.FC = () => {
                                   [order.id]: e.target.value.replace(/\D/g, ''),
                                 }))
                               }
-                              className="min-h-[48px] min-w-0 flex-1 rounded-xl border border-rose-300 bg-white px-3 font-mono text-base sm:text-lg font-bold tracking-[0.2em] text-neutral-950 focus:border-rose-700 focus:outline-none"
+                              className="min-h-[48px] min-w-0 flex-1 rounded-xl border border-rose-300 dark:border-rose-700 bg-white dark:bg-[#0f1412] px-3 font-mono text-base sm:text-lg font-bold tracking-[0.2em] text-neutral-950 dark:text-zinc-100 focus:border-rose-700 focus:outline-none"
                             />
                             <button
                               type="button"
@@ -1518,23 +1663,23 @@ export const RiderPortal: React.FC = () => {
                           <div
                             className={`rounded-2xl border p-4 ${
                               order.pickupVerified
-                                ? 'border-emerald-200 bg-emerald-50'
-                                : 'border-neutral-950 bg-white'
+                                ? 'border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/40'
+                                : 'border-neutral-950 dark:border-white/25 bg-white dark:bg-[#0f1412]'
                             }`}
                           >
                             <div className="flex items-center justify-between gap-2">
                               <div className="flex items-center gap-2">
                                 <KeyRound
                                   className={`h-4 w-4 ${
-                                    order.pickupVerified ? 'text-emerald-700' : 'text-orange-600'
+                                    order.pickupVerified ? 'text-emerald-700 dark:text-emerald-400' : 'text-orange-600'
                                   }`}
                                 />
-                                <h3 className="text-sm font-bold text-neutral-950">
-                                  Step 1: Enter Pickup OTP
+                                <h3 className="text-sm font-bold text-neutral-950 dark:text-zinc-100">
+                                  {t('rider.verifyPickupOtp')}
                                 </h3>
                               </div>
                               {order.pickupVerified && (
-                                <span className="inline-flex items-center gap-1 text-xs font-bold text-emerald-800">
+                                <span className="inline-flex items-center gap-1 text-xs font-bold text-emerald-800 dark:text-emerald-300">
                                   <CheckCircle2 className="h-4 w-4" /> Picked Up
                                 </span>
                               )}
@@ -1542,7 +1687,7 @@ export const RiderPortal: React.FC = () => {
 
                             {!order.pickupVerified && (
                               <div className="mt-3 space-y-2.5">
-                                <p className="text-xs text-neutral-600">
+                                <p className="text-xs text-neutral-600 dark:text-zinc-400">
                                   Ask <strong>{order.shopName}</strong> for the 4-digit Pickup OTP when collecting the order.
                                 </p>
                                 <div className="flex gap-2">
@@ -1558,13 +1703,13 @@ export const RiderPortal: React.FC = () => {
                                         [order.id]: e.target.value.replace(/\D/g, ''),
                                       }))
                                     }
-                                    className="min-h-[46px] min-w-0 flex-1 rounded-xl border border-neutral-300 px-3 font-mono text-base sm:text-lg font-bold tracking-[0.2em]"
+                                    className="min-h-[46px] min-w-0 flex-1 rounded-xl border border-neutral-300 dark:border-white/15 bg-white dark:bg-[#161b19] text-neutral-950 dark:text-zinc-100 px-3 font-mono text-base sm:text-lg font-bold tracking-[0.2em]"
                                   />
                                   <button
                                     type="button"
                                     disabled={Boolean(busyOrders[order.id])}
                                     onClick={() => void handlePickupVerify(order)}
-                                    className="min-h-[46px] shrink-0 rounded-xl bg-neutral-950 px-3.5 sm:px-5 text-xs sm:text-sm font-bold text-white active:scale-[0.97] disabled:opacity-60 disabled:cursor-not-allowed transition cursor-pointer"
+                                    className="min-h-[46px] shrink-0 rounded-xl bg-neutral-950 dark:bg-orange-600 px-3.5 sm:px-5 text-xs sm:text-sm font-bold text-white active:scale-[0.97] disabled:opacity-60 disabled:cursor-not-allowed transition cursor-pointer"
                                   >
                                     {busyOrders[order.id] === 'pickup' ? 'Verifying...' : 'Verify'}
                                   </button>
@@ -1577,22 +1722,22 @@ export const RiderPortal: React.FC = () => {
                           <div
                             className={`rounded-2xl border p-4 ${
                               order.pickupVerified
-                                ? 'border-neutral-200 bg-white'
-                                : 'border-neutral-100 bg-neutral-50 opacity-60'
+                                ? 'border-neutral-200 dark:border-white/10 bg-white dark:bg-[#0f1412]'
+                                : 'border-neutral-100 dark:border-white/5 bg-neutral-50 dark:bg-[#0f1412]/60 opacity-60'
                             }`}
                           >
                             <div className="flex flex-wrap items-center justify-between gap-2">
                               <div className="flex items-center gap-2 min-w-0">
                                 <Navigation
                                   className={`h-4 w-4 shrink-0 ${
-                                    isWatchingGps ? 'text-orange-600' : 'text-neutral-500'
+                                    isWatchingGps ? 'text-orange-600' : 'text-neutral-500 dark:text-zinc-400'
                                   }`}
                                 />
                                 <div className="min-w-0">
-                                  <h3 className="text-sm font-bold text-neutral-950">
+                                  <h3 className="text-sm font-bold text-neutral-950 dark:text-zinc-100">
                                     Step 2: Live GPS Sharing
                                   </h3>
-                                  <p className="font-mono text-[11px] text-neutral-600 tabular-nums truncate">
+                                  <p className="font-mono text-[11px] text-neutral-600 dark:text-zinc-400 tabular-nums truncate">
                                     {formatCoords(order.riderLat, order.riderLng)} ·{' '}
                                     {order.routeProgress}%
                                   </p>
@@ -1603,7 +1748,7 @@ export const RiderPortal: React.FC = () => {
                                   type="button"
                                   disabled={!order.pickupVerified}
                                   onClick={() => void handleStepRouteProgress(order)}
-                                  className="min-h-[36px] rounded-xl border border-neutral-300 px-3 text-xs font-bold text-neutral-800 cursor-pointer disabled:cursor-not-allowed"
+                                  className="min-h-[36px] rounded-xl border border-neutral-300 dark:border-white/15 px-3 text-xs font-bold text-neutral-800 dark:text-zinc-200 cursor-pointer disabled:cursor-not-allowed"
                                 >
                                   Step +20%
                                 </button>
@@ -1616,7 +1761,7 @@ export const RiderPortal: React.FC = () => {
                                   className={`min-h-[36px] rounded-xl px-3 text-xs font-bold cursor-pointer disabled:cursor-not-allowed ${
                                     isWatchingGps
                                       ? 'bg-orange-600 text-white'
-                                      : 'bg-neutral-950 text-white'
+                                      : 'bg-neutral-950 dark:bg-zinc-700 text-white'
                                   }`}
                                 >
                                   {isWatchingGps ? 'GPS Live' : 'Share GPS'}
@@ -1629,19 +1774,19 @@ export const RiderPortal: React.FC = () => {
                           <div
                             className={`rounded-2xl border p-4 ${
                               order.pickupVerified
-                                ? 'border-neutral-950 bg-white'
-                                : 'border-neutral-100 bg-neutral-50 opacity-60'
+                                ? 'border-neutral-950 dark:border-white/25 bg-white dark:bg-[#0f1412]'
+                                : 'border-neutral-100 dark:border-white/5 bg-neutral-50 dark:bg-[#0f1412]/60 opacity-60'
                             }`}
                           >
                             <div className="flex items-center gap-2">
-                              <ShieldCheck className="h-4 w-4 text-emerald-700" />
-                              <h3 className="text-sm font-bold text-neutral-950">
-                                Step 3: Enter Delivery OTP
+                              <ShieldCheck className="h-4 w-4 text-emerald-700 dark:text-emerald-400" />
+                              <h3 className="text-sm font-bold text-neutral-950 dark:text-zinc-100">
+                                {t('rider.verifyDeliveryOtp')}
                               </h3>
                             </div>
                             {order.pickupVerified && (
                               <div className="mt-3 space-y-2.5">
-                                <p className="text-xs text-neutral-600">
+                                <p className="text-xs text-neutral-600 dark:text-zinc-400">
                                   {order.paymentMode === 'COD' ? (
                                     <>
                                       Collect <strong>{formatINR(order.totalAmount)}</strong> cash from{' '}
@@ -1667,7 +1812,7 @@ export const RiderPortal: React.FC = () => {
                                         [order.id]: e.target.value.replace(/\D/g, ''),
                                       }))
                                     }
-                                    className="min-h-[46px] min-w-0 flex-1 rounded-xl border border-neutral-300 px-3 font-mono text-base sm:text-lg font-bold tracking-[0.2em]"
+                                    className="min-h-[46px] min-w-0 flex-1 rounded-xl border border-neutral-300 dark:border-white/15 bg-white dark:bg-[#161b19] text-neutral-950 dark:text-zinc-100 px-3 font-mono text-base sm:text-lg font-bold tracking-[0.2em]"
                                   />
                                   <button
                                     type="button"
@@ -1684,12 +1829,12 @@ export const RiderPortal: React.FC = () => {
                         </>
                       )}
 
-                      <p className="text-xs text-neutral-500">
+                      <p className="text-xs text-neutral-500 dark:text-zinc-400">
                         Only the customer can cancel an order. Riders cannot cancel after accepting a delivery.
                       </p>
 
                       {error && (
-                        <p role="alert" className="text-xs font-semibold text-rose-700">
+                        <p role="alert" className="text-xs font-semibold text-rose-700 dark:text-rose-400">
                           {error}
                         </p>
                       )}
@@ -1705,10 +1850,10 @@ export const RiderPortal: React.FC = () => {
         {tab === 'earnings' && (
           <div className="space-y-6">
             <div className="flex flex-wrap items-baseline justify-between gap-2">
-              <h1 className="text-2xl font-extrabold tracking-tight text-neutral-950">
-                Pocket &amp; Earnings
+              <h1 className="text-2xl font-extrabold tracking-tight text-neutral-950 dark:text-zinc-100">
+                {t('nav.pocket')} &amp; {t('nav.earnings')}
               </h1>
-              <p className="font-mono text-xs text-neutral-500">
+              <p className="font-mono text-xs text-neutral-500 dark:text-zinc-400">
                 ₹{rateCard.riderTier1Pay} (0–{rateCard.deliveryTier1MaxKm} km) · ₹{rateCard.riderTier2Pay} (–{rateCard.deliveryTier2MaxKm} km) · +₹{rateCard.riderExtraPerKm}/km · +₹{rateCard.pickupBonusPerKm}/km pickup
               </p>
             </div>
@@ -1716,8 +1861,8 @@ export const RiderPortal: React.FC = () => {
             <RiderPocketTab rider={rider} />
 
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-              <div className="rounded-3xl bg-neutral-950 p-6 text-white">
-                <p className="text-xs font-medium text-neutral-400">Total Trip Earnings</p>
+              <div className="rounded-3xl bg-neutral-950 dark:bg-[#0a0d0c] dark:border dark:border-white/10 p-6 text-white">
+                <p className="text-xs font-medium text-neutral-400">{t('rider.totalEarnings')}</p>
                 <p className="mt-2 font-mono text-4xl font-extrabold tabular-nums">
                   {formatINR(totalTripEarnings)}
                 </p>
@@ -1725,27 +1870,27 @@ export const RiderPortal: React.FC = () => {
                   Includes delivery, pickup bonus, rain surge &amp; return payouts
                 </p>
               </div>
-              <div className="rounded-3xl border border-neutral-200 bg-white p-6">
-                <p className="text-xs font-medium text-neutral-500">Completed Trips</p>
-                <p className="mt-2 font-mono text-4xl font-extrabold text-neutral-950 tabular-nums">
+              <div className="rounded-3xl border border-neutral-200 dark:border-white/10 bg-white dark:bg-[#161b19] p-6">
+                <p className="text-xs font-medium text-neutral-500 dark:text-zinc-400">Completed Trips</p>
+                <p className="mt-2 font-mono text-4xl font-extrabold text-neutral-950 dark:text-zinc-100 tabular-nums">
                   {completedTrips.length}
                 </p>
-                <p className="mt-1.5 text-xs text-emerald-700 font-semibold">
+                <p className="mt-1.5 text-xs text-emerald-700 dark:text-emerald-400 font-semibold">
                   All trips verified with OTP
                 </p>
               </div>
             </div>
 
-            <section className="overflow-hidden rounded-3xl border border-neutral-200 bg-white">
-              <div className="border-b border-neutral-100 px-5 py-4">
-                <h2 className="text-base font-bold text-neutral-950">
+            <section className="overflow-hidden rounded-3xl border border-neutral-200 dark:border-white/10 bg-white dark:bg-[#161b19]">
+              <div className="border-b border-neutral-100 dark:border-white/10 px-5 py-4">
+                <h2 className="text-base font-bold text-neutral-950 dark:text-zinc-100">
                   Completed Deliveries &amp; Returns
                 </h2>
               </div>
               {completedTrips.length === 0 ? (
-                <p className="p-8 text-center text-sm text-neutral-500">No completed trips yet.</p>
+                <p className="p-8 text-center text-sm text-neutral-500 dark:text-zinc-400">No completed trips yet.</p>
               ) : (
-                <div className="divide-y divide-neutral-100">
+                <div className="divide-y divide-neutral-100 dark:divide-white/10">
                   {completedTrips.map((order) => {
                     const isReturn = order.status === 'RETURNED_TO_SHOP';
                     const b = order.earningsBreakdown;
@@ -1757,15 +1902,15 @@ export const RiderPortal: React.FC = () => {
                         className="flex flex-wrap items-center justify-between gap-3 px-5 py-4"
                       >
                         <div className="min-w-0">
-                          <p className="text-sm font-bold text-neutral-950">
+                          <p className="text-sm font-bold text-neutral-950 dark:text-zinc-100">
                             {order.orderNumber} · {order.shopName}
                             {isReturn && (
-                              <span className="ml-2 text-xs font-bold text-rose-700">
+                              <span className="ml-2 text-xs font-bold text-rose-700 dark:text-rose-400">
                                 (Returned to Shop)
                               </span>
                             )}
                           </p>
-                          <p className="text-xs text-neutral-600">
+                          <p className="text-xs text-neutral-600 dark:text-zinc-400">
                             {b
                               ? `${b.totalDistanceKm} km · ${b.durationMinutes} min`
                               : `${order.distanceKm} km`}{' '}
@@ -1773,15 +1918,15 @@ export const RiderPortal: React.FC = () => {
                           </p>
                         </div>
                         <div className="text-right shrink-0">
-                          <p className="font-mono text-sm font-extrabold text-emerald-700 tabular-nums">
+                          <p className="font-mono text-sm font-extrabold text-emerald-700 dark:text-emerald-400 tabular-nums">
                             +{formatINR(tripEarn)} earned
                           </p>
                           {isCod ? (
-                            <span className="mt-0.5 inline-flex items-center gap-1 rounded-md bg-amber-50 px-2 py-0.5 text-[11px] font-bold text-amber-900">
+                            <span className="mt-0.5 inline-flex items-center gap-1 rounded-md bg-amber-50 dark:bg-amber-950/60 px-2 py-0.5 text-[11px] font-bold text-amber-900 dark:text-amber-300">
                               COD · -{formatINR(order.subtotal)} item bill
                             </span>
                           ) : (
-                            <span className="mt-0.5 inline-flex items-center gap-1 rounded-md bg-emerald-50 px-2 py-0.5 text-[11px] font-bold text-emerald-800">
+                            <span className="mt-0.5 inline-flex items-center gap-1 rounded-md bg-emerald-50 dark:bg-emerald-950/60 px-2 py-0.5 text-[11px] font-bold text-emerald-800 dark:text-emerald-300">
                               PREPAID — Do Not Collect Money
                             </span>
                           )}
@@ -1797,7 +1942,7 @@ export const RiderPortal: React.FC = () => {
 
         {/* PROFILE & KYC */}
         {tab === 'profile' && (
-          <div className="dg-fade-up mx-auto max-w-xl rounded-3xl border border-neutral-200 bg-white p-5 sm:p-6 shadow-xs space-y-4">
+          <div className="dg-fade-up mx-auto max-w-xl rounded-3xl border border-neutral-200 dark:border-white/10 bg-white dark:bg-[#161b19] p-5 sm:p-6 shadow-xs space-y-4">
             <div className="flex items-center justify-between gap-3">
               <div className="flex items-center gap-3 min-w-0">
                 {sanitizeUrl(rider.photoUrl || user.photoURL) ? (
@@ -1805,16 +1950,16 @@ export const RiderPortal: React.FC = () => {
                     src={sanitizeUrl(rider.photoUrl || user.photoURL)}
                     alt={rider.name}
                     referrerPolicy="no-referrer"
-                    className="h-14 w-14 shrink-0 rounded-2xl object-cover border border-neutral-200"
+                    className="h-14 w-14 shrink-0 rounded-2xl object-cover border border-neutral-200 dark:border-white/10"
                   />
                 ) : (
-                  <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl bg-emerald-50 text-emerald-700">
+                  <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-400">
                     <Bike className="h-6 w-6" />
                   </div>
                 )}
                 <div className="min-w-0">
-                  <h1 className="text-lg sm:text-xl font-extrabold text-neutral-950 truncate">{rider.name}</h1>
-                  <p className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-700">
+                  <h1 className="text-lg sm:text-xl font-extrabold text-neutral-950 dark:text-zinc-100 truncate">{rider.name}</h1>
+                  <p className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-700 dark:text-emerald-400">
                     <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
                     Approved Delivery Partner
                   </p>
@@ -1823,45 +1968,54 @@ export const RiderPortal: React.FC = () => {
               <button
                 type="button"
                 onClick={() => void signOutUser()}
-                className="inline-flex min-h-[40px] shrink-0 items-center gap-1.5 rounded-xl border border-neutral-200 px-3 text-xs font-bold text-neutral-700 hover:bg-neutral-50 active:scale-[0.97] transition cursor-pointer"
+                className="inline-flex min-h-[40px] shrink-0 items-center gap-1.5 rounded-xl border border-neutral-200 dark:border-white/15 px-3 text-xs font-bold text-neutral-700 dark:text-zinc-300 hover:bg-neutral-50 dark:hover:bg-white/5 active:scale-[0.97] transition cursor-pointer"
               >
                 <LogOut className="h-3.5 w-3.5" />
-                <span>Sign Out</span>
+                <span>{t('common.signOut')}</span>
               </button>
             </div>
-            <div className="divide-y divide-neutral-100 text-sm">
+            <LanguageSelector variant="card" />
+            <div className="divide-y divide-neutral-100 dark:divide-white/10 text-sm">
               <div className="py-2.5 flex justify-between gap-3">
-                <span className="text-neutral-500 shrink-0">Vehicle</span>
+                <span className="text-neutral-500 dark:text-zinc-400 shrink-0">Vehicle</span>
                 <span className="font-semibold text-right">{rider.vehicle}</span>
               </div>
+              {(rider.city || rider.state) && (
+                <div className="py-2.5 flex justify-between gap-3">
+                  <span className="text-neutral-500 dark:text-zinc-400 shrink-0">City / State</span>
+                  <span className="font-semibold text-right">
+                    {[rider.city, rider.state].filter(Boolean).join(', ')}
+                  </span>
+                </div>
+              )}
               <div className="py-2.5 flex justify-between gap-3">
-                <span className="text-neutral-500 shrink-0">Area</span>
+                <span className="text-neutral-500 dark:text-zinc-400 shrink-0">Area</span>
                 <span className="font-semibold text-right">{rider.area}</span>
               </div>
               {kyc && (
                 <>
                   <div className="py-2.5 flex justify-between gap-3">
-                    <span className="text-neutral-500 shrink-0">Phone</span>
+                    <span className="text-neutral-500 dark:text-zinc-400 shrink-0">Phone</span>
                     <span className="font-mono font-semibold">{kyc.phone}</span>
                   </div>
                   <div className="py-2.5 flex justify-between gap-3">
-                    <span className="text-neutral-500 shrink-0">Driving License</span>
+                    <span className="text-neutral-500 dark:text-zinc-400 shrink-0">Driving License</span>
                     <span className="font-mono font-semibold text-right">{kyc.licenseNumber}</span>
                   </div>
                   <div className="py-2.5 flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-neutral-500">KYC Docs</span>
+                    <span className="text-neutral-500 dark:text-zinc-400">KYC Docs</span>
                     <div className="flex flex-wrap justify-end gap-1.5 text-[11px] font-bold">
                       {kyc.aadhaarPhotoUrl && (
-                        <span className="rounded-lg bg-emerald-50 px-2 py-0.5 text-emerald-800">Aadhaar ✓</span>
+                        <span className="rounded-lg bg-emerald-50 dark:bg-emerald-950/60 px-2 py-0.5 text-emerald-800 dark:text-emerald-300">Aadhaar ✓</span>
                       )}
                       {kyc.panPhotoUrl && (
-                        <span className="rounded-lg bg-emerald-50 px-2 py-0.5 text-emerald-800">PAN ✓</span>
+                        <span className="rounded-lg bg-emerald-50 dark:bg-emerald-950/60 px-2 py-0.5 text-emerald-800 dark:text-emerald-300">PAN ✓</span>
                       )}
                       {(kyc.licensePhotoUrl || kyc.idCardUrl) && (
-                        <span className="rounded-lg bg-emerald-50 px-2 py-0.5 text-emerald-800">License ✓</span>
+                        <span className="rounded-lg bg-emerald-50 dark:bg-emerald-950/60 px-2 py-0.5 text-emerald-800 dark:text-emerald-300">License ✓</span>
                       )}
                       {kyc.rcPhotoUrl && (
-                        <span className="rounded-lg bg-emerald-50 px-2 py-0.5 text-emerald-800">Bike RC ✓</span>
+                        <span className="rounded-lg bg-emerald-50 dark:bg-emerald-950/60 px-2 py-0.5 text-emerald-800 dark:text-emerald-300">Bike RC ✓</span>
                       )}
                     </div>
                   </div>
@@ -1886,14 +2040,14 @@ export const RiderPortal: React.FC = () => {
 
       <nav
         aria-label="Rider Navigation"
-        className="fixed left-3 right-3 bottom-0 z-50 mb-[max(12px,env(safe-area-inset-bottom))] grid grid-cols-4 items-center rounded-2xl border border-neutral-200/80 dg-glass-strong py-1 shadow-[0_8px_30px_rgba(10,10,10,0.12)] lg:hidden"
+        className="fixed left-3 right-3 bottom-0 z-50 mb-[max(12px,env(safe-area-inset-bottom))] grid grid-cols-4 items-center rounded-2xl border border-neutral-200/80 dark:border-white/10 dg-glass-strong py-1 shadow-[0_8px_30px_rgba(10,10,10,0.12)] lg:hidden"
       >
         {(
           [
-            { id: 'requests', label: 'Requests', icon: ListChecks, badge: rankedRequests.length },
-            { id: 'active', label: 'Active', icon: Bike, badge: activeTrips.length },
-            { id: 'earnings', label: 'Pocket', icon: IndianRupee, badge: 0 },
-            { id: 'profile', label: 'Profile', icon: UserCheck, badge: 0 },
+            { id: 'requests', label: t('nav.requests'), icon: ListChecks, badge: rankedRequests.length },
+            { id: 'active', label: t('nav.active'), icon: Bike, badge: activeTrips.length },
+            { id: 'earnings', label: t('nav.pocket'), icon: IndianRupee, badge: 0 },
+            { id: 'profile', label: t('nav.profile'), icon: UserCheck, badge: 0 },
           ] as const
         ).map(({ id, label, icon: Icon, badge }) => (
           <button
@@ -1901,13 +2055,13 @@ export const RiderPortal: React.FC = () => {
             type="button"
             onClick={() => setTab(id)}
             className={`relative flex min-h-[54px] min-w-0 flex-col items-center justify-center gap-0.5 px-1 text-[10px] font-semibold cursor-pointer transition ${
-              tab === id ? 'text-[#ff5a1f]' : 'text-neutral-500'
+              tab === id ? 'text-[#ff5a1f]' : 'text-neutral-500 dark:text-zinc-400'
             }`}
           >
             <span className="relative">
               <Icon className="h-5 w-5" />
               {badge > 0 && (
-                <span className="dg-pop absolute -top-1.5 -right-2.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-neutral-950 px-1 font-mono text-[10px] font-bold text-white tabular-nums">
+                <span className="dg-pop absolute -top-1.5 -right-2.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-neutral-950 dark:bg-orange-600 px-1 font-mono text-[10px] font-bold text-white tabular-nums">
                   {badge}
                 </span>
               )}
@@ -1923,13 +2077,15 @@ export const RiderPortal: React.FC = () => {
         initialLng={rider?.lng}
         initialAddress={area || rider?.area || ''}
         title="Pin Your Current Location"
-        subtitle="Helps assign nearby Rewari orders and starts live tracking accurately."
+        subtitle="Helps assign nearby orders and starts live tracking accurately."
         onConfirm={(loc) => {
           if (rider) {
             void updateRiderCoords(rider.uid, Number(loc.lat.toFixed(6)), Number(loc.lng.toFixed(6)))
               .then(() => notify('Rider location updated on map!', 'success'))
               .catch(() => notify('Could not update location', 'error'));
           }
+          if (loc.state) setFormState(loc.state);
+          if (loc.city) setFormCity(loc.city);
           setMapPickerOpen(false);
         }}
         onClose={() => setMapPickerOpen(false)}

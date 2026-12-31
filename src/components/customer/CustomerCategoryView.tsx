@@ -88,16 +88,16 @@ export const CustomerCategoryView: React.FC<CustomerCategoryViewProps> = ({
           <button
             type="button"
             onClick={onBack}
-            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-neutral-200 bg-white text-neutral-800 hover:bg-neutral-50 cursor-pointer"
+            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-neutral-200 dark:border-white/15 bg-white dark:bg-[#161b19] text-neutral-800 dark:text-zinc-100 hover:bg-neutral-50 dark:hover:bg-white/10 cursor-pointer"
             aria-label="Back to categories"
           >
             <ArrowLeft className="h-4 w-4" />
           </button>
           <div className="min-w-0">
-            <h1 className="truncate text-lg sm:text-xl font-extrabold text-neutral-950">
+            <h1 className="truncate text-lg sm:text-xl font-extrabold text-neutral-950 dark:text-zinc-100">
               {catConfig.emoji} {catConfig.id}
             </h1>
-            <p className="text-[11px] font-medium text-neutral-500">
+            <p className="text-[11px] font-medium text-neutral-500 dark:text-zinc-400">
               {categoryShops.length} shop{categoryShops.length === 1 ? '' : 's'} ·{' '}
               {categoryProducts.length} item{categoryProducts.length === 1 ? '' : 's'}
             </p>
@@ -110,7 +110,7 @@ export const CustomerCategoryView: React.FC<CustomerCategoryViewProps> = ({
         {/* Left Sidebar */}
         <aside
           aria-label="Sub-categories"
-          className="sticky top-2 w-[78px] sm:w-[96px] shrink-0 max-h-[calc(100dvh-210px)] overflow-y-auto no-scrollbar rounded-2xl border border-neutral-200/80 bg-neutral-50/70 py-1.5"
+          className="sticky top-2 w-[78px] sm:w-[96px] shrink-0 max-h-[calc(100dvh-210px)] overflow-y-auto no-scrollbar rounded-2xl border border-neutral-200/80 dark:border-white/10 bg-neutral-50/70 dark:bg-[#0f1412] py-1.5"
         >
           <button
             type="button"
@@ -119,7 +119,9 @@ export const CustomerCategoryView: React.FC<CustomerCategoryViewProps> = ({
               setSelectedChild('ALL');
             }}
             className={`relative flex w-full flex-col items-center gap-1 px-1.5 py-2.5 text-center transition cursor-pointer ${
-              selectedSub === 'ALL' ? 'bg-white text-emerald-800 font-bold' : 'text-neutral-600'
+              selectedSub === 'ALL'
+                ? 'bg-white dark:bg-[#161b19] text-emerald-800 dark:text-emerald-300 font-bold'
+                : 'text-neutral-600 dark:text-zinc-400'
             }`}
           >
             {selectedSub === 'ALL' && (
@@ -128,8 +130,8 @@ export const CustomerCategoryView: React.FC<CustomerCategoryViewProps> = ({
             <span
               className={`flex h-11 w-11 items-center justify-center rounded-xl text-lg ${
                 selectedSub === 'ALL'
-                  ? 'bg-emerald-50 ring-2 ring-emerald-500/40'
-                  : 'bg-white border border-neutral-200'
+                  ? 'bg-emerald-50 dark:bg-emerald-950/60 ring-2 ring-emerald-500/40'
+                  : 'bg-white dark:bg-[#161b19] border border-neutral-200 dark:border-white/10'
               }`}
             >
               {catConfig.emoji}
@@ -149,7 +151,9 @@ export const CustomerCategoryView: React.FC<CustomerCategoryViewProps> = ({
                   setSelectedChild('ALL');
                 }}
                 className={`relative flex w-full flex-col items-center gap-1 px-1.5 py-2.5 text-center transition cursor-pointer ${
-                  active ? 'bg-white text-emerald-800 font-bold' : 'text-neutral-600'
+                  active
+                    ? 'bg-white dark:bg-[#161b19] text-emerald-800 dark:text-emerald-300 font-bold'
+                    : 'text-neutral-600 dark:text-zinc-400'
                 }`}
               >
                 {active && (
@@ -157,12 +161,12 @@ export const CustomerCategoryView: React.FC<CustomerCategoryViewProps> = ({
                 )}
                 <span
                   className={`relative flex h-11 w-11 items-center justify-center overflow-hidden rounded-xl text-lg ${
-                    active ? 'ring-2 ring-emerald-500/50 ' : 'border border-neutral-200/80 '
+                    active ? 'ring-2 ring-emerald-500/50 ' : 'border border-neutral-200/80 dark:border-white/10 '
                   }${sub.thumbTint}`}
                 >
                   <span>{sub.emoji}</span>
                   {count > 0 && (
-                    <span className="absolute -top-0.5 -right-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-neutral-900 px-1 font-mono text-[9px] font-bold text-white">
+                    <span className="absolute -top-0.5 -right-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-neutral-900 dark:bg-emerald-500 px-1 font-mono text-[9px] font-bold text-white dark:text-neutral-950">
                       {count}
                     </span>
                   )}
@@ -183,8 +187,8 @@ export const CustomerCategoryView: React.FC<CustomerCategoryViewProps> = ({
                 onClick={() => setSelectedChild('ALL')}
                 className={`min-h-[30px] shrink-0 rounded-xl px-3 text-[11px] font-bold transition cursor-pointer ${
                   selectedChild === 'ALL'
-                    ? 'bg-neutral-950 text-white'
-                    : 'border border-neutral-200 bg-white text-neutral-700'
+                    ? 'bg-neutral-950 dark:bg-white text-white dark:text-neutral-950'
+                    : 'border border-neutral-200 dark:border-white/15 bg-white dark:bg-[#161b19] text-neutral-700 dark:text-zinc-300'
                 }`}
               >
                 All {activeSubNode.name}
@@ -196,8 +200,8 @@ export const CustomerCategoryView: React.FC<CustomerCategoryViewProps> = ({
                   onClick={() => setSelectedChild(child)}
                   className={`min-h-[30px] shrink-0 rounded-xl px-3 text-[11px] font-bold transition cursor-pointer ${
                     selectedChild === child
-                      ? 'bg-neutral-950 text-white'
-                      : 'border border-neutral-200 bg-white text-neutral-700'
+                      ? 'bg-neutral-950 dark:bg-white text-white dark:text-neutral-950'
+                      : 'border border-neutral-200 dark:border-white/15 bg-white dark:bg-[#161b19] text-neutral-700 dark:text-zinc-300'
                   }`}
                 >
                   {child}
@@ -208,9 +212,9 @@ export const CustomerCategoryView: React.FC<CustomerCategoryViewProps> = ({
 
           {/* 2-Column Product Grid */}
           {visibleProducts.length === 0 ? (
-            <div className="rounded-3xl border border-neutral-200 bg-neutral-50 py-10 px-4 text-center space-y-3">
+            <div className="rounded-3xl border border-neutral-200 dark:border-white/10 bg-neutral-50 dark:bg-[#161b19] py-10 px-4 text-center space-y-3">
               <p className="text-2xl">{activeSubNode?.emoji || catConfig.emoji}</p>
-              <p className="text-sm font-bold text-neutral-900">
+              <p className="text-sm font-bold text-neutral-900 dark:text-zinc-100">
                 No items listed under this filter yet
               </p>
               {categoryShops.length > 0 && (
@@ -220,9 +224,9 @@ export const CustomerCategoryView: React.FC<CustomerCategoryViewProps> = ({
                       key={shop.id}
                       type="button"
                       onClick={() => onOpenShop(shop.id)}
-                      className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-neutral-300 bg-white px-3 text-xs font-bold text-neutral-900 cursor-pointer"
+                      className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-neutral-300 dark:border-white/15 bg-white dark:bg-[#0f1412] px-3 text-xs font-bold text-neutral-900 dark:text-zinc-100 cursor-pointer"
                     >
-                      <Store className="h-3.5 w-3.5 text-orange-600" />
+                      <Store className="h-3.5 w-3.5 text-orange-600 dark:text-orange-400" />
                       {shop.name}
                     </button>
                   ))}
@@ -263,13 +267,13 @@ export const CustomerCategoryView: React.FC<CustomerCategoryViewProps> = ({
                 return (
                   <article
                     key={product.id}
-                    className="flex flex-col overflow-hidden rounded-2xl border border-neutral-200 bg-white shadow-[0_1px_6px_rgba(0,0,0,0.03)]"
+                    className="flex flex-col overflow-hidden rounded-2xl border border-neutral-200 dark:border-white/10 bg-white dark:bg-[#161b19] shadow-[0_1px_6px_rgba(0,0,0,0.03)] dark:shadow-none"
                   >
                     {/* Thumbnail */}
                     <button
                       type="button"
                       onClick={() => onSelectProduct(product)}
-                      className="relative aspect-square w-full overflow-hidden bg-neutral-100 text-left cursor-pointer"
+                      className="relative aspect-square w-full overflow-hidden bg-neutral-100 dark:bg-[#0f1412] text-left cursor-pointer"
                     >
                       <img
                         src={imgSrc}
@@ -311,11 +315,11 @@ export const CustomerCategoryView: React.FC<CustomerCategoryViewProps> = ({
                         onClick={() => onSelectProduct(product)}
                         className="text-left cursor-pointer"
                       >
-                        <h3 className="text-xs font-extrabold leading-snug text-neutral-950 line-clamp-2">
+                        <h3 className="text-xs font-extrabold leading-snug text-neutral-950 dark:text-zinc-100 line-clamp-2">
                           {product.name}
                         </h3>
                         {shop && (
-                          <p className="mt-0.5 truncate text-[10px] font-medium text-neutral-500">
+                          <p className="mt-0.5 truncate text-[10px] font-medium text-neutral-500 dark:text-zinc-400">
                             {shop.name}
                           </p>
                         )}
@@ -338,10 +342,10 @@ export const CustomerCategoryView: React.FC<CustomerCategoryViewProps> = ({
                               }
                               className={`rounded-md border px-1.5 py-0.5 text-[10px] font-bold transition cursor-pointer ${
                                 oos
-                                  ? 'border-neutral-200 bg-neutral-100 text-neutral-400 line-through'
+                                  ? 'border-neutral-200 dark:border-white/10 bg-neutral-100 dark:bg-white/5 text-neutral-400 dark:text-zinc-500 line-through'
                                   : selected
-                                    ? 'border-emerald-600 bg-emerald-50 text-emerald-800'
-                                    : 'border-neutral-200 bg-white text-neutral-700'
+                                    ? 'border-emerald-600 dark:border-emerald-500 bg-emerald-50 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300'
+                                    : 'border-neutral-200 dark:border-white/15 bg-white dark:bg-[#0f1412] text-neutral-700 dark:text-zinc-300'
                               }`}
                             >
                               {v.label}
@@ -352,7 +356,7 @@ export const CustomerCategoryView: React.FC<CustomerCategoryViewProps> = ({
                           <button
                             type="button"
                             onClick={() => onSelectProduct(product)}
-                            className="rounded-md bg-neutral-100 px-1.5 py-0.5 text-[10px] font-bold text-neutral-600 cursor-pointer"
+                            className="rounded-md bg-neutral-100 dark:bg-white/10 px-1.5 py-0.5 text-[10px] font-bold text-neutral-600 dark:text-zinc-300 cursor-pointer"
                           >
                             +{variants.length - 4}
                           </button>
@@ -360,7 +364,7 @@ export const CustomerCategoryView: React.FC<CustomerCategoryViewProps> = ({
                       </div>
 
                       {perUnit && (
-                        <p className="font-mono text-[10px] font-semibold text-neutral-500">
+                        <p className="font-mono text-[10px] font-semibold text-neutral-500 dark:text-zinc-400">
                           {perUnit}
                         </p>
                       )}
@@ -368,22 +372,22 @@ export const CustomerCategoryView: React.FC<CustomerCategoryViewProps> = ({
                       {/* Price + ADD button row */}
                       <div className="mt-auto flex items-center justify-between gap-1.5 pt-1">
                         <div className="min-w-0">
-                          <p className="font-mono text-xs sm:text-sm font-extrabold text-neutral-950 tabular-nums leading-none">
+                          <p className="font-mono text-xs sm:text-sm font-extrabold text-neutral-950 dark:text-zinc-100 tabular-nums leading-none">
                             {formatINR(activeVar?.price ?? product.price)}
                           </p>
                           {(activeVar?.mrp ?? 0) > (activeVar?.price ?? 0) && !offersBlocked && (
-                            <p className="mt-0.5 font-mono text-[10px] text-neutral-400 line-through tabular-nums leading-none">
+                            <p className="mt-0.5 font-mono text-[10px] text-neutral-400 dark:text-zinc-500 line-through tabular-nums leading-none">
                               {formatINR(activeVar?.mrp ?? 0)}
                             </p>
                           )}
                         </div>
 
                         {isShopClosed ? (
-                          <span className="rounded-lg bg-neutral-100 px-2 py-1.5 text-[10px] font-bold text-neutral-500">
+                          <span className="rounded-lg bg-neutral-100 dark:bg-white/10 px-2 py-1.5 text-[10px] font-bold text-neutral-500 dark:text-zinc-400">
                             Closed
                           </span>
                         ) : !varAvailable ? (
-                          <span className="rounded-lg bg-neutral-100 px-2 py-1.5 text-[10px] font-bold text-neutral-400">
+                          <span className="rounded-lg bg-neutral-100 dark:bg-white/10 px-2 py-1.5 text-[10px] font-bold text-neutral-400 dark:text-zinc-500">
                             OOS
                           </span>
                         ) : qty > 0 ? (
@@ -412,7 +416,7 @@ export const CustomerCategoryView: React.FC<CustomerCategoryViewProps> = ({
                           <button
                             type="button"
                             onClick={() => activeVar && onAddVariant(product, activeVar)}
-                            className="min-h-[32px] rounded-lg border border-emerald-600 bg-white px-3 text-[11px] font-extrabold text-emerald-700 hover:bg-emerald-700 hover:text-white active:scale-[0.96] transition cursor-pointer"
+                            className="min-h-[32px] rounded-lg border border-emerald-600 dark:border-emerald-500 bg-white dark:bg-emerald-950/40 px-3 text-[11px] font-extrabold text-emerald-700 dark:text-emerald-300 hover:bg-emerald-700 hover:text-white active:scale-[0.96] transition cursor-pointer"
                           >
                             ADD
                           </button>

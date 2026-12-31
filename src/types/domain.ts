@@ -143,12 +143,17 @@ export interface Shop {
   category: ShopCategory;
   address: string;
   landmark: string;
+  state?: string;
+  city?: string;
   distanceKm: number;
   etaMinutes: string;
   rating: number;
   reviewCount: number;
   image: string;
   isOpen: boolean;
+  isPromoted?: boolean;
+  isFeatured?: boolean;
+  subscriptionActive?: boolean;
   approvalStatus?: 'APPROVED' | 'PAUSED';
   coords: GeoPoint;
   ownerName: string;
@@ -267,6 +272,8 @@ export interface RiderProfile {
   phone: string;
   vehicle: string;
   area: string;
+  state?: string;
+  city?: string;
   isOnline: boolean;
   approvalStatus?: 'APPROVED' | 'BLOCKED';
   rating: number;

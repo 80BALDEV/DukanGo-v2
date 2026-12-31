@@ -24,6 +24,8 @@ export interface CustomerProfileDoc {
   photoUrl?: string;
   address: string;
   landmark?: string;
+  state?: string;
+  city?: string;
   lat: number;
   lng: number;
   createdAt?: Timestamp | null;
@@ -38,6 +40,8 @@ export interface ShopDoc {
   shopCategory?: MainShopCategory;
   address: string;
   landmark?: string;
+  state?: string;
+  city?: string;
   lat: number;
   lng: number;
   image?: string;
@@ -46,6 +50,9 @@ export interface ShopDoc {
   rating?: number;
   reviewCount?: number;
   isOpen: boolean;
+  isPromoted?: boolean;
+  isFeatured?: boolean;
+  subscriptionActive?: boolean;
   approvalStatus: ShopApprovalStatus;
   storeSalePercent?: number;
   storeSaleActive?: boolean;
@@ -108,6 +115,8 @@ export interface RiderDoc {
   uid: string;
   name: string;
   area: string;
+  state?: string;
+  city?: string;
   vehicle: string;
   photoUrl?: string;
   isOnline: boolean;
@@ -284,5 +293,17 @@ export interface CouponDoc {
   usedCount?: number;
   expiresAt?: string;
   createdAt?: Timestamp | null;
+  updatedAt?: Timestamp | null;
+}
+
+export interface ServiceCityDoc {
+  key: string;
+  state: string;
+  city: string;
+  isServiceActive: boolean;
+  totalCustomers: number;
+  approvedShops: number;
+  approvedRiders: number;
+  onlineRiders: number;
   updatedAt?: Timestamp | null;
 }

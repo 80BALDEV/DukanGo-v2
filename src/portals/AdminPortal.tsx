@@ -11,6 +11,7 @@ import {
   CheckCircle2,
   ClipboardList,
   Download,
+  Globe,
   LayoutDashboard,
   LifeBuoy,
   LogOut,
@@ -56,6 +57,7 @@ import {
   subscribeAllShops,
   subscribeAllSupportTicketsAdmin,
   subscribeRateCard,
+  subscribeServiceCities,
 } from '../firebase/firestoreService';
 import { MainShopCategory, RateCardConfig } from '../types/domain';
 import {
@@ -65,6 +67,7 @@ import {
   OrderDoc,
   RiderDoc,
   RiderKycDoc,
+  ServiceCityDoc,
   ShopDoc,
   ShopKycDoc,
   SupportTicketDoc,
@@ -73,6 +76,7 @@ import { formatINR, formatTime, sanitizeUrl } from '../utils/format';
 import { AdminAuthCard } from '../components/admin/AdminAuthCard';
 import { AdminCalendarView } from '../components/admin/AdminCalendarView';
 import { AdminCouponsManager } from '../components/admin/AdminCouponsManager';
+import { AdminLocationsView } from '../components/admin/AdminLocationsView';
 import { AdminNotificationsCard } from '../components/admin/AdminNotificationsCard';
 import { AdminOrdersKanban } from '../components/admin/AdminOrdersKanban';
 import { AdminProfileDrawer } from '../components/admin/AdminProfileDrawer';
@@ -138,6 +142,7 @@ const MENU_ITEMS: {
   { id: 'calendar', label: 'Calendar', shortLabel: 'Calendar', icon: CalendarDays },
   { id: 'analytics', label: 'Analytics', shortLabel: 'Stats', icon: BarChart3 },
   { id: 'team', label: 'Team', shortLabel: 'Team', icon: Users },
+  { id: 'locations', label: 'States / Locations', shortLabel: 'Cities', icon: Globe },
 ];
 
 const GENERAL_ITEMS: {
@@ -161,7 +166,7 @@ const MOBILE_DOCK_ITEMS: {
 }[] = [
   { id: 'overview', label: 'Home', icon: LayoutDashboard },
   { id: 'orders', label: 'Orders', icon: ClipboardList },
-  { id: 'calendar', label: 'Calendar', icon: CalendarDays },
+  { id: 'locations', label: 'Cities', icon: Globe },
   { id: 'team', label: 'Team', icon: Users },
   { id: 'settings', label: 'Settings', icon: Settings },
 ];
@@ -245,6 +250,7 @@ export const AdminPortal: React.FC = () => {
   const [cashDeposits, setCashDeposits] = useState<CashDepositDoc[]>([]);
   const [supportTickets, setSupportTickets] = useState<SupportTicketDoc[]>([]);
   const [coupons, setCoupons] = useState<CouponDoc[]>([]);
+  const [serviceCities, setServiceCities] = useState<ServiceCityDoc[]>([]);
   const [reviewingDepositId, setReviewingDepositId] = useState<string | null>(null);
   const [kycShopCategoryDrafts, setKycShopCategoryDrafts] = useState<Record<string, MainShopCategory>>({});
 
@@ -353,6 +359,7 @@ export const AdminPortal: React.FC = () => {
     const u8 = subscribeAllCashDepositsAdmin(setCashDeposits);
     const u9 = subscribeAllSupportTicketsAdmin(setSupportTickets);
     const u10 = subscribeAllCouponsAdmin(setCoupons);
+    const u11 = subscribeServiceCities(setServiceCities);
     return () => {
       u1();
       u2();
@@ -364,6 +371,7 @@ export const AdminPortal: React.FC = () => {
       u8();
       u9();
       u10();
+      u11();
     };
   }, [authReady, adminUid, isAdmin]);
 
@@ -2190,6 +2198,25 @@ export const AdminPortal: React.FC = () => {
                       transition={{ duration: 0.24 }}
                     >
                       <AdminSupportView tickets={supportTickets} />
+                    </motion.div>
+                  )}
+
+                  {tab === 'locations' && (
+                    <motion.div
+                      key="tab-locations"
+                      initial={{ opacity: 0, y: 10 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      exit={{ opacity: 0, y: -6 }}
+                      transition={{ duration: 0.24 }}
+                    >
+                      <AdminLocationsView
+                        customers={customers}
+                        shops={shops}
+                        riders={riders}
+                        serviceCities={serviceCities}
+                        dataSyncing={isSyncing}
+                        onToast={(msg, tone) => notify(msg, tone === 'err' ? 'error' : 'success')}
+                      />
                     </motion.div>
                   )}
 

@@ -12,6 +12,8 @@ import {
 } from 'lucide-react';
 import { ThemeToggleButton } from '../context/ThemeContext';
 import { DukanGoLogo } from '../components/DukanGoLogo';
+import { useLanguage } from '../i18n/LanguageContext';
+import { LanguageSelector } from '../components/LanguageSelector';
 
 export type PolicySlug = 'about' | 'contact' | 'privacy' | 'terms' | 'refund';
 
@@ -97,8 +99,28 @@ interface PoliciesPageProps {
 }
 
 export const PoliciesPage: React.FC<PoliciesPageProps> = ({ initialSlug, onClose }) => {
+  const { t } = useLanguage();
   const [active, setActive] = useState<PolicySlug>(initialSlug);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+
+  const policyShortLabel = (slug: PolicySlug) => {
+    switch (slug) {
+      case 'about': return t('policy.aboutShort');
+      case 'contact': return t('policy.contactShort');
+      case 'privacy': return t('policy.privacyShort');
+      case 'terms': return t('policy.termsShort');
+      case 'refund': return t('policy.refundShort');
+    }
+  };
+  const policyFullLabel = (slug: PolicySlug) => {
+    switch (slug) {
+      case 'about': return t('policy.about');
+      case 'contact': return t('policy.contact');
+      case 'privacy': return t('policy.privacy');
+      case 'terms': return t('policy.terms');
+      case 'refund': return t('policy.refund');
+    }
+  };
 
   useEffect(() => {
     setActive(initialSlug);
@@ -127,9 +149,9 @@ export const PoliciesPage: React.FC<PoliciesPageProps> = ({ initialSlug, onClose
               type="button"
               onClick={onClose}
               className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-neutral-200 bg-white text-neutral-700 transition hover:bg-neutral-100 dark:border-white/15 dark:bg-white/5 dark:text-slate-200 dark:hover:bg-white/10 cursor-pointer"
-              aria-label="Back to App"
+              aria-label={t('common.back')}
             >
-              <ArrowLeft className="h-4 w-4" />
+              <ArrowLeft className="h-4 w-4 rtl-flip" />
             </button>
             <DukanGoLogo size="sm" variant="customer" className="shrink-0" />
             <div className="min-w-0">
@@ -137,11 +159,14 @@ export const PoliciesPage: React.FC<PoliciesPageProps> = ({ initialSlug, onClose
                 DukanGo
               </p>
               <p className="truncate text-[11px] text-neutral-500 dark:text-slate-400">
-                Policies &amp; Legal Information
+                {t('policy.headerTitle')}
               </p>
             </div>
           </div>
-          <ThemeToggleButton />
+          <div className="flex items-center gap-1.5 shrink-0">
+            <LanguageSelector variant="compact" />
+            <ThemeToggleButton />
+          </div>
         </div>
 
         {/* Navigation Tabs */}
@@ -165,7 +190,7 @@ export const PoliciesPage: React.FC<PoliciesPageProps> = ({ initialSlug, onClose
                 }`}
               >
                 <Icon className="h-3.5 w-3.5" />
-                <span>{meta.shortLabel}</span>
+                <span>{policyShortLabel(slug)}</span>
               </button>
             );
           })}
@@ -187,7 +212,7 @@ export const PoliciesPage: React.FC<PoliciesPageProps> = ({ initialSlug, onClose
               {current.title}
             </h1>
             <p className="mt-1.5 text-xs text-neutral-500 dark:text-slate-400">
-              Last updated: {EFFECTIVE_DATE}
+              {t('policy.lastUpdated')}: {EFFECTIVE_DATE}
             </p>
           </div>
 
@@ -208,7 +233,7 @@ export const PoliciesPage: React.FC<PoliciesPageProps> = ({ initialSlug, onClose
                 onClick={() => selectTab(slug)}
                 className="font-semibold underline-offset-4 hover:text-neutral-900 hover:underline dark:hover:text-white cursor-pointer"
               >
-                {POLICY_META[slug].label}
+                {policyFullLabel(slug)}
               </button>
             ))}
           </div>

@@ -40,6 +40,7 @@ import {
   RiderApprovalStatus,
   RiderDoc,
   RiderKycDoc,
+  ServiceCityDoc,
   ShopApprovalStatus,
   ShopDoc,
   ShopKycDoc,
@@ -58,6 +59,12 @@ import {
   generateOtp4,
   sanitizeUrl,
 } from '../utils/format';
+import {
+  buildServiceCityKey,
+  inferStateCity,
+  normalizeCityName,
+  normalizeStateName,
+} from '../utils/location';
 import {
   calculateOrderSplit,
   computeDropOtpPocketDelta,
@@ -269,12 +276,21 @@ export async function saveCustomerProfile(
     photoUrl?: string;
     address: string;
     landmark?: string;
+    state?: string;
+    city?: string;
     lat: number;
     lng: number;
   },
   isNew: boolean
 ): Promise<void> {
   const path = `customers/${uid}`;
+  const region = inferStateCity({
+    state: input.state,
+    city: input.city,
+    address: input.address,
+    lat: input.lat,
+    lng: input.lng,
+  });
   const payload = {
     uid,
     name: clampStr(input.name, 100) || 'Customer',
@@ -283,6 +299,8 @@ export async function saveCustomerProfile(
     photoUrl: sanitizeUrl(input.photoUrl, '', 100000),
     address: clampStr(input.address, 300),
     landmark: clampStr(input.landmark, 160),
+    state: clampStr(region.state, 80),
+    city: clampStr(region.city, 80),
     lat: safeLat(input.lat),
     lng: safeLng(input.lng),
     updatedAt: serverTimestamp(),
@@ -301,6 +319,8 @@ export async function saveCustomerProfile(
         photoUrl: payload.photoUrl,
         address: payload.address,
         landmark: payload.landmark,
+        state: payload.state,
+        city: payload.city,
         lat: payload.lat,
         lng: payload.lng,
         updatedAt: serverTimestamp(),
@@ -420,6 +440,8 @@ export async function submitShopRegistration(
     shopCategory?: MainShopCategory;
     address: string;
     landmark?: string;
+    state?: string;
+    city?: string;
     lat: number;
     lng: number;
     upiId: string;
@@ -481,6 +503,13 @@ export async function submitShopRegistration(
   const resolvedCategory = input.shopCategory
     ? getCommissionCategoryForMain(input.shopCategory)
     : input.category;
+  const region = inferStateCity({
+    state: input.state,
+    city: input.city,
+    address: input.address,
+    lat: input.lat,
+    lng: input.lng,
+  });
 
   if (isResubmit) {
     batch.update(shopRef, {
@@ -489,6 +518,8 @@ export async function submitShopRegistration(
       ...(input.shopCategory ? { shopCategory: input.shopCategory } : {}),
       address: clampStr(input.address, 260),
       landmark: clampStr(input.landmark, 160),
+      state: clampStr(region.state, 80),
+      city: clampStr(region.city, 80),
       lat: safeLat(input.lat),
       lng: safeLng(input.lng),
       image: safeBanner,
@@ -507,6 +538,8 @@ export async function submitShopRegistration(
       ...(input.shopCategory ? { shopCategory: input.shopCategory } : {}),
       address: clampStr(input.address, 260),
       landmark: clampStr(input.landmark, 160),
+      state: clampStr(region.state, 80),
+      city: clampStr(region.city, 80),
       lat: safeLat(input.lat),
       lng: safeLng(input.lng),
       image: safeBanner,
@@ -515,6 +548,9 @@ export async function submitShopRegistration(
       rating: 4.8,
       reviewCount: 0,
       isOpen: true,
+      isPromoted: false,
+      isFeatured: false,
+      subscriptionActive: false,
       approvalStatus: 'PENDING_KYC',
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
@@ -597,6 +633,28 @@ export async function adminSetShopOffersDisabled(
       ...(disabled ? { storeSaleActive: false } : {}),
       updatedAt: serverTimestamp(),
     });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function adminUpdateShopPromotion(
+  shopId: string,
+  patch: {
+    isPromoted?: boolean;
+    isFeatured?: boolean;
+    subscriptionActive?: boolean;
+  }
+): Promise<void> {
+  const path = `shops/${shopId}`;
+  try {
+    const cleanPatch: Record<string, unknown> = { updatedAt: serverTimestamp() };
+    if (typeof patch.isPromoted === 'boolean') cleanPatch.isPromoted = patch.isPromoted;
+    if (typeof patch.isFeatured === 'boolean') cleanPatch.isFeatured = patch.isFeatured;
+    if (typeof patch.subscriptionActive === 'boolean') {
+      cleanPatch.subscriptionActive = patch.subscriptionActive;
+    }
+    await updateDoc(doc(db, 'shops', shopId), cleanPatch);
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -985,6 +1043,8 @@ export async function submitRiderRegistration(
     vehicleNumber: string;
     licenseNumber: string;
     area: string;
+    state?: string;
+    city?: string;
     idCardUrl?: string;
     aadhaarNumber?: string;
     aadhaarPhotoUrl?: string;
@@ -1032,10 +1092,20 @@ export async function submitRiderRegistration(
     updatedAt: serverTimestamp(),
   };
 
+  const region = inferStateCity({
+    state: input.state,
+    city: input.city,
+    address: input.area,
+    lat: input.lat ?? REWARI_DEFAULT_COORDS.lat,
+    lng: input.lng ?? REWARI_DEFAULT_COORDS.lng,
+  });
+
   if (isResubmit) {
     batch.update(riderRef, {
       name: clampStr(input.fullName, 100),
       area: clampStr(input.area, 160),
+      state: clampStr(region.state, 80),
+      city: clampStr(region.city, 80),
       vehicle: vehicleDisplay,
       photoUrl: safeProfile,
       isOnline: false,
@@ -1048,6 +1118,8 @@ export async function submitRiderRegistration(
       uid,
       name: clampStr(input.fullName, 100),
       area: clampStr(input.area, 160),
+      state: clampStr(region.state, 80),
+      city: clampStr(region.city, 80),
       vehicle: vehicleDisplay,
       photoUrl: safeProfile,
       isOnline: false,
@@ -2267,4 +2339,96 @@ export async function deleteCoupon(couponId: string): Promise<void> {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
 }
+
+// ------------------------------------------------------------------
+// Pan-India Service Cities (/serviceCities/{state_city})
+// ------------------------------------------------------------------
+export function subscribeServiceCities(
+  onChange: (cities: ServiceCityDoc[]) => void,
+  onError?: (err: unknown) => void
+): Unsubscribe {
+  const q = query(collection(db, 'serviceCities'), limit(300));
+  return onSnapshot(
+    q,
+    (snap) => {
+      onChange(snap.docs.map((d) => ({ ...(d.data() as ServiceCityDoc), key: d.id })));
+    },
+    (error) => {
+      logListenerError(error, OperationType.LIST, 'serviceCities', onError);
+    }
+  );
+}
+
+export async function upsertServiceCityOverride(input: {
+  state: string;
+  city: string;
+  isServiceActive: boolean;
+  totalCustomers: number;
+  approvedShops: number;
+  approvedRiders: number;
+  onlineRiders: number;
+}): Promise<void> {
+  const state = clampStr(normalizeStateName(input.state) || 'Haryana', 80);
+  const city = clampStr(normalizeCityName(input.city) || 'Rewari', 80);
+  const key = buildServiceCityKey(state, city);
+  const path = `serviceCities/${key}`;
+  try {
+    await setDoc(doc(db, 'serviceCities', key), {
+      key,
+      state,
+      city,
+      isServiceActive: Boolean(input.isServiceActive),
+      totalCustomers: Math.max(0, Math.round(Number(input.totalCustomers) || 0)),
+      approvedShops: Math.max(0, Math.round(Number(input.approvedShops) || 0)),
+      approvedRiders: Math.max(0, Math.round(Number(input.approvedRiders) || 0)),
+      onlineRiders: Math.max(0, Math.round(Number(input.onlineRiders) || 0)),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function syncAllServiceCities(
+  cities: Array<{
+    state: string;
+    city: string;
+    isServiceActive: boolean;
+    totalCustomers: number;
+    approvedShops: number;
+    approvedRiders: number;
+    onlineRiders: number;
+  }>
+): Promise<number> {
+  const batchSize = 400;
+  let synced = 0;
+  for (let i = 0; i < cities.length; i += batchSize) {
+    const chunk = cities.slice(i, i + batchSize);
+    const batch = writeBatch(db);
+    for (const item of chunk) {
+      const state = clampStr(normalizeStateName(item.state) || 'Haryana', 80);
+      const city = clampStr(normalizeCityName(item.city) || 'Rewari', 80);
+      const key = buildServiceCityKey(state, city);
+      batch.set(doc(db, 'serviceCities', key), {
+        key,
+        state,
+        city,
+        isServiceActive: Boolean(item.isServiceActive),
+        totalCustomers: Math.max(0, Math.round(Number(item.totalCustomers) || 0)),
+        approvedShops: Math.max(0, Math.round(Number(item.approvedShops) || 0)),
+        approvedRiders: Math.max(0, Math.round(Number(item.approvedRiders) || 0)),
+        onlineRiders: Math.max(0, Math.round(Number(item.onlineRiders) || 0)),
+        updatedAt: serverTimestamp(),
+      });
+      synced += 1;
+    }
+    try {
+      await batch.commit();
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, 'serviceCities');
+    }
+  }
+  return synced;
+}
+
 

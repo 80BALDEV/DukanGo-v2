@@ -3,11 +3,14 @@ import { createPortal } from 'react-dom';
 import L from 'leaflet';
 import { Crosshair, Loader2, MapPin, X } from 'lucide-react';
 import { REWARI_DEFAULT_COORDS } from '../constants/categories';
+import { reverseGeocodeWithRegion } from '../utils/location';
 
 export interface PickedLocation {
   lat: number;
   lng: number;
   address: string;
+  state?: string;
+  city?: string;
 }
 
 interface LocationPickerModalProps {
@@ -19,20 +22,6 @@ interface LocationPickerModalProps {
   subtitle?: string;
   onConfirm: (loc: PickedLocation) => void;
   onClose: () => void;
-}
-
-async function reverseGeocode(lat: number, lng: number): Promise<string> {
-  try {
-    const res = await fetch(
-      `https://nominatim.openstreetmap.org/reverse?format=json&lat=${lat}&lon=${lng}&zoom=18&addressdetails=1`,
-      { headers: { Accept: 'application/json' } }
-    );
-    if (!res.ok) return '';
-    const data = (await res.json()) as { display_name?: string };
-    return data.display_name || '';
-  } catch {
-    return '';
-  }
 }
 
 export const LocationPickerModal: React.FC<LocationPickerModalProps> = ({
@@ -61,6 +50,8 @@ export const LocationPickerModal: React.FC<LocationPickerModalProps> = ({
   const [lat, setLat] = useState(startLat);
   const [lng, setLng] = useState(startLng);
   const [address, setAddress] = useState(initialAddress);
+  const [pickedState, setPickedState] = useState('');
+  const [pickedCity, setPickedCity] = useState('');
   const [geocoding, setGeocoding] = useState(false);
   const [detecting, setDetecting] = useState(false);
   const [gpsError, setGpsError] = useState('');
@@ -70,6 +61,8 @@ export const LocationPickerModal: React.FC<LocationPickerModalProps> = ({
     setLat(startLat);
     setLng(startLng);
     setAddress(initialAddress);
+    setPickedState('');
+    setPickedCity('');
     setGpsError('');
   }, [open, startLat, startLng, initialAddress]);
 
@@ -84,9 +77,11 @@ export const LocationPickerModal: React.FC<LocationPickerModalProps> = ({
     }
     if (fetchAddr) {
       setGeocoding(true);
-      void reverseGeocode(nextLat, nextLng)
+      void reverseGeocodeWithRegion(nextLat, nextLng)
         .then((resolved) => {
-          if (resolved) setAddress(resolved);
+          if (resolved.address) setAddress(resolved.address);
+          if (resolved.state) setPickedState(resolved.state);
+          if (resolved.city) setPickedCity(resolved.city);
         })
         .finally(() => setGeocoding(false));
     }
@@ -231,16 +226,21 @@ export const LocationPickerModal: React.FC<LocationPickerModalProps> = ({
               type="text"
               value={address}
               onChange={(e) => setAddress(e.target.value)}
-              placeholder="House no., street, landmark, Rewari"
-              className="min-h-[44px] w-full rounded-xl border border-neutral-300 bg-white px-3.5 text-sm font-medium text-neutral-900 focus:border-orange-500 focus:outline-none dark:border-white/15 dark:bg-neutral-800 dark:text-white"
+              placeholder="House no., street, landmark, city, state"
+              className="min-h-[44px] w-full rounded-xl border border-neutral-300 bg-white px-3.5 text-sm font-medium text-neutral-900 focus:border-orange-500 focus:outline-none dark:border-white/15 dark:bg-zinc-900 dark:text-zinc-100 dark:placeholder:text-zinc-500"
             />
+            {(pickedCity || pickedState) && (
+              <p className="mt-1.5 text-[11px] font-semibold text-emerald-700 dark:text-emerald-400">
+                Detected region: {[pickedCity, pickedState].filter(Boolean).join(', ')}
+              </p>
+            )}
           </div>
 
           <div className="flex gap-2.5">
             <button
               type="button"
               onClick={onClose}
-              className="min-h-[44px] rounded-xl border border-neutral-200 px-4 text-xs font-bold text-neutral-700 hover:bg-neutral-50 dark:border-white/15 dark:text-neutral-200 dark:hover:bg-neutral-800 cursor-pointer"
+              className="min-h-[44px] rounded-xl border border-neutral-200 px-4 text-xs font-bold text-neutral-700 hover:bg-neutral-50 dark:border-white/15 dark:text-zinc-200 dark:hover:bg-white/10 cursor-pointer"
             >
               Cancel
             </button>
@@ -251,9 +251,11 @@ export const LocationPickerModal: React.FC<LocationPickerModalProps> = ({
                   lat,
                   lng,
                   address: address.trim() || `${lat.toFixed(5)}, ${lng.toFixed(5)}`,
+                  ...(pickedState ? { state: pickedState } : {}),
+                  ...(pickedCity ? { city: pickedCity } : {}),
                 })
               }
-              className="flex-1 min-h-[44px] rounded-xl bg-neutral-950 text-xs font-bold text-white hover:bg-neutral-800 dark:bg-orange-600 dark:hover:bg-orange-700 cursor-pointer"
+              className="flex-1 min-h-[44px] rounded-xl bg-neutral-950 text-xs font-bold text-white hover:bg-neutral-800 dark:bg-orange-600 dark:hover:bg-orange-500 cursor-pointer"
             >
               Confirm Exact Location
             </button>

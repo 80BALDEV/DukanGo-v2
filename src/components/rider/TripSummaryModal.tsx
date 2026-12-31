@@ -46,8 +46,8 @@ export const TripSummaryModal: React.FC<TripSummaryModalProps> = ({
       aria-modal="true"
       aria-labelledby="trip-summary-title"
     >
-      <div className="dg-slide-up w-full max-w-md max-h-[calc(100dvh-2rem-env(safe-area-inset-top,0px)-env(safe-area-inset-bottom,0px))] overflow-y-auto rounded-3xl bg-white shadow-2xl touch-auto">
-        <div className={`p-5 sm:p-6 text-white ${isReturn ? 'bg-rose-700' : 'bg-neutral-950'}`}>
+      <div className="dg-slide-up w-full max-w-md max-h-[calc(100dvh-2rem-env(safe-area-inset-top,0px)-env(safe-area-inset-bottom,0px))] overflow-y-auto rounded-3xl bg-white dark:bg-[#161b19] dark:border dark:border-white/10 shadow-2xl touch-auto">
+        <div className={`p-5 sm:p-6 text-white ${isReturn ? 'bg-rose-700' : 'bg-neutral-950 dark:bg-[#0a0d0c]'}`}>
           <div className="flex items-center gap-2">
             {isReturn ? (
               <RotateCcw className="h-5 w-5 text-rose-200" />
@@ -66,57 +66,57 @@ export const TripSummaryModal: React.FC<TripSummaryModalProps> = ({
           </p>
         </div>
 
-        <div className="grid grid-cols-2 divide-x divide-neutral-200 border-b border-neutral-200 bg-neutral-50">
+        <div className="grid grid-cols-2 divide-x divide-neutral-200 dark:divide-white/10 border-b border-neutral-200 dark:border-white/10 bg-neutral-50 dark:bg-[#0f1412]">
           <div className="p-4 text-center">
-            <div className="flex items-center justify-center gap-1.5 text-xs font-medium text-neutral-500">
+            <div className="flex items-center justify-center gap-1.5 text-xs font-medium text-neutral-500 dark:text-zinc-400">
               <Route className="h-3.5 w-3.5" />
               <span>Total Distance</span>
             </div>
-            <p className="mt-1 font-mono text-xl font-extrabold text-neutral-950 tabular-nums">
+            <p className="mt-1 font-mono text-xl font-extrabold text-neutral-950 dark:text-zinc-100 tabular-nums">
               {b.totalDistanceKm} km
             </p>
           </div>
           <div className="p-4 text-center">
-            <div className="flex items-center justify-center gap-1.5 text-xs font-medium text-neutral-500">
+            <div className="flex items-center justify-center gap-1.5 text-xs font-medium text-neutral-500 dark:text-zinc-400">
               <Clock className="h-3.5 w-3.5" />
               <span>Total Time Taken</span>
             </div>
-            <p className="mt-1 font-mono text-xl font-extrabold text-neutral-950 tabular-nums">
+            <p className="mt-1 font-mono text-xl font-extrabold text-neutral-950 dark:text-zinc-100 tabular-nums">
               {b.durationMinutes} min
             </p>
           </div>
         </div>
 
         <div className="p-5 sm:p-6 space-y-3">
-          <h3 className="text-sm font-bold text-neutral-950">Earning Breakdown</h3>
+          <h3 className="text-sm font-bold text-neutral-950 dark:text-zinc-100">Earning Breakdown</h3>
           <div className="space-y-2.5 text-sm">
             {useMasterSplit ? (
-              <div className="flex items-center justify-between text-neutral-700">
+              <div className="flex items-center justify-between text-neutral-700 dark:text-zinc-300">
                 <span>Delivery Payout ({order.distanceKm} km)</span>
-                <span className="font-mono font-semibold text-neutral-950 tabular-nums">
+                <span className="font-mono font-semibold text-neutral-950 dark:text-zinc-100 tabular-nums">
                   {formatINR(deliveryBase)}
                 </span>
               </div>
             ) : (
               <>
-                <div className="flex items-center justify-between text-neutral-700">
+                <div className="flex items-center justify-between text-neutral-700 dark:text-zinc-300">
                   <span>Base Pay (first {rateCard.BASE_DISTANCE_KM} km)</span>
-                  <span className="font-mono font-semibold text-neutral-950 tabular-nums">
+                  <span className="font-mono font-semibold text-neutral-950 dark:text-zinc-100 tabular-nums">
                     {formatINR(b.basePay)}
                   </span>
                 </div>
-                <div className="flex items-center justify-between text-neutral-700">
+                <div className="flex items-center justify-between text-neutral-700 dark:text-zinc-300">
                   <span>
                     Distance Pay ({b.extraDistanceKm} km × ₹{rateCard.PER_KM_RATE})
                   </span>
-                  <span className="font-mono font-semibold text-neutral-950 tabular-nums">
+                  <span className="font-mono font-semibold text-neutral-950 dark:text-zinc-100 tabular-nums">
                     {formatINR(b.distancePay)}
                   </span>
                 </div>
               </>
             )}
             {pickupBonus > 0 && (
-              <div className="flex items-center justify-between text-orange-800">
+              <div className="flex items-center justify-between text-orange-800 dark:text-orange-300">
                 <span>Pickup Bonus</span>
                 <span className="font-mono font-semibold tabular-nums">
                   +{formatINR(pickupBonus)}
@@ -124,7 +124,7 @@ export const TripSummaryModal: React.FC<TripSummaryModalProps> = ({
               </div>
             )}
             {rainSurge > 0 && (
-              <div className="flex items-center justify-between text-sky-800">
+              <div className="flex items-center justify-between text-sky-800 dark:text-sky-300">
                 <span>Rain / Weather Surge</span>
                 <span className="font-mono font-semibold tabular-nums">
                   +{formatINR(rainSurge)}
@@ -132,7 +132,7 @@ export const TripSummaryModal: React.FC<TripSummaryModalProps> = ({
               </div>
             )}
             {isReturn && b.returnPay > 0 && (
-              <div className="flex items-center justify-between text-rose-800">
+              <div className="flex items-center justify-between text-rose-800 dark:text-rose-300">
                 <span>
                   Return Pay ({b.returnDistanceKm} km × ₹{rateCard.RETURN_PER_KM_RATE})
                 </span>
@@ -141,14 +141,14 @@ export const TripSummaryModal: React.FC<TripSummaryModalProps> = ({
                 </span>
               </div>
             )}
-            <div className="flex items-center justify-between border-t border-neutral-200 pt-3 text-base font-extrabold text-neutral-950">
+            <div className="flex items-center justify-between border-t border-neutral-200 dark:border-white/10 pt-3 text-base font-extrabold text-neutral-950 dark:text-zinc-100">
               <span>Total Earning</span>
-              <span className="font-mono text-emerald-700 tabular-nums">
+              <span className="font-mono text-emerald-700 dark:text-emerald-400 tabular-nums">
                 {formatINR(headlineEarning)}
               </span>
             </div>
             {order.paymentMode === 'COD' && !isReturn && (
-              <p className="rounded-xl bg-amber-50 border border-amber-200 px-3 py-2 text-xs font-semibold text-amber-900">
+              <p className="rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-700/60 px-3 py-2 text-xs font-semibold text-amber-900 dark:text-amber-200">
                 COD Order: +{formatINR(headlineEarning)} credited, -{formatINR(order.subtotal)} item bill deducted from Pocket.
               </p>
             )}

@@ -19,9 +19,22 @@
     <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+    <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;600;700&family=Noto+Sans+Arabic:wght@400;600;700&family=Noto+Sans+Bengali:wght@400;600;700&family=Noto+Sans+Devanagari:wght@400;600;700&family=Noto+Sans+Gujarati:wght@400;600;700&family=Noto+Sans+Gurmukhi:wght@400;600;700&family=Noto+Sans+Kannada:wght@400;600;700&family=Noto+Sans+Malayalam:wght@400;600;700&family=Noto+Sans+Oriya:wght@400;600;700&family=Noto+Sans+Tamil:wght@400;600;700&family=Noto+Sans+Telugu:wght@400;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script>
+      try {
+        if (localStorage.getItem('dukango_app_theme') === 'dark') {
+          document.documentElement.classList.add('dark');
+        }
+        var savedLang = localStorage.getItem('dukango_lang');
+        if (savedLang) {
+          document.documentElement.lang = savedLang;
+          document.documentElement.dir = savedLang === 'ur' ? 'rtl' : 'ltr';
+          document.documentElement.dataset.lang = savedLang;
+        }
+      } catch (e) {}
+    </script>
   </head>
-  <body class="bg-white text-neutral-950 antialiased selection:bg-orange-100 selection:text-orange-900">
+  <body class="bg-white text-neutral-950 dark:bg-[#0d1110] dark:text-zinc-100 antialiased selection:bg-orange-100 selection:text-orange-900 dark:selection:bg-orange-900/40 dark:selection:text-orange-200">
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

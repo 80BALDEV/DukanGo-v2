@@ -9,6 +9,8 @@ import { COD_DISABLED_THRESHOLD } from '../../utils/distanceFee';
 import { calcDistanceKm, formatINR } from '../../utils/format';
 import { calculateOrderSplit } from '../../utils/orderSplit';
 import { SimulatedQR } from '../SimulatedQR';
+import { useLanguage } from '../../i18n/LanguageContext';
+import { getCategoryLabel } from '../../i18n/translations';
 
 interface CustomerCheckoutProps {
   cart: CartItem[];
@@ -16,6 +18,7 @@ interface CustomerCheckoutProps {
   profile: CustomerProfileDoc;
   rateCard: RateCardConfig;
   activeCoupons?: CouponDoc[];
+  serviceUnavailableReason?: string | null;
   onUpdateQty: (cartKey: string, delta: number) => void;
   onClearCart: () => void;
   onOrderPlaced: (order: OrderDoc) => void;
@@ -28,12 +31,14 @@ export const CustomerCheckout: React.FC<CustomerCheckoutProps> = ({
   profile,
   rateCard,
   activeCoupons = [],
+  serviceUnavailableReason = null,
   onUpdateQty,
   onClearCart,
   onOrderPlaced,
   onBrowseShops,
 }) => {
   const { notify } = useToast();
+  const { t } = useLanguage();
   const [paymentMode, setPaymentMode] = useState<PaymentMode>('UPI');
   const [upiId, setUpiId] = useState('');
   const [isPaymentConfirmed, setIsPaymentConfirmed] = useState(false);
@@ -90,24 +95,29 @@ export const CustomerCheckout: React.FC<CustomerCheckoutProps> = ({
 
   const total = Math.max(1, split.customerTotal - couponDiscount);
   const isCod = paymentMode === 'COD';
-  const canSubmit = (isCod || isPaymentConfirmed) && !submitting && Boolean(cartShop?.isOpen) && !split.minOrderBlocked;
+  const canSubmit =
+    (isCod || isPaymentConfirmed) &&
+    !submitting &&
+    Boolean(cartShop?.isOpen) &&
+    !split.minOrderBlocked &&
+    !serviceUnavailableReason;
 
   if (cart.length === 0 || !cartShop) {
     return (
       <div className="dg-fade-up mx-auto max-w-md py-16 text-center">
-        <div className="dg-float mx-auto flex h-16 w-16 items-center justify-center rounded-2xl bg-orange-50 text-orange-600 shadow-sm">
+        <div className="dg-float mx-auto flex h-16 w-16 items-center justify-center rounded-2xl bg-orange-50 text-orange-600 shadow-sm dark:bg-orange-500/15 dark:text-orange-400">
           <ShoppingCart className="h-7 w-7" />
         </div>
-        <h2 className="mt-4 text-xl font-bold text-neutral-950">Your cart is empty</h2>
-        <p className="mt-1.5 text-sm text-neutral-600">
-          Add fresh groceries, garments, handloom, essentials, or food from Rewari shops.
+        <h2 className="mt-4 text-xl font-bold text-neutral-950 dark:text-zinc-100">{t('cart.emptyTitle')}</h2>
+        <p className="mt-1.5 text-sm text-neutral-600 dark:text-zinc-400">
+          {t('cart.emptyDesc')}
         </p>
         <button
           type="button"
           onClick={onBrowseShops}
           className="mt-6 min-h-[48px] rounded-2xl bg-gradient-to-r from-[#ff7a3d] to-[#ff5a1f] px-6 text-sm font-bold text-white shadow-lg shadow-[#ff5a1f]/25 transition-all hover:brightness-105 active:scale-[0.97] cursor-pointer"
         >
-          Browse Nearby Shops
+          {t('cart.browseShops')}
         </button>
       </div>
     );
@@ -128,6 +138,10 @@ export const CustomerCheckout: React.FC<CustomerCheckoutProps> = ({
   const handlePlaceOrder = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!canSubmit) return;
+    if (serviceUnavailableReason) {
+      notify(serviceUnavailableReason, 'error');
+      return;
+    }
     if (!cartShop.isOpen) {
       notify(`${cartShop.name} just closed and cannot accept new orders right now.`, 'error');
       return;
@@ -211,30 +225,35 @@ export const CustomerCheckout: React.FC<CustomerCheckoutProps> = ({
   return (
     <form onSubmit={handlePlaceOrder} className="dg-fade-up grid grid-cols-1 gap-6 pb-10 lg:grid-cols-12">
       <div className="space-y-5 lg:col-span-7">
-        <div className="rounded-3xl border border-neutral-200 bg-white/95 backdrop-blur-md p-5 shadow-sm sm:p-6">
+        <div className="rounded-3xl border border-neutral-200 bg-white/95 backdrop-blur-md p-5 shadow-sm sm:p-6 dark:border-white/10 dark:bg-[#161b19]">
           <div className="flex items-start justify-between gap-3">
             <div>
-              <p className="text-xs font-semibold text-orange-700">{cartShop.category}</p>
-              <h2 className="text-xl font-extrabold text-neutral-950">{cartShop.name}</h2>
-              <p className="text-xs text-neutral-500">
+              <p className="text-xs font-semibold text-orange-700 dark:text-orange-400">{getCategoryLabel(t, cartShop.category)}</p>
+              <h2 className="text-xl font-extrabold text-neutral-950 dark:text-white">{cartShop.name}</h2>
+              <p className="text-xs text-neutral-500 dark:text-zinc-400">
                 {cartShop.address} · {split.dropDistanceKm} km · {cartShop.etaMinutes || '20–30 min'}
               </p>
             </div>
             <button
               type="button"
               onClick={onClearCart}
-              className="inline-flex min-h-[38px] items-center gap-1 rounded-xl px-2.5 text-xs font-semibold text-neutral-500 hover:bg-neutral-100 hover:text-rose-700 cursor-pointer"
+              className="inline-flex min-h-[38px] items-center gap-1 rounded-xl px-2.5 text-xs font-semibold text-neutral-500 hover:bg-neutral-100 hover:text-rose-700 dark:text-zinc-400 dark:hover:bg-white/10 dark:hover:text-rose-400 cursor-pointer"
             >
-              <span>Clear</span>
+              <span>{t('common.clear')}</span>
             </button>
           </div>
+          {serviceUnavailableReason && (
+            <div className="mt-3 rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-xs font-bold text-amber-900 dark:border-amber-500/30 dark:bg-amber-500/15 dark:text-amber-300">
+              {serviceUnavailableReason}
+            </div>
+          )}
           {!cartShop.isOpen && (
-            <div className="mt-3 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-bold text-rose-800">
-              This shop just closed. Please clear cart or choose another open shop.
+            <div className="mt-3 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-bold text-rose-800 dark:border-rose-500/30 dark:bg-rose-500/15 dark:text-rose-300">
+              {t('cart.shopClosedBanner')}
             </div>
           )}
 
-          <ul className="mt-4 divide-y divide-neutral-100">
+          <ul className="mt-4 divide-y divide-neutral-100 dark:divide-white/10">
             {cart.map((item) => {
               const cartKey = buildCartItemKey(item.productId, item.variantId);
               const showMrp = typeof item.mrp === 'number' && item.mrp > item.price;
@@ -242,17 +261,17 @@ export const CustomerCheckout: React.FC<CustomerCheckoutProps> = ({
                 <li key={cartKey} className="flex items-center justify-between gap-2 sm:gap-3 py-3.5">
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-1.5">
-                      <p className="text-sm font-semibold text-neutral-950 truncate">{item.name}</p>
+                      <p className="text-sm font-semibold text-neutral-950 dark:text-zinc-100 truncate">{item.name}</p>
                       {item.variantLabel && (
-                        <span className="rounded-md bg-neutral-100 px-1.5 py-0.5 text-[10px] font-bold text-neutral-700">
+                        <span className="rounded-md bg-neutral-100 px-1.5 py-0.5 text-[10px] font-bold text-neutral-700 dark:bg-white/10 dark:text-zinc-200">
                           {item.variantLabel}
                         </span>
                       )}
                     </div>
-                    <p className="text-xs text-neutral-500 font-mono tabular-nums">
+                    <p className="text-xs text-neutral-500 dark:text-zinc-400 font-mono tabular-nums">
                       {formatINR(item.price)}
                       {showMrp && (
-                        <span className="ml-1.5 text-neutral-400 line-through">
+                        <span className="ml-1.5 text-neutral-400 dark:text-zinc-500 line-through">
                           {formatINR(item.mrp!)}
                         </span>
                       )}
@@ -260,19 +279,19 @@ export const CustomerCheckout: React.FC<CustomerCheckoutProps> = ({
                     </p>
                   </div>
                   <div className="flex items-center gap-2 sm:gap-3 shrink-0">
-                    <div className="flex items-center rounded-xl border border-neutral-200 bg-neutral-50">
+                    <div className="flex items-center rounded-xl border border-neutral-200 bg-neutral-50 dark:border-white/15 dark:bg-zinc-900">
                       <button
                         type="button"
                         onClick={() => {
                           if (!isCod) setIsPaymentConfirmed(false);
                           onUpdateQty(cartKey, -1);
                         }}
-                        className="flex h-9 w-9 sm:h-10 sm:w-10 items-center justify-center text-neutral-800 hover:bg-neutral-200 rounded-l-xl font-bold cursor-pointer"
+                        className="flex h-9 w-9 sm:h-10 sm:w-10 items-center justify-center text-neutral-800 hover:bg-neutral-200 dark:text-zinc-200 dark:hover:bg-white/10 rounded-l-xl font-bold cursor-pointer"
                         aria-label={`Decrease ${item.name}`}
                       >
                         −
                       </button>
-                      <span className="w-6 sm:w-7 text-center font-mono text-sm font-bold tabular-nums">
+                      <span className="w-6 sm:w-7 text-center font-mono text-sm font-bold text-neutral-950 dark:text-white tabular-nums">
                         {item.quantity}
                       </span>
                       <button
@@ -281,13 +300,13 @@ export const CustomerCheckout: React.FC<CustomerCheckoutProps> = ({
                           if (!isCod) setIsPaymentConfirmed(false);
                           onUpdateQty(cartKey, 1);
                         }}
-                        className="flex h-9 w-9 sm:h-10 sm:w-10 items-center justify-center text-neutral-800 hover:bg-neutral-200 rounded-r-xl font-bold cursor-pointer"
+                        className="flex h-9 w-9 sm:h-10 sm:w-10 items-center justify-center text-neutral-800 hover:bg-neutral-200 dark:text-zinc-200 dark:hover:bg-white/10 rounded-r-xl font-bold cursor-pointer"
                         aria-label={`Increase ${item.name}`}
                       >
                         +
                       </button>
                     </div>
-                    <span className="w-14 sm:w-16 text-right font-mono text-xs sm:text-sm font-bold text-neutral-950 tabular-nums">
+                    <span className="w-14 sm:w-16 text-right font-mono text-xs sm:text-sm font-bold text-neutral-950 dark:text-white tabular-nums">
                       {formatINR(item.price * item.quantity)}
                     </span>
                   </div>
@@ -297,22 +316,22 @@ export const CustomerCheckout: React.FC<CustomerCheckoutProps> = ({
           </ul>
         </div>
 
-        <div className="rounded-3xl border border-neutral-200 bg-white p-5 sm:p-6">
-          <h3 className="text-base font-bold text-neutral-950">Delivery Details</h3>
+        <div className="rounded-3xl border border-neutral-200 bg-white p-5 sm:p-6 dark:border-white/10 dark:bg-[#161b19]">
+          <h3 className="text-base font-bold text-neutral-950 dark:text-white">{t('checkout.deliveryDetails')}</h3>
           <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
             <label className="block">
-              <span className="text-xs font-medium text-neutral-600">Full Name</span>
+              <span className="text-xs font-medium text-neutral-600 dark:text-zinc-400">{t('checkout.fullName')}</span>
               <input
                 type="text"
                 required
                 maxLength={100}
                 value={customerName}
                 onChange={(e) => setCustomerName(e.target.value)}
-                className="mt-1 min-h-[44px] w-full rounded-xl border border-neutral-300 bg-white px-3.5 text-base sm:text-sm text-neutral-950 focus:border-neutral-950 focus:outline-none"
+                className="mt-1 min-h-[44px] w-full rounded-xl border border-neutral-300 bg-white px-3.5 text-base sm:text-sm text-neutral-950 focus:border-neutral-950 focus:outline-none dark:border-white/15 dark:bg-zinc-900 dark:text-zinc-100 dark:focus:border-orange-500"
               />
             </label>
             <label className="block">
-              <span className="text-xs font-medium text-neutral-600">Phone Number</span>
+              <span className="text-xs font-medium text-neutral-600 dark:text-zinc-400">{t('checkout.phoneNumber')}</span>
               <input
                 type="tel"
                 required
@@ -320,11 +339,13 @@ export const CustomerCheckout: React.FC<CustomerCheckoutProps> = ({
                 maxLength={24}
                 value={customerPhone}
                 onChange={(e) => setCustomerPhone(e.target.value)}
-                className="mt-1 min-h-[44px] w-full rounded-xl border border-neutral-300 bg-white px-3.5 text-base sm:text-sm text-neutral-950 focus:border-neutral-950 focus:outline-none"
+                className="mt-1 min-h-[44px] w-full rounded-xl border border-neutral-300 bg-white px-3.5 text-base sm:text-sm text-neutral-950 focus:border-neutral-950 focus:outline-none dark:border-white/15 dark:bg-zinc-900 dark:text-zinc-100 dark:focus:border-orange-500"
               />
             </label>
             <label className="block sm:col-span-2">
-              <span className="text-xs font-medium text-neutral-600">Rewari Delivery Address</span>
+              <span className="text-xs font-medium text-neutral-600 dark:text-zinc-400">
+                {t('checkout.deliveryAddress')} ({profile.city || 'Your City'}, {profile.state || 'India'})
+              </span>
               <textarea
                 rows={2}
                 required
@@ -332,7 +353,7 @@ export const CustomerCheckout: React.FC<CustomerCheckoutProps> = ({
                 maxLength={300}
                 value={deliveryAddress}
                 onChange={(e) => setDeliveryAddress(e.target.value)}
-                className="mt-1 w-full rounded-xl border border-neutral-300 bg-white px-3.5 py-2.5 text-base sm:text-sm text-neutral-950 focus:border-neutral-950 focus:outline-none"
+                className="mt-1 w-full rounded-xl border border-neutral-300 bg-white px-3.5 py-2.5 text-base sm:text-sm text-neutral-950 focus:border-neutral-950 focus:outline-none dark:border-white/15 dark:bg-zinc-900 dark:text-zinc-100 dark:focus:border-orange-500"
               />
             </label>
           </div>
@@ -340,28 +361,28 @@ export const CustomerCheckout: React.FC<CustomerCheckoutProps> = ({
       </div>
 
       <div className="space-y-5 lg:col-span-5">
-        <div className="rounded-3xl border border-neutral-200 bg-white p-5 sm:p-6">
+        <div className="rounded-3xl border border-neutral-200 bg-white p-5 sm:p-6 dark:border-white/10 dark:bg-[#161b19]">
           <div className="flex items-start justify-between gap-2">
             <div>
-              <h3 className="text-base font-bold text-neutral-950">Payment Method</h3>
-              <p className="mt-0.5 text-xs text-neutral-600">
+              <h3 className="text-base font-bold text-neutral-950 dark:text-white">{t('checkout.paymentMethod')}</h3>
+              <p className="mt-0.5 text-xs text-neutral-600 dark:text-zinc-400">
                 Shop bill &amp; delivery charges are itemized separately on your receipt.
               </p>
             </div>
-            <span className="text-xs font-bold text-emerald-700 whitespace-nowrap shrink-0">
-              Exact Split
+            <span className="text-xs font-bold text-emerald-700 dark:text-emerald-400 whitespace-nowrap shrink-0">
+              {t('checkout.exactSplit')}
             </span>
           </div>
 
           <div className="mt-4 grid grid-cols-3 gap-2">
             {(
               [
-                { id: 'UPI', label: 'UPI', sub: 'GPay / PhonePe', icon: Smartphone, disabled: false },
-                { id: 'QR', label: 'Scan QR', sub: 'Instant QR', icon: QrCode, disabled: false },
+                { id: 'UPI', label: t('checkout.upi'), sub: 'GPay / PhonePe', icon: Smartphone, disabled: false },
+                { id: 'QR', label: t('checkout.scanQr'), sub: 'Instant QR', icon: QrCode, disabled: false },
                 {
                   id: 'COD',
-                  label: 'COD',
-                  sub: split.codAllowed ? 'Pay on Drop' : 'Online ≥₹1.5k',
+                  label: t('checkout.cod'),
+                  sub: split.codAllowed ? t('checkout.payOnDrop') : 'Online ≥₹1.5k',
                   icon: Banknote,
                   disabled: !split.codAllowed,
                 },
@@ -376,21 +397,21 @@ export const CustomerCheckout: React.FC<CustomerCheckoutProps> = ({
                   onClick={() => handleModeChange(id)}
                   className={`flex min-h-[60px] flex-col justify-center rounded-2xl border px-2.5 py-2 text-left transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
                     selected
-                      ? 'border-neutral-950 bg-neutral-950 text-white'
-                      : 'border-neutral-200 bg-white text-neutral-900 hover:bg-neutral-50'
+                      ? 'border-neutral-950 bg-neutral-950 text-white dark:border-orange-500 dark:bg-orange-600'
+                      : 'border-neutral-200 bg-white text-neutral-900 hover:bg-neutral-50 dark:border-white/15 dark:bg-zinc-900 dark:text-zinc-100 dark:hover:bg-white/5'
                   }`}
                 >
                   <div className="flex items-center gap-1.5">
                     <Icon
                       className={`h-3.5 w-3.5 shrink-0 ${
-                        selected ? 'text-orange-400' : 'text-neutral-600'
+                        selected ? 'text-orange-400 dark:text-white' : 'text-neutral-600 dark:text-zinc-400'
                       }`}
                     />
                     <span className="text-xs font-bold">{label}</span>
                   </div>
                   <p
                     className={`mt-0.5 text-[10px] truncate ${
-                      selected ? 'text-neutral-300' : 'text-neutral-500'
+                      selected ? 'text-neutral-300 dark:text-orange-100' : 'text-neutral-500 dark:text-zinc-400'
                     }`}
                   >
                     {sub}
@@ -401,7 +422,7 @@ export const CustomerCheckout: React.FC<CustomerCheckoutProps> = ({
           </div>
 
           {!split.codAllowed && (
-            <p className="mt-3 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-[11px] font-semibold text-amber-950">
+            <p className="mt-3 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-[11px] font-semibold text-amber-950 dark:border-amber-500/30 dark:bg-amber-500/15 dark:text-amber-300">
               Online Payment required: Cash on Delivery is disabled for orders with item subtotal of{' '}
               {formatINR(COD_DISABLED_THRESHOLD)} or above.
             </p>
@@ -410,7 +431,7 @@ export const CustomerCheckout: React.FC<CustomerCheckoutProps> = ({
           {paymentMode === 'UPI' && (
             <div className="mt-4 space-y-3">
               <label className="block">
-                <span className="text-xs font-medium text-neutral-600">Your UPI ID</span>
+                <span className="text-xs font-medium text-neutral-600 dark:text-zinc-400">Your UPI ID</span>
                 <input
                   type="text"
                   required
@@ -420,43 +441,43 @@ export const CustomerCheckout: React.FC<CustomerCheckoutProps> = ({
                     setIsPaymentConfirmed(false);
                   }}
                   placeholder="name@okaxis"
-                  className="mt-1 min-h-[44px] w-full rounded-xl border border-neutral-300 px-3.5 font-mono text-base sm:text-sm focus:border-neutral-950 focus:outline-none"
+                  className="mt-1 min-h-[44px] w-full rounded-xl border border-neutral-300 bg-white px-3.5 font-mono text-base sm:text-sm text-neutral-950 focus:border-neutral-950 focus:outline-none dark:border-white/15 dark:bg-zinc-900 dark:text-zinc-100 dark:focus:border-orange-500"
                 />
               </label>
             </div>
           )}
 
           {paymentMode === 'QR' && (
-            <div className="mt-4 flex flex-col items-center rounded-2xl bg-neutral-50 py-5">
+            <div className="mt-4 flex flex-col items-center rounded-2xl bg-neutral-50 py-5 dark:bg-zinc-900/70">
               <SimulatedQR
                 value={`upi://pay?pa=${encodeURIComponent(cartShop.upiId)}&pn=${encodeURIComponent(cartShop.name)}&am=${total.toFixed(2)}&cu=INR&tn=${encodeURIComponent('DukanGo-' + cartShop.name.slice(0, 12))}`}
                 size={168}
                 label={cartShop.upiId}
               />
-              <p className="mt-3 text-center text-xs text-neutral-600 px-3">
-                Item Subtotal locked: <strong className="font-mono text-neutral-950">{formatINR(cartSubtotal)}</strong> · Total Payable: <strong className="font-mono text-neutral-950">{formatINR(total)}</strong>
+              <p className="mt-3 text-center text-xs text-neutral-600 dark:text-zinc-400 px-3">
+                Item Subtotal locked: <strong className="font-mono text-neutral-950 dark:text-white">{formatINR(cartSubtotal)}</strong> · Total Payable: <strong className="font-mono text-neutral-950 dark:text-white">{formatINR(total)}</strong>
               </p>
             </div>
           )}
 
           {paymentMode === 'COD' && (
-            <div className="mt-4 rounded-2xl border border-emerald-200 bg-emerald-50 p-3.5 text-xs text-emerald-950">
+            <div className="mt-4 rounded-2xl border border-emerald-200 bg-emerald-50 p-3.5 text-xs text-emerald-950 dark:border-emerald-500/30 dark:bg-emerald-500/15 dark:text-emerald-200">
               <p className="font-bold">Cash on Delivery Selected</p>
-              <p className="mt-0.5 text-emerald-800">
+              <p className="mt-0.5 text-emerald-800 dark:text-emerald-300">
                 Pay exact {formatINR(total)} when your order arrives &amp; share the 4-digit Drop OTP with the rider.
               </p>
             </div>
           )}
 
           {!isCod && (
-            <div className="mt-4 border-t border-neutral-100 pt-4">
+            <div className="mt-4 border-t border-neutral-100 dark:border-white/10 pt-4">
               {isPaymentConfirmed ? (
-                <div className="dg-pop flex items-center justify-between gap-3 rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-emerald-900">
+                <div className="dg-pop flex items-center justify-between gap-3 rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-emerald-900 dark:border-emerald-500/30 dark:bg-emerald-500/15 dark:text-emerald-200">
                   <div className="flex items-center gap-2">
-                    <CheckCircle2 className="h-5 w-5 shrink-0 text-emerald-700" />
+                    <CheckCircle2 className="h-5 w-5 shrink-0 text-emerald-700 dark:text-emerald-400" />
                     <div>
                       <p className="text-sm font-bold">Paid (Prepaid)</p>
-                      <p className="text-xs text-emerald-800">
+                      <p className="text-xs text-emerald-800 dark:text-emerald-300">
                         {formatINR(total)} confirmed via {paymentMode}
                       </p>
                     </div>
@@ -464,7 +485,7 @@ export const CustomerCheckout: React.FC<CustomerCheckoutProps> = ({
                   <button
                     type="button"
                     onClick={() => setIsPaymentConfirmed(false)}
-                    className="text-xs font-semibold text-emerald-800 underline cursor-pointer"
+                    className="text-xs font-semibold text-emerald-800 dark:text-emerald-300 underline cursor-pointer"
                   >
                     Change
                   </button>
@@ -482,7 +503,7 @@ export const CustomerCheckout: React.FC<CustomerCheckoutProps> = ({
                     }
                     setIsPaymentConfirmed(true);
                   }}
-                  className="flex min-h-[48px] w-full items-center justify-center rounded-2xl border-2 border-neutral-950 bg-white text-sm font-bold text-neutral-950 transition-all hover:bg-neutral-950 hover:text-white active:scale-[0.97] cursor-pointer"
+                  className="flex min-h-[48px] w-full items-center justify-center rounded-2xl border-2 border-neutral-950 bg-white text-sm font-bold text-neutral-950 transition-all hover:bg-neutral-950 hover:text-white active:scale-[0.97] dark:border-white/25 dark:bg-zinc-900 dark:text-white dark:hover:bg-white dark:hover:text-neutral-950 cursor-pointer"
                 >
                   {paymentMode === 'UPI'
                     ? `Confirm ${formatINR(total)} Paid via UPI`
@@ -494,11 +515,11 @@ export const CustomerCheckout: React.FC<CustomerCheckoutProps> = ({
         </div>
 
         {/* Apply Coupon Card */}
-        <div className="rounded-3xl border border-neutral-200 bg-white p-5 sm:p-6 space-y-3">
+        <div className="rounded-3xl border border-neutral-200 bg-white p-5 sm:p-6 space-y-3 dark:border-white/10 dark:bg-[#161b19]">
           <div className="flex items-center justify-between gap-2">
-            <h3 className="inline-flex items-center gap-2 text-base font-bold text-neutral-950">
-              <Ticket className="h-4 w-4 text-orange-600" />
-              Apply Coupon
+            <h3 className="inline-flex items-center gap-2 text-base font-bold text-neutral-950 dark:text-white">
+              <Ticket className="h-4 w-4 text-orange-600 dark:text-orange-400" />
+              {t('checkout.applyCoupon')}
             </h3>
             {appliedCouponCode && (
               <button
@@ -508,9 +529,9 @@ export const CustomerCheckout: React.FC<CustomerCheckoutProps> = ({
                   setCouponError(null);
                   if (!isCod) setIsPaymentConfirmed(false);
                 }}
-                className="inline-flex items-center gap-1 text-xs font-bold text-rose-700 cursor-pointer"
+                className="inline-flex items-center gap-1 text-xs font-bold text-rose-700 dark:text-rose-400 cursor-pointer"
               >
-                <X className="h-3.5 w-3.5" /> Remove
+                <X className="h-3.5 w-3.5" /> {t('common.remove')}
               </button>
             )}
           </div>
@@ -525,22 +546,22 @@ export const CustomerCheckout: React.FC<CustomerCheckoutProps> = ({
               }}
               placeholder="e.g. REWARI50"
               maxLength={32}
-              className="min-h-[42px] min-w-0 flex-1 rounded-xl border border-neutral-300 px-3.5 font-mono text-sm uppercase focus:border-neutral-950 focus:outline-none"
+              className="min-h-[42px] min-w-0 flex-1 rounded-xl border border-neutral-300 bg-white px-3.5 font-mono text-sm uppercase text-neutral-950 focus:border-neutral-950 focus:outline-none dark:border-white/15 dark:bg-zinc-900 dark:text-zinc-100 dark:focus:border-orange-500"
             />
             <button
               type="button"
               onClick={() => handleApplyCoupon()}
-              className="min-h-[42px] shrink-0 rounded-xl bg-neutral-950 px-4 text-xs font-bold text-white hover:bg-neutral-800 cursor-pointer"
+              className="min-h-[42px] shrink-0 rounded-xl bg-neutral-950 px-4 text-xs font-bold text-white hover:bg-neutral-800 dark:bg-orange-600 dark:hover:bg-orange-500 cursor-pointer"
             >
-              Apply
+              {t('common.apply')}
             </button>
           </div>
 
           {couponError && (
-            <p className="text-xs font-semibold text-rose-700">{couponError}</p>
+            <p className="text-xs font-semibold text-rose-700 dark:text-rose-400">{couponError}</p>
           )}
           {appliedCouponCode && couponDiscount > 0 && (
-            <p className="rounded-xl bg-emerald-50 px-3 py-2 text-xs font-bold text-emerald-800">
+            <p className="rounded-xl bg-emerald-50 px-3 py-2 text-xs font-bold text-emerald-800 dark:bg-emerald-500/15 dark:text-emerald-300">
               {appliedCouponCode} applied — saving {formatINR(couponDiscount)} on this order!
             </p>
           )}
@@ -557,7 +578,7 @@ export const CustomerCheckout: React.FC<CustomerCheckoutProps> = ({
                     key={c.id}
                     type="button"
                     onClick={() => handleApplyCoupon(c.code)}
-                    className="rounded-lg border border-dashed border-orange-300 bg-orange-50 px-2.5 py-1 font-mono text-[11px] font-bold text-orange-800 hover:bg-orange-100 cursor-pointer"
+                    className="rounded-lg border border-dashed border-orange-300 bg-orange-50 px-2.5 py-1 font-mono text-[11px] font-bold text-orange-800 hover:bg-orange-100 dark:border-orange-500/40 dark:bg-orange-500/10 dark:text-orange-300 dark:hover:bg-orange-500/20 cursor-pointer"
                   >
                     {label}
                   </button>
@@ -568,54 +589,54 @@ export const CustomerCheckout: React.FC<CustomerCheckoutProps> = ({
         </div>
 
         {/* Itemized Customer Receipt — Strict Payment Split */}
-        <div className="rounded-3xl border border-neutral-200 bg-white p-5 sm:p-6">
-          <h3 className="text-base font-bold text-neutral-950">Bill Details</h3>
+        <div className="rounded-3xl border border-neutral-200 bg-white p-5 sm:p-6 dark:border-white/10 dark:bg-[#161b19]">
+          <h3 className="text-base font-bold text-neutral-950 dark:text-white">{t('checkout.billDetails')}</h3>
           <div className="mt-3 space-y-2 text-sm">
-            <div className="flex justify-between text-neutral-700">
-              <span>Item Subtotal</span>
+            <div className="flex justify-between text-neutral-700 dark:text-zinc-300">
+              <span>{t('checkout.itemSubtotal')}</span>
               <span className="font-mono font-semibold tabular-nums">{formatINR(split.itemSubtotal)}</span>
             </div>
             {split.shopDiscount > 0 && (
-              <div className="flex justify-between text-emerald-700">
-                <span>Shop Discount</span>
+              <div className="flex justify-between text-emerald-700 dark:text-emerald-400">
+                <span>{t('checkout.shopDiscount')}</span>
                 <span className="font-mono tabular-nums">−{formatINR(split.shopDiscount)}</span>
               </div>
             )}
             {appliedCouponCode && couponDiscount > 0 && (
-              <div className="flex justify-between font-semibold text-emerald-700">
+              <div className="flex justify-between font-semibold text-emerald-700 dark:text-emerald-400">
                 <span>Coupon ({appliedCouponCode})</span>
                 <span className="font-mono tabular-nums">−{formatINR(couponDiscount)}</span>
               </div>
             )}
-            <div className="flex justify-between text-neutral-600">
-              <span>Delivery Fee ({split.dropDistanceKm} km)</span>
+            <div className="flex justify-between text-neutral-600 dark:text-zinc-400">
+              <span>{t('checkout.deliveryFee')} ({split.dropDistanceKm} km)</span>
               <span className="font-mono tabular-nums">{formatINR(split.customerDeliveryFee)}</span>
             </div>
-            <div className="flex justify-between text-neutral-600">
-              <span>Platform Fee</span>
+            <div className="flex justify-between text-neutral-600 dark:text-zinc-400">
+              <span>{t('checkout.platformFee')}</span>
               <span className="font-mono tabular-nums">{formatINR(split.platformFee)}</span>
             </div>
-            <div className="flex justify-between text-neutral-600">
-              <span>Handling Fee</span>
+            <div className="flex justify-between text-neutral-600 dark:text-zinc-400">
+              <span>{t('checkout.handlingFee')}</span>
               <span className="font-mono tabular-nums">
                 {split.handlingFee === 0 ? '₹0' : formatINR(split.handlingFee)}
               </span>
             </div>
             {split.rainSurge > 0 && (
-              <div className="flex justify-between text-sky-700 font-semibold">
+              <div className="flex justify-between text-sky-700 dark:text-sky-400 font-semibold">
                 <span className="inline-flex items-center gap-1">
-                  <CloudRain className="h-3.5 w-3.5" /> Rain Surge (100% to rider)
+                  <CloudRain className="h-3.5 w-3.5" /> {t('checkout.rainSurge')}
                 </span>
                 <span className="font-mono tabular-nums">{formatINR(split.rainSurge)}</span>
               </div>
             )}
             {split.minOrderBlocked && (
-              <p className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-800">
+              <p className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-800 dark:border-rose-500/30 dark:bg-rose-500/15 dark:text-rose-300">
                 Add {formatINR(split.minOrderRequired - split.itemSubtotal)} more items — minimum order for &gt;{rateCard.deliveryTier2MaxKm || 5} km delivery is {formatINR(split.minOrderRequired)}.
               </p>
             )}
-            <div className="flex justify-between border-t border-neutral-200 pt-3 text-lg font-extrabold text-neutral-950">
-              <span>{isCod ? 'Total Payable (COD)' : 'Total Paid'}</span>
+            <div className="flex justify-between border-t border-neutral-200 dark:border-white/10 pt-3 text-lg font-extrabold text-neutral-950 dark:text-white">
+              <span>{isCod ? t('checkout.totalPayable') : t('checkout.totalPaid')}</span>
               <span className="font-mono tabular-nums">{formatINR(total)}</span>
             </div>
           </div>
@@ -623,22 +644,24 @@ export const CustomerCheckout: React.FC<CustomerCheckoutProps> = ({
           <button
             type="submit"
             disabled={!canSubmit}
-            className="mt-5 flex min-h-[52px] w-full items-center justify-center rounded-2xl bg-gradient-to-r from-[#ff7a3d] to-[#ff5a1f] text-sm font-bold text-white shadow-lg shadow-[#ff5a1f]/25 transition-all hover:brightness-105 active:scale-[0.97] disabled:from-neutral-200 disabled:to-neutral-200 disabled:text-neutral-500 disabled:shadow-none disabled:cursor-not-allowed cursor-pointer"
+            className="mt-5 flex min-h-[52px] w-full items-center justify-center rounded-2xl bg-gradient-to-r from-[#ff7a3d] to-[#ff5a1f] px-3 text-sm font-bold text-white shadow-lg shadow-[#ff5a1f]/25 transition-all hover:brightness-105 active:scale-[0.97] disabled:from-neutral-200 disabled:to-neutral-200 disabled:text-neutral-500 disabled:shadow-none disabled:cursor-not-allowed dark:disabled:from-white/10 dark:disabled:to-white/10 dark:disabled:text-zinc-500 cursor-pointer"
           >
-            {!cartShop.isOpen
-              ? 'Shop Currently Closed'
-              : split.minOrderBlocked
-                ? `Min Order ${formatINR(split.minOrderRequired)} Required`
-                : submitting
-                  ? 'Placing Order...'
-                  : isCod
-                    ? `Place COD Order · ${formatINR(total)}`
-                    : isPaymentConfirmed
-                      ? `Place Prepaid Order · ${formatINR(total)}`
-                      : 'Complete Prepaid Payment to Place Order'}
+            {serviceUnavailableReason
+              ? t('service.comingSoonTitle')
+              : !cartShop.isOpen
+                ? t('common.closed')
+                : split.minOrderBlocked
+                  ? `Min Order ${formatINR(split.minOrderRequired)}`
+                  : submitting
+                    ? t('checkout.placingOrder')
+                    : isCod
+                      ? `${t('checkout.placeOrderCod')} · ${formatINR(total)}`
+                      : isPaymentConfirmed
+                        ? `${t('checkout.placeOrderPrepaid')} · ${formatINR(total)}`
+                        : t('checkout.completePrepaidFirst')}
           </button>
-          <p className="mt-2.5 text-center text-xs text-neutral-500">
-            Instant 4-digit Pickup &amp; Delivery OTPs generated after placing order
+          <p className="mt-2.5 text-center text-xs text-neutral-500 dark:text-zinc-400">
+            {t('checkout.otpHelper')}
           </p>
         </div>
       </div>

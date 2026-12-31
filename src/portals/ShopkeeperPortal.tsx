@@ -65,6 +65,17 @@ import { PortalSkeleton } from '../components/PortalSkeleton';
 import { LocationPickerModal } from '../components/LocationPickerModal';
 import { PWAInstallButton } from '../components/PWAInstallButton';
 import { SimulatedQR } from '../components/SimulatedQR';
+import { useLanguage } from '../i18n/LanguageContext';
+import { LanguageSelector } from '../components/LanguageSelector';
+import {
+  DEFAULT_CITY,
+  DEFAULT_STATE,
+  INDIAN_STATES,
+  inferStateCity,
+  normalizeCityName,
+  normalizeStateName,
+  reverseGeocodeWithRegion,
+} from '../utils/location';
 
 type ShopTab = 'incoming' | 'handover' | 'inventory' | 'profile';
 
@@ -79,6 +90,7 @@ const CARD_TYPES = [
 export const ShopkeeperPortal: React.FC = () => {
   const { user, authReady, signOutUser } = useAuth();
   const { notify } = useToast();
+  const { t } = useLanguage();
 
   const [shopLoading, setShopLoading] = useState(false);
   const [shop, setShop] = useState<ShopDoc | null>(null);
@@ -96,6 +108,8 @@ export const ShopkeeperPortal: React.FC = () => {
   const category: ShopCategory = getCommissionCategoryForMain(shopCategory);
   const activeCatConfig = getMainCategoryConfig(shopCategory);
   const [address, setAddress] = useState('');
+  const [formState, setFormState] = useState(DEFAULT_STATE);
+  const [formCity, setFormCity] = useState(DEFAULT_CITY);
   const [landmark, setLandmark] = useState('');
   const [lat, setLat] = useState(REWARI_DEFAULT_COORDS.lat);
   const [lng, setLng] = useState(REWARI_DEFAULT_COORDS.lng);
@@ -247,6 +261,13 @@ export const ShopkeeperPortal: React.FC = () => {
       setShopName(shop.name);
       setShopCategory(getEffectiveShopMainCategory(shop));
       setAddress(shop.address);
+      const region = inferStateCity({
+        state: shop.state,
+        city: shop.city,
+        address: shop.address,
+      });
+      setFormState(region.state);
+      setFormCity(region.city);
       setLandmark(shop.landmark || '');
       setLat(shop.lat);
       setLng(shop.lng);
@@ -312,10 +333,21 @@ export const ShopkeeperPortal: React.FC = () => {
     setLocating(true);
     navigator.geolocation.getCurrentPosition(
       (pos) => {
-        setLat(Number(pos.coords.latitude.toFixed(6)));
-        setLng(Number(pos.coords.longitude.toFixed(6)));
+        const nextLat = Number(pos.coords.latitude.toFixed(6));
+        const nextLng = Number(pos.coords.longitude.toFixed(6));
+        setLat(nextLat);
+        setLng(nextLng);
         notify('Shop GPS location captured!', 'success');
         setLocating(false);
+        void reverseGeocodeWithRegion(nextLat, nextLng)
+          .then((geo) => {
+            if (geo.state) setFormState(geo.state);
+            if (geo.city) setFormCity(geo.city);
+            if (geo.address) setAddress((prev) => prev || geo.address);
+          })
+          .catch(() => {
+            // Keep manual state/city values if geocoding fails
+          });
       },
       () => {
         notify('Could not auto-detect GPS. Pick your shop location on the map.', 'info');
@@ -334,10 +366,21 @@ export const ShopkeeperPortal: React.FC = () => {
     setLocating(true);
     navigator.geolocation.getCurrentPosition(
       (pos) => {
-        setLat(Number(pos.coords.latitude.toFixed(6)));
-        setLng(Number(pos.coords.longitude.toFixed(6)));
+        const nextLat = Number(pos.coords.latitude.toFixed(6));
+        const nextLng = Number(pos.coords.longitude.toFixed(6));
+        setLat(nextLat);
+        setLng(nextLng);
         setLocating(false);
         notify('Shop location auto-detected!', 'success');
+        void reverseGeocodeWithRegion(nextLat, nextLng)
+          .then((geo) => {
+            if (geo.state) setFormState(geo.state);
+            if (geo.city) setFormCity(geo.city);
+            if (geo.address) setAddress((prev) => prev || geo.address);
+          })
+          .catch(() => {
+            // Silent fallback
+          });
       },
       () => {
         setLocating(false);
@@ -400,6 +443,8 @@ export const ShopkeeperPortal: React.FC = () => {
           category,
           shopCategory,
           address,
+          state: normalizeStateName(formState),
+          city: normalizeCityName(formCity),
           landmark,
           lat,
           lng,
@@ -652,10 +697,10 @@ export const ShopkeeperPortal: React.FC = () => {
   // New shopkeeper registration OR resubmitting rejected KYC
   if (!shop || editingRejected) {
     return (
-      <div className="flex h-[100dvh] w-full flex-col overflow-y-auto overflow-x-hidden [-webkit-overflow-scrolling:touch] bg-[#f9f2e8]/45 px-3 sm:px-4 py-6 sm:py-8 pt-safe pb-safe pl-safe pr-safe">
+      <div className="flex h-[100dvh] w-full flex-col overflow-y-auto overflow-x-hidden [-webkit-overflow-scrolling:touch] bg-[#f9f2e8]/45 dark:bg-[#0d1110] px-3 sm:px-4 py-6 sm:py-8 pt-safe pb-safe pl-safe pr-safe">
         <form
           onSubmit={handleSubmitKyc}
-          className="dg-fade-up mx-auto my-auto w-full max-w-2xl rounded-3xl border border-neutral-200/80 bg-white/95 backdrop-blur-md p-5 sm:p-8 shadow-xl space-y-6"
+          className="dg-fade-up mx-auto my-auto w-full max-w-2xl rounded-3xl border border-neutral-200/80 dark:border-white/10 bg-white/95 dark:bg-[#161b19] backdrop-blur-md p-5 sm:p-8 shadow-xl space-y-6"
         >
           <div className="flex items-start justify-between gap-3">
             <div className="flex items-center gap-3 min-w-0">
@@ -664,32 +709,36 @@ export const ShopkeeperPortal: React.FC = () => {
                   src={sanitizeUrl(profilePhotoUrl)}
                   alt="Owner"
                   referrerPolicy="no-referrer"
-                  className="h-14 w-14 shrink-0 rounded-2xl object-cover border border-neutral-200 shadow-xs"
+                  className="h-14 w-14 shrink-0 rounded-2xl object-cover border border-neutral-200 dark:border-white/10 shadow-xs"
                 />
               ) : (
                 <DukanGoLogo size="md" className="shrink-0" />
               )}
               <div className="min-w-0">
-                <h1 className="text-lg sm:text-xl font-extrabold text-neutral-950 truncate">
-                  {editingRejected ? 'Update & Resubmit Shop KYC' : 'Register Your Shop'}
+                <h1 className="text-lg sm:text-xl font-extrabold text-neutral-950 dark:text-zinc-100 truncate">
+                  {editingRejected ? 'Update & Resubmit Shop KYC' : t('partner.registrationTitle')}
                 </h1>
-                <p className="text-xs text-neutral-600 leading-relaxed">
+                <p className="text-xs text-neutral-600 dark:text-zinc-400 leading-relaxed">
                   Submit shop details and verification card. Once Admin approves, your live partner dashboard unlocks automatically.
                 </p>
               </div>
             </div>
-            <button
-              type="button"
-              onClick={() => void signOutUser()}
-              className="text-xs font-semibold text-neutral-500 hover:text-neutral-900 shrink-0 cursor-pointer"
-            >
-              Sign out
-            </button>
+            <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+              <LanguageSelector variant="compact" />
+              <ThemeToggleButton />
+              <button
+                type="button"
+                onClick={() => void signOutUser()}
+                className="text-xs font-semibold text-neutral-500 dark:text-zinc-400 hover:text-neutral-900 dark:hover:text-zinc-100 shrink-0 cursor-pointer whitespace-nowrap"
+              >
+                {t('common.signOut')}
+              </button>
+            </div>
           </div>
 
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <label className="block">
-              <span className="text-xs font-semibold text-neutral-700">Owner Full Name *</span>
+              <span className="text-xs font-semibold text-neutral-700 dark:text-zinc-300">Owner Full Name *</span>
               <input
                 type="text"
                 required
@@ -697,11 +746,11 @@ export const ShopkeeperPortal: React.FC = () => {
                 maxLength={100}
                 value={ownerName}
                 onChange={(e) => setOwnerName(e.target.value)}
-                className="mt-1 min-h-[44px] w-full rounded-xl border border-neutral-300 px-3.5 text-base sm:text-sm focus:border-neutral-950 focus:outline-none"
+                className="mt-1 min-h-[44px] w-full rounded-xl border border-neutral-300 dark:border-white/15 bg-white dark:bg-[#0f1412] text-neutral-950 dark:text-zinc-100 px-3.5 text-base sm:text-sm focus:border-neutral-950 dark:focus:border-orange-500 focus:outline-none"
               />
             </label>
             <label className="block">
-              <span className="text-xs font-semibold text-neutral-700">Verified Owner Phone *</span>
+              <span className="text-xs font-semibold text-neutral-700 dark:text-zinc-300">Verified Owner Phone *</span>
               <input
                 type="tel"
                 required
@@ -713,20 +762,20 @@ export const ShopkeeperPortal: React.FC = () => {
                 placeholder="+91 98120 00000"
                 className={`mt-1 min-h-[44px] w-full rounded-xl border px-3.5 font-mono text-sm ${
                   user.phoneNumber
-                    ? 'border-emerald-200 bg-emerald-50 text-emerald-900 font-bold'
-                    : 'border-neutral-300 focus:border-neutral-950 focus:outline-none'
+                    ? 'border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/50 text-emerald-900 dark:text-emerald-200 font-bold'
+                    : 'border-neutral-300 dark:border-white/15 bg-white dark:bg-[#0f1412] text-neutral-950 dark:text-zinc-100 focus:border-neutral-950 dark:focus:border-orange-500 focus:outline-none'
                 }`}
               />
             </label>
             <label className="block sm:col-span-2">
-              <span className="text-xs font-semibold text-neutral-700">Email (optional)</span>
+              <span className="text-xs font-semibold text-neutral-700 dark:text-zinc-300">Email (optional)</span>
               <input
                 type="email"
                 maxLength={160}
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 placeholder="shopowner@example.com"
-                className="mt-1 min-h-[44px] w-full rounded-xl border border-neutral-300 px-3.5 text-base sm:text-sm focus:border-neutral-950 focus:outline-none"
+                className="mt-1 min-h-[44px] w-full rounded-xl border border-neutral-300 dark:border-white/15 bg-white dark:bg-[#0f1412] text-neutral-950 dark:text-zinc-100 px-3.5 text-base sm:text-sm focus:border-neutral-950 dark:focus:border-orange-500 focus:outline-none"
               />
             </label>
 
@@ -750,12 +799,12 @@ export const ShopkeeperPortal: React.FC = () => {
               maxChars={68000}
             />
 
-            <div className="sm:col-span-2 border-t border-neutral-100 pt-3">
-              <p className="text-xs font-bold text-neutral-950">Shop Details</p>
+            <div className="sm:col-span-2 border-t border-neutral-100 dark:border-white/10 pt-3">
+              <p className="text-xs font-bold text-neutral-950 dark:text-zinc-100">Shop Details</p>
             </div>
 
             <label className="block">
-              <span className="text-xs font-semibold text-neutral-700">Shop Name *</span>
+              <span className="text-xs font-semibold text-neutral-700 dark:text-zinc-300">Shop Name *</span>
               <input
                 type="text"
                 required
@@ -764,28 +813,28 @@ export const ShopkeeperPortal: React.FC = () => {
                 value={shopName}
                 onChange={(e) => setShopName(e.target.value)}
                 placeholder="e.g. Sharma Kirana & Provisions"
-                className="mt-1 min-h-[44px] w-full rounded-xl border border-neutral-300 px-3.5 text-base sm:text-sm focus:border-neutral-950 focus:outline-none"
+                className="mt-1 min-h-[44px] w-full rounded-xl border border-neutral-300 dark:border-white/15 bg-white dark:bg-[#0f1412] text-neutral-950 dark:text-zinc-100 px-3.5 text-base sm:text-sm focus:border-neutral-950 dark:focus:border-orange-500 focus:outline-none"
               />
             </label>
             <label className="block">
-              <span className="text-xs font-semibold text-neutral-700">Shop Number / Plot No. *</span>
+              <span className="text-xs font-semibold text-neutral-700 dark:text-zinc-300">Shop Number / Plot No. *</span>
               <input
                 type="text"
                 required
                 maxLength={40}
                 value={shopNumber}
                 onChange={(e) => setShopNumber(e.target.value)}
-                placeholder="e.g. Shop No. 14, Brass Market"
-                className="mt-1 min-h-[44px] w-full rounded-xl border border-neutral-300 px-3.5 text-base sm:text-sm focus:border-neutral-950 focus:outline-none"
+                placeholder="e.g. Shop No. 14, Main Market"
+                className="mt-1 min-h-[44px] w-full rounded-xl border border-neutral-300 dark:border-white/15 bg-white dark:bg-[#0f1412] text-neutral-950 dark:text-zinc-100 px-3.5 text-base sm:text-sm focus:border-neutral-950 dark:focus:border-orange-500 focus:outline-none"
               />
             </label>
             <label className="block sm:col-span-2">
-              <span className="text-xs font-semibold text-neutral-700">Main Shop Category *</span>
+              <span className="text-xs font-semibold text-neutral-700 dark:text-zinc-300">Main Shop Category *</span>
               <select
                 required
                 value={shopCategory}
                 onChange={(e) => setShopCategory(e.target.value as MainShopCategory)}
-                className="mt-1 min-h-[44px] w-full rounded-xl border border-neutral-300 bg-white px-3 text-sm font-medium focus:border-neutral-950 focus:outline-none"
+                className="mt-1 min-h-[44px] w-full rounded-xl border border-neutral-300 dark:border-white/15 bg-white dark:bg-[#0f1412] text-neutral-950 dark:text-zinc-100 px-3 text-sm font-medium focus:border-neutral-950 dark:focus:border-orange-500 focus:outline-none"
               >
                 {MAIN_CATEGORIES.map((c) => (
                   <option key={c.id} value={c.id}>
@@ -796,17 +845,17 @@ export const ShopkeeperPortal: React.FC = () => {
               {(() => {
                 const comm = DEFAULT_CATEGORY_COMMISSIONS[category];
                 return (
-                  <span className="mt-1.5 inline-flex flex-wrap items-center gap-1.5 rounded-lg bg-emerald-50 px-2.5 py-1 text-[11px] font-semibold text-emerald-800">
+                  <span className="mt-1.5 inline-flex flex-wrap items-center gap-1.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/50 px-2.5 py-1 text-[11px] font-semibold text-emerald-800 dark:text-emerald-200">
                     <span>
                       Commission: {comm.pct}% (cap ₹{comm.cap}) · Admin verifies during KYC
                     </span>
-                    <span className="text-emerald-600">· Unit profile: {activeCatConfig.unitProfile}</span>
+                    <span className="text-emerald-600 dark:text-emerald-400">· Unit profile: {activeCatConfig.unitProfile}</span>
                   </span>
                 );
               })()}
             </label>
             <label className="block sm:col-span-2">
-              <span className="text-xs font-semibold text-neutral-700">
+              <span className="text-xs font-semibold text-neutral-700 dark:text-zinc-300">
                 Shop Merchant UPI ID (Customer payments go directly here via exact-amount QR) *
               </span>
               <input
@@ -817,14 +866,14 @@ export const ShopkeeperPortal: React.FC = () => {
                 value={upiId}
                 onChange={(e) => setUpiId(e.target.value.trim())}
                 placeholder="yourshop@okaxis / 98xxxxxxxx@ybl"
-                className="mt-1 min-h-[44px] w-full rounded-xl border border-neutral-300 px-3.5 font-mono text-sm focus:border-neutral-950 focus:outline-none"
+                className="mt-1 min-h-[44px] w-full rounded-xl border border-neutral-300 dark:border-white/15 bg-white dark:bg-[#0f1412] text-neutral-950 dark:text-zinc-100 px-3.5 font-mono text-sm focus:border-neutral-950 dark:focus:border-orange-500 focus:outline-none"
               />
-              <span className="mt-1 block text-[11px] text-neutral-500">
+              <span className="mt-1 block text-[11px] text-neutral-500 dark:text-zinc-400">
                 Jab customer Pickup OTP verify karega, uske phone par exact order bill ka UPI QR isi ID ke liye banega (e.g. ₹100 ke order par sirf ₹100 pay ho sakega).
               </span>
               {upiId.includes('@') && upiId.length >= 5 && (
-                <div className="mt-3 flex flex-col items-center rounded-2xl border border-emerald-200 bg-emerald-50/70 p-4 text-center">
-                  <p className="mb-2 text-xs font-bold text-emerald-800">
+                <div className="mt-3 flex flex-col items-center rounded-2xl border border-emerald-200 dark:border-emerald-800 bg-emerald-50/70 dark:bg-emerald-950/35 p-4 text-center">
+                  <p className="mb-2 text-xs font-bold text-emerald-800 dark:text-emerald-200">
                     Live Merchant QR Preview (Test ₹100 locked amount)
                   </p>
                   <SimulatedQR
@@ -835,8 +884,38 @@ export const ShopkeeperPortal: React.FC = () => {
                 </div>
               )}
             </label>
+            <label className="block">
+              <span className="text-xs font-semibold text-neutral-700 dark:text-zinc-300">{t('partner.stateLabel')} *</span>
+              <select
+                required
+                value={formState}
+                onChange={(e) => setFormState(e.target.value)}
+                className="mt-1 min-h-[44px] w-full rounded-xl border border-neutral-300 dark:border-white/15 bg-white dark:bg-[#0f1412] text-neutral-950 dark:text-zinc-100 px-3 text-sm font-medium focus:border-neutral-950 dark:focus:border-orange-500 focus:outline-none"
+              >
+                {INDIAN_STATES.map((st) => (
+                  <option key={st} value={st}>
+                    {st}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="block">
+              <span className="text-xs font-semibold text-neutral-700 dark:text-zinc-300">{t('partner.cityLabel')} *</span>
+              <input
+                type="text"
+                required
+                minLength={2}
+                maxLength={80}
+                value={formCity}
+                onChange={(e) => setFormCity(e.target.value)}
+                placeholder="e.g. Rewari, Gurugram, Jaipur"
+                className="mt-1 min-h-[44px] w-full rounded-xl border border-neutral-300 dark:border-white/15 bg-white dark:bg-[#0f1412] text-neutral-950 dark:text-zinc-100 px-3.5 text-base sm:text-sm focus:border-neutral-950 dark:focus:border-orange-500 focus:outline-none"
+              />
+            </label>
             <label className="block sm:col-span-2">
-              <span className="text-xs font-semibold text-neutral-700">Shop Full Address (Rewari) *</span>
+              <span className="text-xs font-semibold text-neutral-700 dark:text-zinc-300">
+                Shop Full Address ({formCity || 'Your City'}, {formState || 'India'}) *
+              </span>
               <textarea
                 rows={2}
                 required
@@ -844,19 +923,19 @@ export const ShopkeeperPortal: React.FC = () => {
                 maxLength={260}
                 value={address}
                 onChange={(e) => setAddress(e.target.value)}
-                placeholder="Market, Road, Rewari, Haryana"
-                className="mt-1 w-full rounded-xl border border-neutral-300 px-3.5 py-2.5 text-sm focus:border-neutral-950 focus:outline-none"
+                placeholder={`Market, Road, ${formCity || 'City'}, ${formState || 'State'}`}
+                className="mt-1 w-full rounded-xl border border-neutral-300 dark:border-white/15 bg-white dark:bg-[#0f1412] text-neutral-950 dark:text-zinc-100 px-3.5 py-2.5 text-sm focus:border-neutral-950 dark:focus:border-orange-500 focus:outline-none"
               />
             </label>
             <label className="block sm:col-span-2">
-              <span className="text-xs font-semibold text-neutral-700">Landmark</span>
+              <span className="text-xs font-semibold text-neutral-700 dark:text-zinc-300">Landmark</span>
               <input
                 type="text"
                 maxLength={160}
                 value={landmark}
                 onChange={(e) => setLandmark(e.target.value)}
-                placeholder="Near Gandhi Chowk"
-                className="mt-1 min-h-[44px] w-full rounded-xl border border-neutral-300 px-3.5 text-base sm:text-sm focus:border-neutral-950 focus:outline-none"
+                placeholder="Near Main Chowk"
+                className="mt-1 min-h-[44px] w-full rounded-xl border border-neutral-300 dark:border-white/15 bg-white dark:bg-[#0f1412] text-neutral-950 dark:text-zinc-100 px-3.5 text-base sm:text-sm focus:border-neutral-950 dark:focus:border-orange-500 focus:outline-none"
               />
             </label>
 
@@ -865,7 +944,7 @@ export const ShopkeeperPortal: React.FC = () => {
                 type="button"
                 onClick={handleCaptureLocation}
                 disabled={locating}
-                className="flex min-h-[42px] w-full items-center justify-center gap-2 rounded-xl border border-neutral-300 bg-neutral-50 text-xs font-bold text-neutral-800 hover:bg-neutral-100 cursor-pointer"
+                className="flex min-h-[42px] w-full items-center justify-center gap-2 rounded-xl border border-neutral-300 dark:border-white/15 bg-neutral-50 dark:bg-white/5 text-xs font-bold text-neutral-800 dark:text-zinc-200 hover:bg-neutral-100 dark:hover:bg-white/10 cursor-pointer"
               >
                 <LocateFixed className="h-4 w-4 text-orange-600" />
                 <span>{locating ? 'Detecting GPS...' : 'Auto-Detect Shop GPS'}</span>
@@ -873,21 +952,21 @@ export const ShopkeeperPortal: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setMapPickerOpen(true)}
-                className="flex min-h-[42px] w-full items-center justify-center gap-2 rounded-xl border border-orange-300 bg-orange-50 text-xs font-bold text-orange-700 hover:bg-orange-100 cursor-pointer"
+                className="flex min-h-[42px] w-full items-center justify-center gap-2 rounded-xl border border-orange-300 dark:border-orange-700 bg-orange-50 dark:bg-orange-950/40 text-xs font-bold text-orange-700 dark:text-orange-300 hover:bg-orange-100 dark:hover:bg-orange-950/60 cursor-pointer"
               >
                 <MapPin className="h-4 w-4" />
                 <span>Pick Shop on Map</span>
               </button>
             </div>
 
-            <div className="sm:col-span-2 border-t border-neutral-100 pt-3">
-              <p className="text-xs font-bold text-neutral-950">
+            <div className="sm:col-span-2 border-t border-neutral-100 dark:border-white/10 pt-3">
+              <p className="text-xs font-bold text-neutral-950 dark:text-zinc-100">
                 KYC Documents &amp; Licenses (Private — Admin Review Only)
               </p>
             </div>
 
             <label className="block">
-              <span className="text-xs font-semibold text-neutral-700">Aadhaar Card Number *</span>
+              <span className="text-xs font-semibold text-neutral-700 dark:text-zinc-300">Aadhaar Card Number *</span>
               <input
                 type="text"
                 required
@@ -896,11 +975,11 @@ export const ShopkeeperPortal: React.FC = () => {
                 value={aadhaarNumber}
                 onChange={(e) => setAadhaarNumber(e.target.value)}
                 placeholder="1234 5678 9012"
-                className="mt-1 min-h-[44px] w-full rounded-xl border border-neutral-300 px-3.5 font-mono text-sm"
+                className="mt-1 min-h-[44px] w-full rounded-xl border border-neutral-300 dark:border-white/15 bg-white dark:bg-[#0f1412] text-neutral-950 dark:text-zinc-100 px-3.5 font-mono text-sm"
               />
             </label>
             <label className="block">
-              <span className="text-xs font-semibold text-neutral-700">PAN Card Number *</span>
+              <span className="text-xs font-semibold text-neutral-700 dark:text-zinc-300">PAN Card Number *</span>
               <input
                 type="text"
                 required
@@ -908,7 +987,7 @@ export const ShopkeeperPortal: React.FC = () => {
                 value={panNumber}
                 onChange={(e) => setPanNumber(e.target.value.toUpperCase())}
                 placeholder="ABCDE1234F"
-                className="mt-1 min-h-[44px] w-full rounded-xl border border-neutral-300 px-3.5 font-mono text-sm uppercase"
+                className="mt-1 min-h-[44px] w-full rounded-xl border border-neutral-300 dark:border-white/15 bg-white dark:bg-[#0f1412] text-neutral-950 dark:text-zinc-100 px-3.5 font-mono text-sm uppercase"
               />
             </label>
 
@@ -930,11 +1009,11 @@ export const ShopkeeperPortal: React.FC = () => {
             />
 
             <label className="block">
-              <span className="text-xs font-semibold text-neutral-700">Shop License Type *</span>
+              <span className="text-xs font-semibold text-neutral-700 dark:text-zinc-300">Shop License Type *</span>
               <select
                 value={cardType}
                 onChange={(e) => setCardType(e.target.value)}
-                className="mt-1 min-h-[44px] w-full rounded-xl border border-neutral-300 bg-white px-3 text-sm"
+                className="mt-1 min-h-[44px] w-full rounded-xl border border-neutral-300 dark:border-white/15 bg-white dark:bg-[#0f1412] text-neutral-950 dark:text-zinc-100 px-3 text-sm"
               >
                 {CARD_TYPES.map((ct) => (
                   <option key={ct} value={ct}>
@@ -944,7 +1023,7 @@ export const ShopkeeperPortal: React.FC = () => {
               </select>
             </label>
             <label className="block">
-              <span className="text-xs font-semibold text-neutral-700">Shop License / Reg. No. *</span>
+              <span className="text-xs font-semibold text-neutral-700 dark:text-zinc-300">Shop License / Reg. No. *</span>
               <input
                 type="text"
                 required
@@ -956,7 +1035,7 @@ export const ShopkeeperPortal: React.FC = () => {
                   setCardNumber(e.target.value);
                 }}
                 placeholder="e.g. UDYAM-HR-19-0012345"
-                className="mt-1 min-h-[44px] w-full rounded-xl border border-neutral-300 px-3.5 font-mono text-sm"
+                className="mt-1 min-h-[44px] w-full rounded-xl border border-neutral-300 dark:border-white/15 bg-white dark:bg-[#0f1412] text-neutral-950 dark:text-zinc-100 px-3.5 font-mono text-sm"
               />
             </label>
 
@@ -974,7 +1053,7 @@ export const ShopkeeperPortal: React.FC = () => {
             {activeCatConfig.requiresDrugLicense && (
               <>
                 <label className="block sm:col-span-2">
-                  <span className="text-xs font-semibold text-rose-700">
+                  <span className="text-xs font-semibold text-rose-700 dark:text-rose-400">
                     Drug License Number (Required for Medical / Pharmacy) *
                   </span>
                   <input
@@ -984,7 +1063,7 @@ export const ShopkeeperPortal: React.FC = () => {
                     value={drugLicenseNumber}
                     onChange={(e) => setDrugLicenseNumber(e.target.value)}
                     placeholder="e.g. HR/RWR/DL-2024-00123"
-                    className="mt-1 min-h-[44px] w-full rounded-xl border border-rose-300 px-3.5 font-mono text-sm"
+                    className="mt-1 min-h-[44px] w-full rounded-xl border border-rose-300 dark:border-rose-700 bg-white dark:bg-[#0f1412] text-neutral-950 dark:text-zinc-100 px-3.5 font-mono text-sm"
                   />
                 </label>
                 <div className="sm:col-span-2">
@@ -1004,7 +1083,7 @@ export const ShopkeeperPortal: React.FC = () => {
             {activeCatConfig.requiresFssai && (
               <>
                 <label className="block sm:col-span-2">
-                  <span className="text-xs font-semibold text-orange-700">
+                  <span className="text-xs font-semibold text-orange-700 dark:text-orange-400">
                     FSSAI License Number (Required for Bakery / Sweets &amp; Food) *
                   </span>
                   <input
@@ -1014,7 +1093,7 @@ export const ShopkeeperPortal: React.FC = () => {
                     value={fssaiNumber}
                     onChange={(e) => setFssaiNumber(e.target.value)}
                     placeholder="14-digit FSSAI registration number"
-                    className="mt-1 min-h-[44px] w-full rounded-xl border border-orange-300 px-3.5 font-mono text-sm"
+                    className="mt-1 min-h-[44px] w-full rounded-xl border border-orange-300 dark:border-orange-700 bg-white dark:bg-[#0f1412] text-neutral-950 dark:text-zinc-100 px-3.5 font-mono text-sm"
                   />
                 </label>
                 <div className="sm:col-span-2">
@@ -1037,7 +1116,7 @@ export const ShopkeeperPortal: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setEditingRejected(false)}
-                className="min-h-[50px] rounded-2xl border border-neutral-300 px-6 text-sm font-bold text-neutral-800 cursor-pointer"
+                className="min-h-[50px] rounded-2xl border border-neutral-300 dark:border-white/15 px-6 text-sm font-bold text-neutral-800 dark:text-zinc-200 cursor-pointer"
               >
                 Cancel
               </button>
@@ -1045,12 +1124,31 @@ export const ShopkeeperPortal: React.FC = () => {
             <button
               type="submit"
               disabled={submittingKyc}
-              className="min-h-[50px] flex-1 rounded-2xl bg-gradient-to-r from-[#ff7a3d] to-[#ff5a1f] px-6 text-sm font-bold text-white shadow-md shadow-orange-500/20 hover:brightness-105 active:scale-[0.97] disabled:bg-none disabled:bg-neutral-300 disabled:shadow-none transition cursor-pointer"
+              className="min-h-[50px] flex-1 rounded-2xl bg-gradient-to-r from-[#ff7a3d] to-[#ff5a1f] px-6 text-sm font-bold text-white shadow-md shadow-orange-500/20 hover:brightness-105 active:scale-[0.97] disabled:bg-none disabled:bg-neutral-300 dark:disabled:bg-neutral-700 disabled:shadow-none transition cursor-pointer"
             >
               {submittingKyc ? 'Submitting KYC...' : 'Submit Shop for Admin Approval'}
             </button>
           </div>
         </form>
+
+        <LocationPickerModal
+          open={mapPickerOpen}
+          initialLat={lat}
+          initialLng={lng}
+          initialAddress={address}
+          title="Pin Exact Shop Location"
+          subtitle="Riders will navigate straight to this pin for pickup."
+          onConfirm={(loc) => {
+            setLat(Number(loc.lat.toFixed(6)));
+            setLng(Number(loc.lng.toFixed(6)));
+            if (loc.address) setAddress(loc.address);
+            if (loc.state) setFormState(loc.state);
+            if (loc.city) setFormCity(loc.city);
+            setMapPickerOpen(false);
+            notify('Exact shop location pinned!', 'success');
+          }}
+          onClose={() => setMapPickerOpen(false)}
+        />
       </div>
     );
   }
@@ -1058,18 +1156,18 @@ export const ShopkeeperPortal: React.FC = () => {
   // Instant full-screen notice if Admin removed/deleted the shop live
   if (removedByAdmin && !shop) {
     return (
-      <div className="flex h-[100dvh] w-full flex-col overflow-y-auto overflow-x-hidden [-webkit-overflow-scrolling:touch] bg-[#f9f2e8]/45 px-4 py-10 pt-safe pb-safe pl-safe pr-safe">
-        <div className="dg-slide-up mx-auto my-auto w-full max-w-md rounded-3xl border border-rose-200 bg-white/95 backdrop-blur-md p-6 sm:p-7 text-center shadow-xl space-y-4">
+      <div className="flex h-[100dvh] w-full flex-col overflow-y-auto overflow-x-hidden [-webkit-overflow-scrolling:touch] bg-[#f9f2e8]/45 dark:bg-[#0d1110] px-4 py-10 pt-safe pb-safe pl-safe pr-safe">
+        <div className="dg-slide-up mx-auto my-auto w-full max-w-md rounded-3xl border border-rose-200 dark:border-rose-800 bg-white/95 dark:bg-[#161b19] backdrop-blur-md p-6 sm:p-7 text-center shadow-xl space-y-4">
           <div className="flex justify-center">
             <DukanGoLogo size="sm" showWordmark wordmarkSuffix="Partner" />
           </div>
-          <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-2xl bg-rose-50 text-rose-700">
+          <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-2xl bg-rose-50 dark:bg-rose-950/50 text-rose-700 dark:text-rose-400">
             <Trash2 className="h-8 w-8" />
           </div>
-          <h1 className="text-2xl font-extrabold text-neutral-950">
+          <h1 className="text-2xl font-extrabold text-neutral-950 dark:text-zinc-100">
             Account Removed by Admin
           </h1>
-          <p className="text-sm text-neutral-600 leading-relaxed">
+          <p className="text-sm text-neutral-600 dark:text-zinc-400 leading-relaxed">
             Aapki shop ko DukanGo Admin ne remove / delete kar diya hai. Ab aap naye orders receive nahi kar sakte. Zyada jaankari ke liye Admin support se sampark karein.
           </p>
           <div className="grid grid-cols-1 gap-2.5 pt-2">
@@ -1086,7 +1184,7 @@ export const ShopkeeperPortal: React.FC = () => {
             <button
               type="button"
               onClick={() => void signOutUser()}
-              className="min-h-[42px] w-full rounded-xl border border-neutral-200 text-xs font-bold text-neutral-700 cursor-pointer"
+              className="min-h-[42px] w-full rounded-xl border border-neutral-200 dark:border-white/15 text-xs font-bold text-neutral-700 dark:text-zinc-300 cursor-pointer"
             >
               Sign Out
             </button>
@@ -1101,16 +1199,16 @@ export const ShopkeeperPortal: React.FC = () => {
     const isRejected = shop.approvalStatus === 'REJECTED';
     const isPaused = shop.approvalStatus === 'PAUSED';
     return (
-      <div className="flex h-[100dvh] w-full flex-col overflow-y-auto overflow-x-hidden [-webkit-overflow-scrolling:touch] bg-[#f9f2e8]/45 px-4 py-10 pt-safe pb-safe pl-safe pr-safe">
-        <div className="dg-slide-up mx-auto my-auto w-full max-w-md rounded-3xl border border-neutral-200 bg-white/95 backdrop-blur-md p-6 sm:p-7 text-center shadow-xl space-y-4">
+      <div className="flex h-[100dvh] w-full flex-col overflow-y-auto overflow-x-hidden [-webkit-overflow-scrolling:touch] bg-[#f9f2e8]/45 dark:bg-[#0d1110] px-4 py-10 pt-safe pb-safe pl-safe pr-safe">
+        <div className="dg-slide-up mx-auto my-auto w-full max-w-md rounded-3xl border border-neutral-200 dark:border-white/10 bg-white/95 dark:bg-[#161b19] backdrop-blur-md p-6 sm:p-7 text-center shadow-xl space-y-4">
           <div className="flex justify-center">
             <DukanGoLogo size="sm" showWordmark wordmarkSuffix="Partner" />
           </div>
           <div
             className={`mx-auto flex h-16 w-16 items-center justify-center rounded-2xl ${
               isRejected || isPaused
-                ? 'bg-rose-50 text-rose-700'
-                : 'bg-orange-50 text-orange-700'
+                ? 'bg-rose-50 dark:bg-rose-950/50 text-rose-700 dark:text-rose-400'
+                : 'bg-orange-50 dark:bg-orange-950/50 text-orange-700 dark:text-orange-400'
             }`}
           >
             {isRejected || isPaused ? (
@@ -1119,24 +1217,29 @@ export const ShopkeeperPortal: React.FC = () => {
               <Clock className="h-8 w-8" />
             )}
           </div>
-          <h1 className="text-2xl font-extrabold text-neutral-950">
+          <h1 className="text-2xl font-extrabold text-neutral-950 dark:text-zinc-100">
             {isRejected
               ? 'Shop Blocked / KYC Rejected'
               : isPaused
                 ? 'Shop Paused by Admin'
                 : 'Verification Pending'}
           </h1>
-          <p className="text-sm text-neutral-600 leading-relaxed">
+          <p className="text-sm text-neutral-600 dark:text-zinc-400 leading-relaxed">
             {isRejected
               ? 'Admin ne aapki shop block / reject kar di hai. Kripya apni shop & KYC details update karke resubmit karein ya Admin se sampark karein.'
               : isPaused
                 ? 'Admin ne aapki shop ko temporarily pause kar diya hai. Jab tak Admin dobara activate nahi karega, naye orders nahi aayenge.'
                 : `${shop.name} has been submitted for KYC verification. This screen will unlock automatically the instant Admin approves your shop.`}
           </p>
-          <div className="rounded-2xl bg-neutral-50 p-4 text-left text-xs space-y-1.5 border border-neutral-100">
+          <div className="rounded-2xl bg-neutral-50 dark:bg-[#0f1412] p-4 text-left text-xs text-neutral-800 dark:text-zinc-300 space-y-1.5 border border-neutral-100 dark:border-white/10">
             <p>
               <strong>Shop:</strong> {shop.name} ({shop.category})
             </p>
+            {(shop.city || shop.state) && (
+              <p>
+                <strong>Location:</strong> {[shop.city, shop.state].filter(Boolean).join(', ')}
+              </p>
+            )}
             <p>
               <strong>Address:</strong> {shop.address}
             </p>
@@ -1164,9 +1267,9 @@ export const ShopkeeperPortal: React.FC = () => {
           <button
             type="button"
             onClick={() => void signOutUser()}
-            className="min-h-[42px] w-full rounded-xl border border-neutral-200 text-xs font-bold text-neutral-700 hover:bg-neutral-50 cursor-pointer"
+            className="min-h-[42px] w-full rounded-xl border border-neutral-200 dark:border-white/15 text-xs font-bold text-neutral-700 dark:text-zinc-300 hover:bg-neutral-50 dark:hover:bg-white/5 cursor-pointer"
           >
-            Sign Out
+            {t('common.signOut')}
           </button>
         </div>
       </div>
@@ -1174,17 +1277,18 @@ export const ShopkeeperPortal: React.FC = () => {
   }
 
   return (
-    <div className="h-[100dvh] w-full flex flex-col overflow-hidden bg-white text-neutral-950">
+    <div className="h-[100dvh] w-full flex flex-col overflow-hidden bg-white dark:bg-[#0d1110] text-neutral-950 dark:text-zinc-100">
       {/* Standalone Shopkeeper Header — NO links to Customer/Rider/Admin */}
-      <header className="shrink-0 z-30 border-b border-neutral-200/80 dg-glass-strong pt-safe pl-safe pr-safe">
+      <header className="shrink-0 z-30 border-b border-neutral-200/80 dark:border-white/10 dg-glass-strong pt-safe pl-safe pr-safe">
         <div className="mx-auto flex h-14 max-w-6xl items-center justify-between gap-2 px-3 sm:px-6">
           <div className="flex items-center gap-2 min-w-0">
             <DukanGoLogo size="xs" showWordmark wordmarkSuffix="Partner" />
-            <span className="hidden md:inline text-xs font-semibold text-neutral-500 truncate">
+            <span className="hidden md:inline text-xs font-semibold text-neutral-500 dark:text-zinc-400 truncate">
               · {shop.name}
             </span>
           </div>
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+            <LanguageSelector variant="compact" />
             <ThemeToggleButton />
             <PWAInstallButton compact />
             <button
@@ -1194,8 +1298,10 @@ export const ShopkeeperPortal: React.FC = () => {
                   .then(() => notify(shop.isOpen ? 'Shop marked closed' : 'Shop is now OPEN', 'info'))
                   .catch(() => notify('Could not update status', 'error'));
               }}
-              className={`inline-flex min-h-[34px] items-center gap-1.5 rounded-xl px-3 text-xs font-bold whitespace-nowrap active:scale-[0.97] transition cursor-pointer ${
-                shop.isOpen ? 'bg-emerald-700 text-white shadow-sm' : 'bg-neutral-200 text-neutral-700'
+              className={`inline-flex min-h-[34px] items-center gap-1.5 rounded-xl px-2.5 sm:px-3 text-xs font-bold whitespace-nowrap active:scale-[0.97] transition cursor-pointer ${
+                shop.isOpen
+                  ? 'bg-emerald-700 text-white shadow-sm'
+                  : 'bg-neutral-200 dark:bg-zinc-800 text-neutral-700 dark:text-zinc-300'
               }`}
             >
               {shop.isOpen && (
@@ -1203,7 +1309,7 @@ export const ShopkeeperPortal: React.FC = () => {
                   <span className="dg-pulse-ring h-2 w-2 rounded-full bg-emerald-300" />
                 </span>
               )}
-              <span>{shop.isOpen ? 'Open' : 'Closed'}</span>
+              <span>{shop.isOpen ? t('common.open') : t('common.closed')}</span>
             </button>
           </div>
         </div>
@@ -1212,17 +1318,17 @@ export const ShopkeeperPortal: React.FC = () => {
       <main className="dg-scroll-body w-full pl-safe pr-safe">
         <div className="mx-auto w-full max-w-6xl px-3 sm:px-6 pt-4 pb-[calc(96px+env(safe-area-inset-bottom))] lg:pb-12">
         {/* Desktop tabs */}
-        <div className="mb-6 hidden lg:flex items-center justify-between border-b border-neutral-200 pb-3">
+        <div className="mb-6 hidden lg:flex items-center justify-between border-b border-neutral-200 dark:border-white/10 pb-3">
           <div className="flex items-center gap-1">
             {(
               [
-                { id: 'incoming', label: pendingCount > 0 ? `Orders (${pendingCount} new)` : 'Orders' },
+                { id: 'incoming', label: pendingCount > 0 ? `${t('nav.liveOrders')} (${pendingCount})` : t('nav.liveOrders') },
                 {
                   id: 'handover',
-                  label: activeOtpCount > 0 ? `Handover / OTP (${activeOtpCount})` : 'Handover & Returns',
+                  label: activeOtpCount > 0 ? `${t('nav.handover')} (${activeOtpCount})` : t('nav.handover'),
                 },
-                { id: 'inventory', label: `Inventory (${products.length})` },
-                { id: 'profile', label: 'Shop & KYC' },
+                { id: 'inventory', label: `${t('nav.products')} (${products.length})` },
+                { id: 'profile', label: t('nav.profile') },
               ] as const
             ).map((item) => (
               <button
@@ -1231,15 +1337,15 @@ export const ShopkeeperPortal: React.FC = () => {
                 onClick={() => setTab(item.id)}
                 className={`min-h-[40px] rounded-xl px-4 text-sm font-semibold whitespace-nowrap shrink-0 cursor-pointer ${
                   tab === item.id
-                    ? 'bg-neutral-950 text-white'
-                    : 'text-neutral-600 hover:bg-neutral-100 hover:text-neutral-950'
+                    ? 'bg-neutral-950 dark:bg-orange-600 text-white'
+                    : 'text-neutral-600 dark:text-zinc-400 hover:bg-neutral-100 dark:hover:bg-white/10 hover:text-neutral-950 dark:hover:text-zinc-100'
                 }`}
               >
                 {item.label}
               </button>
             ))}
           </div>
-          <span className="inline-flex items-center gap-1 text-xs font-bold text-emerald-700">
+          <span className="inline-flex items-center gap-1 text-xs font-bold text-emerald-700 dark:text-emerald-400">
             <UserCheck className="h-4 w-4" /> Approved Partner
           </span>
         </div>
@@ -1266,21 +1372,21 @@ export const ShopkeeperPortal: React.FC = () => {
 
         {/* KPI row */}
         <div className="mb-6 grid grid-cols-3 gap-2 sm:gap-4 dg-fade-up">
-          <div className="min-w-0 rounded-2xl border border-neutral-200 bg-white p-3 sm:p-4 shadow-xs">
-            <p className="text-[11px] sm:text-xs font-medium text-neutral-500 truncate">New Alerts</p>
-            <p className="mt-1 font-mono text-xl sm:text-2xl font-extrabold text-orange-700 tabular-nums">
+          <div className="min-w-0 rounded-2xl border border-neutral-200 dark:border-white/10 bg-white dark:bg-[#161b19] p-3 sm:p-4 shadow-xs">
+            <p className="text-[11px] sm:text-xs font-medium text-neutral-500 dark:text-zinc-400 truncate">New Alerts</p>
+            <p className="mt-1 font-mono text-xl sm:text-2xl font-extrabold text-orange-700 dark:text-orange-400 tabular-nums">
               {pendingCount}
             </p>
           </div>
-          <div className="min-w-0 rounded-2xl border border-neutral-200 bg-white p-3 sm:p-4 shadow-xs">
-            <p className="text-[11px] sm:text-xs font-medium text-neutral-500 truncate">Active OTPs</p>
-            <p className="mt-1 font-mono text-xl sm:text-2xl font-extrabold text-neutral-950 tabular-nums">
+          <div className="min-w-0 rounded-2xl border border-neutral-200 dark:border-white/10 bg-white dark:bg-[#161b19] p-3 sm:p-4 shadow-xs">
+            <p className="text-[11px] sm:text-xs font-medium text-neutral-500 dark:text-zinc-400 truncate">Active OTPs</p>
+            <p className="mt-1 font-mono text-xl sm:text-2xl font-extrabold text-neutral-950 dark:text-zinc-100 tabular-nums">
               {activeOtpCount}
             </p>
           </div>
-          <div className="min-w-0 rounded-2xl border border-neutral-200 bg-white p-3 sm:p-4 shadow-xs">
-            <p className="text-[11px] sm:text-xs font-medium text-neutral-500 truncate">In Stock</p>
-            <p className="mt-1 font-mono text-xl sm:text-2xl font-extrabold text-emerald-700 tabular-nums">
+          <div className="min-w-0 rounded-2xl border border-neutral-200 dark:border-white/10 bg-white dark:bg-[#161b19] p-3 sm:p-4 shadow-xs">
+            <p className="text-[11px] sm:text-xs font-medium text-neutral-500 dark:text-zinc-400 truncate">In Stock</p>
+            <p className="mt-1 font-mono text-xl sm:text-2xl font-extrabold text-emerald-700 dark:text-emerald-400 tabular-nums">
               {products.filter((p) => p.inStock).length}
             </p>
           </div>
@@ -1288,13 +1394,13 @@ export const ShopkeeperPortal: React.FC = () => {
 
         {/* Today's Settlement Card */}
         {(tab === 'incoming' || tab === 'handover') && (
-          <section className="mb-6 rounded-3xl border border-emerald-200 bg-emerald-50/60 p-4 sm:p-5 space-y-3 dg-fade-up">
+          <section className="mb-6 rounded-3xl border border-emerald-200 dark:border-emerald-800/70 bg-emerald-50/60 dark:bg-emerald-950/25 p-4 sm:p-5 space-y-3 dg-fade-up">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
-                <p className="text-[11px] font-bold uppercase tracking-wider text-emerald-800">
-                  Today&apos;s Settlement · {todaySettlement.dateLabel}
+                <p className="text-[11px] font-bold uppercase tracking-wider text-emerald-800 dark:text-emerald-300">
+                  {t('partner.todaySettlement')} · {todaySettlement.dateLabel}
                 </p>
-                <p className="text-xs text-emerald-900/80">
+                <p className="text-xs text-emerald-900/80 dark:text-emerald-200/80">
                   {shop.name} · Payout UPI: <span className="font-mono font-semibold">{shop.upiId}</span>
                 </p>
               </div>
@@ -1310,7 +1416,7 @@ export const ShopkeeperPortal: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => window.print()}
-                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-emerald-300 bg-white px-3 text-xs font-bold text-emerald-900 hover:bg-emerald-100 active:scale-[0.97] transition cursor-pointer"
+                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-emerald-300 dark:border-emerald-700 bg-white dark:bg-[#161b19] px-3 text-xs font-bold text-emerald-900 dark:text-emerald-200 hover:bg-emerald-100 dark:hover:bg-emerald-950/60 active:scale-[0.97] transition cursor-pointer"
                 >
                   <Printer className="h-3.5 w-3.5" />
                   <span>Print</span>
@@ -1318,21 +1424,21 @@ export const ShopkeeperPortal: React.FC = () => {
               </div>
             </div>
             <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
-              <div className="rounded-2xl bg-white p-3 border border-emerald-100">
-                <p className="text-[11px] font-medium text-neutral-500">Completed Orders</p>
-                <p className="mt-0.5 font-mono text-lg font-extrabold text-neutral-950 tabular-nums">
+              <div className="rounded-2xl bg-white dark:bg-[#161b19] p-3 border border-emerald-100 dark:border-emerald-900/60">
+                <p className="text-[11px] font-medium text-neutral-500 dark:text-zinc-400">{t('partner.completedOrders')}</p>
+                <p className="mt-0.5 font-mono text-lg font-extrabold text-neutral-950 dark:text-zinc-100 tabular-nums">
                   {todaySettlement.completedOrders}
                 </p>
               </div>
-              <div className="rounded-2xl bg-white p-3 border border-emerald-100">
-                <p className="text-[11px] font-medium text-neutral-500">Gross Sales</p>
-                <p className="mt-0.5 font-mono text-lg font-extrabold text-neutral-950 tabular-nums">
+              <div className="rounded-2xl bg-white dark:bg-[#161b19] p-3 border border-emerald-100 dark:border-emerald-900/60">
+                <p className="text-[11px] font-medium text-neutral-500 dark:text-zinc-400">{t('partner.grossSales')}</p>
+                <p className="mt-0.5 font-mono text-lg font-extrabold text-neutral-950 dark:text-zinc-100 tabular-nums">
                   {formatINR(todaySettlement.grossSales)}
                 </p>
               </div>
-              <div className="rounded-2xl bg-white p-3 border border-emerald-100">
-                <p className="text-[11px] font-medium text-neutral-500">Commission</p>
-                <p className="mt-0.5 font-mono text-lg font-extrabold text-rose-700 tabular-nums">
+              <div className="rounded-2xl bg-white dark:bg-[#161b19] p-3 border border-emerald-100 dark:border-emerald-900/60">
+                <p className="text-[11px] font-medium text-neutral-500 dark:text-zinc-400">Commission</p>
+                <p className="mt-0.5 font-mono text-lg font-extrabold text-rose-700 dark:text-rose-400 tabular-nums">
                   −{formatINR(todaySettlement.commission)}
                 </p>
               </div>
@@ -1349,14 +1455,14 @@ export const ShopkeeperPortal: React.FC = () => {
         {/* INCOMING ORDERS */}
         {tab === 'incoming' && (
           <div className="space-y-4">
-            <h1 className="text-2xl font-extrabold tracking-tight text-neutral-950">
-              Incoming Prepaid Orders
+            <h1 className="text-2xl font-extrabold tracking-tight text-neutral-950 dark:text-zinc-100">
+              {t('partner.incomingOrders')}
             </h1>
             {incomingOrders.length === 0 ? (
-              <div className="rounded-3xl border border-neutral-200 bg-neutral-50 py-14 text-center px-4">
-                <Store className="mx-auto h-8 w-8 text-neutral-400" />
-                <p className="mt-3 text-base font-bold text-neutral-900">No incoming alerts yet</p>
-                <p className="mt-1 text-sm text-neutral-600">
+              <div className="rounded-3xl border border-neutral-200 dark:border-white/10 bg-neutral-50 dark:bg-[#161b19] py-14 text-center px-4">
+                <Store className="mx-auto h-8 w-8 text-neutral-400 dark:text-zinc-500" />
+                <p className="mt-3 text-base font-bold text-neutral-900 dark:text-zinc-100">No incoming alerts yet</p>
+                <p className="mt-1 text-sm text-neutral-600 dark:text-zinc-400">
                   New prepaid orders placed for {shop.name} will pop up here in real time.
                 </p>
               </div>
@@ -1369,66 +1475,66 @@ export const ShopkeeperPortal: React.FC = () => {
                   return (
                     <article
                       key={order.id}
-                      className="flex flex-col justify-between rounded-3xl border border-neutral-200 bg-white p-5"
+                      className="flex flex-col justify-between rounded-3xl border border-neutral-200 dark:border-white/10 bg-white dark:bg-[#161b19] p-5"
                     >
                       <div>
                         <div className="flex items-start justify-between gap-3">
                           <div>
-                            <p className="font-mono text-xs font-semibold text-neutral-500">
+                            <p className="font-mono text-xs font-semibold text-neutral-500 dark:text-zinc-400">
                               {order.orderNumber} · {formatTime(order.createdAt || order.timeline[0]?.timestamp)}
                             </p>
-                            <h2 className="mt-1 text-lg font-extrabold text-neutral-950">
+                            <h2 className="mt-1 text-lg font-extrabold text-neutral-950 dark:text-zinc-100">
                               {order.customerName}
                             </h2>
-                            <p className="text-xs text-neutral-600">{order.deliveryAddress}</p>
+                            <p className="text-xs text-neutral-600 dark:text-zinc-400">{order.deliveryAddress}</p>
                           </div>
                           <div className="text-right shrink-0">
-                            <p className="text-[10px] font-semibold uppercase tracking-wide text-neutral-500">
+                            <p className="text-[10px] font-semibold uppercase tracking-wide text-neutral-500 dark:text-zinc-400">
                               Shop Payable
                             </p>
-                            <p className="font-mono text-lg font-extrabold text-emerald-700 tabular-nums">
+                            <p className="font-mono text-lg font-extrabold text-emerald-700 dark:text-emerald-400 tabular-nums">
                               {formatINR(
                                 typeof order.shopPayableAmount === 'number'
                                   ? order.shopPayableAmount
                                   : order.subtotal
                               )}
                             </p>
-                            <p className="font-mono text-[11px] text-neutral-500 tabular-nums">
+                            <p className="font-mono text-[11px] text-neutral-500 dark:text-zinc-400 tabular-nums">
                               Items: {formatINR(order.subtotal)}
                               {(order.platformCommission ?? 0) > 0
                                 ? ` − ₹${order.platformCommission} comm.`
                                 : ''}
                             </p>
-                            <span className="mt-1 inline-flex items-center gap-1 rounded-lg bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-800 whitespace-nowrap">
-                              <CheckCircle2 className="h-3 w-3 shrink-0 text-emerald-700" />
+                            <span className="mt-1 inline-flex items-center gap-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 px-2 py-0.5 text-[10px] font-bold text-emerald-800 dark:text-emerald-300 whitespace-nowrap">
+                              <CheckCircle2 className="h-3 w-3 shrink-0 text-emerald-700 dark:text-emerald-400" />
                               {order.paymentMode === 'COD' ? 'COD ORDER' : 'PAID ONLINE'}
                             </span>
                           </div>
                         </div>
 
-                        <ul className="mt-4 divide-y divide-neutral-100 rounded-2xl bg-neutral-50 px-4 py-1">
+                        <ul className="mt-4 divide-y divide-neutral-100 dark:divide-white/10 rounded-2xl bg-neutral-50 dark:bg-[#0f1412] px-4 py-1">
                           {order.items.map((item) => (
                             <li
                               key={item.productId}
                               className="flex items-center justify-between gap-3 py-2.5 text-sm"
                             >
-                              <span className="text-neutral-900">
+                              <span className="text-neutral-900 dark:text-zinc-100">
                                 <span className="font-mono font-bold">{item.quantity}×</span>{' '}
                                 {item.name}{' '}
-                                <span className="text-xs text-neutral-500">({item.unit})</span>
+                                <span className="text-xs text-neutral-500 dark:text-zinc-400">({item.unit})</span>
                               </span>
-                              <span className="font-mono font-medium text-neutral-700 tabular-nums">
+                              <span className="font-mono font-medium text-neutral-700 dark:text-zinc-300 tabular-nums">
                                 {formatINR(item.price * item.quantity)}
                               </span>
                             </li>
                           ))}
                         </ul>
 
-                        <div className="mt-3 flex items-center justify-between text-xs text-neutral-600">
+                        <div className="mt-3 flex items-center justify-between text-xs text-neutral-600 dark:text-zinc-400">
                           {order.customerPhone ? (
                             <a
                               href={`tel:${order.customerPhone}`}
-                              className="inline-flex items-center gap-1 font-semibold text-neutral-800 hover:underline"
+                              className="inline-flex items-center gap-1 font-semibold text-neutral-800 dark:text-zinc-200 hover:underline"
                             >
                               <Phone className="h-3.5 w-3.5" /> {order.customerPhone}
                             </a>
@@ -1439,12 +1545,12 @@ export const ShopkeeperPortal: React.FC = () => {
                         </div>
                       </div>
 
-                      <div className="mt-5 border-t border-neutral-100 pt-4">
+                      <div className="mt-5 border-t border-neutral-100 dark:border-white/10 pt-4">
                         {order.status === 'PLACED' ? (
                           isPickingPrep ? (
-                            <div className="space-y-3 rounded-2xl bg-neutral-50 p-4 border border-neutral-200">
+                            <div className="space-y-3 rounded-2xl bg-neutral-50 dark:bg-[#0f1412] p-4 border border-neutral-200 dark:border-white/10">
                               <div className="flex items-center justify-between gap-2">
-                                <span className="flex items-center gap-1.5 text-xs font-bold text-neutral-950">
+                                <span className="flex items-center gap-1.5 text-xs font-bold text-neutral-950 dark:text-zinc-100">
                                   <Clock className="h-4 w-4 text-orange-600" />
                                   Ready / Preparation Time
                                 </span>
@@ -1452,7 +1558,7 @@ export const ShopkeeperPortal: React.FC = () => {
                                   type="button"
                                   disabled={isOrderBusy}
                                   onClick={() => setAcceptingOrderId(null)}
-                                  className="text-xs font-semibold text-neutral-500 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                                  className="text-xs font-semibold text-neutral-500 dark:text-zinc-400 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                                 >
                                   Cancel
                                 </button>
@@ -1466,8 +1572,8 @@ export const ShopkeeperPortal: React.FC = () => {
                                     onClick={() => setSelectedPrepTime(mins)}
                                     className={`min-h-[42px] rounded-xl font-mono text-xs font-bold cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed ${
                                       selectedPrepTime === mins
-                                        ? 'bg-neutral-950 text-white'
-                                        : 'border border-neutral-300 bg-white text-neutral-800'
+                                        ? 'bg-neutral-950 dark:bg-orange-600 text-white'
+                                        : 'border border-neutral-300 dark:border-white/15 bg-white dark:bg-[#161b19] text-neutral-800 dark:text-zinc-200'
                                     }`}
                                   >
                                     {mins} min
@@ -1491,9 +1597,9 @@ export const ShopkeeperPortal: React.FC = () => {
                                 type="button"
                                 disabled={isOrderBusy}
                                 onClick={() => void handleReject(order)}
-                                className="min-h-[46px] rounded-xl border border-rose-200 bg-white text-sm font-bold text-rose-700 hover:bg-rose-50 active:scale-[0.97] disabled:opacity-60 disabled:cursor-not-allowed transition cursor-pointer"
+                                className="min-h-[46px] rounded-xl border border-rose-200 dark:border-rose-800 bg-white dark:bg-transparent text-sm font-bold text-rose-700 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 active:scale-[0.97] disabled:opacity-60 disabled:cursor-not-allowed transition cursor-pointer"
                               >
-                                {orderBusy === 'reject' ? 'Rejecting...' : 'Reject Order'}
+                                {orderBusy === 'reject' ? 'Rejecting...' : t('common.reject')}
                               </button>
                               <button
                                 type="button"
@@ -1504,16 +1610,16 @@ export const ShopkeeperPortal: React.FC = () => {
                                 }}
                                 className="min-h-[46px] rounded-xl bg-gradient-to-r from-[#ff7a3d] to-[#ff5a1f] text-sm font-bold text-white shadow-sm hover:brightness-105 active:scale-[0.97] disabled:opacity-60 disabled:cursor-not-allowed transition cursor-pointer"
                               >
-                                Accept Order
+                                {t('common.accept')}
                               </button>
                             </div>
                           )
                         ) : (
-                          <div className="rounded-2xl bg-orange-50 px-4 py-3">
-                            <p className="text-xs font-bold text-orange-950">
+                          <div className="rounded-2xl bg-orange-50 dark:bg-orange-950/40 px-4 py-3">
+                            <p className="text-xs font-bold text-orange-950 dark:text-orange-200">
                               Ready in {order.prepTimeMinutes || 15} min · Broadcast live to riders
                             </p>
-                            <p className="text-xs text-orange-800">
+                            <p className="text-xs text-orange-800 dark:text-orange-300">
                               {order.matchedRiderName
                                 ? `Nearest rider: ${order.matchedRiderName} (${order.matchedRiderDistanceKm} km away)`
                                 : 'Pickup OTP appears here automatically once a rider accepts.'}
@@ -1532,12 +1638,12 @@ export const ShopkeeperPortal: React.FC = () => {
         {/* HANDOVER & RETURNS */}
         {tab === 'handover' && (
           <div className="space-y-4">
-            <h1 className="text-2xl font-extrabold tracking-tight text-neutral-950">
+            <h1 className="text-2xl font-extrabold tracking-tight text-neutral-950 dark:text-zinc-100">
               Pickup OTP &amp; Returns
             </h1>
             {handoverOrders.length === 0 ? (
-              <div className="rounded-3xl border border-neutral-200 bg-neutral-50 py-14 text-center">
-                <p className="text-sm font-semibold text-neutral-600">
+              <div className="rounded-3xl border border-neutral-200 dark:border-white/10 bg-neutral-50 dark:bg-[#161b19] py-14 text-center">
+                <p className="text-sm font-semibold text-neutral-600 dark:text-zinc-400">
                   No rider-assigned, returning, or handed-over orders yet.
                 </p>
               </div>
@@ -1550,20 +1656,20 @@ export const ShopkeeperPortal: React.FC = () => {
                   return (
                     <article
                       key={order.id}
-                      className={`rounded-3xl border bg-white p-5 space-y-4 ${
-                        isReturning ? 'border-rose-400' : 'border-neutral-200'
+                      className={`rounded-3xl border bg-white dark:bg-[#161b19] p-5 space-y-4 ${
+                        isReturning ? 'border-rose-400 dark:border-rose-700' : 'border-neutral-200 dark:border-white/10'
                       }`}
                     >
                       <div className="flex items-start justify-between gap-3">
                         <div>
-                          <p className="font-mono text-xs font-semibold text-neutral-500">
+                          <p className="font-mono text-xs font-semibold text-neutral-500 dark:text-zinc-400">
                             {order.orderNumber}
                           </p>
-                          <h2 className="mt-1 text-lg font-extrabold text-neutral-950">
+                          <h2 className="mt-1 text-lg font-extrabold text-neutral-950 dark:text-zinc-100">
                             {order.customerName}
                           </h2>
-                          <p className="text-xs text-neutral-600">
-                            Rider: <strong className="text-neutral-900">{order.riderName || 'Assigned'}</strong>
+                          <p className="text-xs text-neutral-600 dark:text-zinc-400">
+                            Rider: <strong className="text-neutral-900 dark:text-zinc-100">{order.riderName || 'Assigned'}</strong>
                             {order.prepTimeMinutes && <span> · Prep {order.prepTimeMinutes} min</span>}
                           </p>
                         </div>
@@ -1571,12 +1677,12 @@ export const ShopkeeperPortal: React.FC = () => {
                           <span
                             className={`block text-xs font-bold ${
                               isReturning
-                                ? 'text-rose-700'
+                                ? 'text-rose-700 dark:text-rose-400'
                                 : isReturned
-                                  ? 'text-neutral-700'
+                                  ? 'text-neutral-700 dark:text-zinc-300'
                                   : isHandedOver
-                                    ? 'text-emerald-700'
-                                    : 'text-orange-700'
+                                    ? 'text-emerald-700 dark:text-emerald-400'
+                                    : 'text-orange-700 dark:text-orange-400'
                             }`}
                           >
                             {order.status === 'DELIVERED'
@@ -1589,7 +1695,7 @@ export const ShopkeeperPortal: React.FC = () => {
                                     ? 'Ready / Handed Over'
                                     : 'Awaiting Pickup OTP'}
                           </span>
-                          <span className="inline-flex items-center gap-1 rounded-lg bg-emerald-50 px-2 py-0.5 text-[11px] font-bold text-emerald-800">
+                          <span className="inline-flex items-center gap-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 px-2 py-0.5 text-[11px] font-bold text-emerald-800 dark:text-emerald-300">
                             PAID ONLINE (Prepaid)
                           </span>
                         </div>
@@ -1622,14 +1728,14 @@ export const ShopkeeperPortal: React.FC = () => {
                       )}
 
                       {isReturned && (
-                        <div className="flex items-center gap-2.5 rounded-2xl bg-neutral-100 px-4 py-3">
-                          <CheckCircle2 className="h-5 w-5 text-emerald-700" />
-                          <p className="text-sm font-bold text-neutral-900">Returned to Shop (OTP Verified)</p>
+                        <div className="flex items-center gap-2.5 rounded-2xl bg-neutral-100 dark:bg-white/5 px-4 py-3">
+                          <CheckCircle2 className="h-5 w-5 text-emerald-700 dark:text-emerald-400" />
+                          <p className="text-sm font-bold text-neutral-900 dark:text-zinc-100">Returned to Shop (OTP Verified)</p>
                         </div>
                       )}
 
                       {!isHandedOver && !isReturning && !isReturned && (
-                        <div className="rounded-2xl bg-neutral-950 p-4 text-white">
+                        <div className="rounded-2xl bg-neutral-950 dark:bg-[#0a0d0c] dark:border dark:border-white/10 p-4 text-white">
                           <div className="flex flex-wrap items-center justify-between gap-3">
                             <div>
                               <div className="flex items-center gap-1.5 text-orange-400">
@@ -1655,11 +1761,11 @@ export const ShopkeeperPortal: React.FC = () => {
                       )}
 
                       {isHandedOver && !isReturning && !isReturned && (
-                        <div className="flex items-center gap-2.5 rounded-2xl bg-emerald-50 px-4 py-3 text-emerald-900">
-                          <CheckCircle2 className="h-5 w-5 text-emerald-700" />
+                        <div className="flex items-center gap-2.5 rounded-2xl bg-emerald-50 dark:bg-emerald-950/40 px-4 py-3 text-emerald-900 dark:text-emerald-200">
+                          <CheckCircle2 className="h-5 w-5 text-emerald-700 dark:text-emerald-400" />
                           <div>
                             <p className="text-sm font-bold">Ready / Handed Over</p>
-                            <p className="text-xs text-emerald-800">
+                            <p className="text-xs text-emerald-800 dark:text-emerald-300">
                               Pickup OTP verified by {order.riderName}
                             </p>
                           </div>
@@ -1677,7 +1783,7 @@ export const ShopkeeperPortal: React.FC = () => {
         {tab === 'inventory' && (
           <div className="space-y-5">
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <h1 className="text-2xl font-extrabold tracking-tight text-neutral-950">
+              <h1 className="text-2xl font-extrabold tracking-tight text-neutral-950 dark:text-zinc-100">
                 Menu &amp; Inventory
               </h1>
               <button
@@ -1694,26 +1800,26 @@ export const ShopkeeperPortal: React.FC = () => {
                 className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-gradient-to-r from-[#ff7a3d] to-[#ff5a1f] px-4 text-sm font-bold text-white shadow-sm hover:brightness-105 active:scale-[0.97] transition cursor-pointer"
               >
                 {showAddForm ? <X className="h-4 w-4" /> : <Plus className="h-4 w-4" />}
-                <span>{showAddForm ? 'Close Editor' : 'Add Product'}</span>
+                <span>{showAddForm ? t('common.close') : t('partner.addProduct')}</span>
               </button>
             </div>
 
             {/* Store-Wide Sale Card */}
-            <div className="rounded-3xl border border-neutral-200 bg-white p-4 sm:p-5 space-y-3">
+            <div className="rounded-3xl border border-neutral-200 dark:border-white/10 bg-white dark:bg-[#161b19] p-4 sm:p-5 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="flex items-center gap-2.5 min-w-0">
-                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-orange-50 text-orange-600">
+                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-orange-50 dark:bg-orange-950/50 text-orange-600 dark:text-orange-400">
                     <Percent className="h-5 w-5" />
                   </div>
                   <div className="min-w-0">
-                    <h2 className="text-sm font-extrabold text-neutral-950">Store-Wide Sale</h2>
-                    <p className="text-xs text-neutral-500">
-                      Highlight a store sale badge on your shop card for Rewari customers.
+                    <h2 className="text-sm font-extrabold text-neutral-950 dark:text-zinc-100">Store-Wide Sale</h2>
+                    <p className="text-xs text-neutral-500 dark:text-zinc-400">
+                      Highlight a store sale badge on your shop card for customers near you.
                     </p>
                   </div>
                 </div>
                 {shop.offersDisabledByAdmin ? (
-                  <span className="inline-flex items-center gap-1 rounded-xl bg-rose-50 px-3 py-1.5 text-xs font-bold text-rose-700">
+                  <span className="inline-flex items-center gap-1 rounded-xl bg-rose-50 dark:bg-rose-950/50 px-3 py-1.5 text-xs font-bold text-rose-700 dark:text-rose-400">
                     <AlertTriangle className="h-3.5 w-3.5" /> Disabled by Admin
                   </span>
                 ) : (
@@ -1724,7 +1830,7 @@ export const ShopkeeperPortal: React.FC = () => {
                     className={`min-h-[38px] rounded-xl px-4 text-xs font-bold transition cursor-pointer disabled:opacity-60 ${
                       shop.storeSaleActive
                         ? 'bg-emerald-700 text-white'
-                        : 'bg-neutral-200 text-neutral-800 hover:bg-neutral-300'
+                        : 'bg-neutral-200 dark:bg-zinc-800 text-neutral-800 dark:text-zinc-200 hover:bg-neutral-300 dark:hover:bg-zinc-700'
                     }`}
                   >
                     {shop.storeSaleActive ? `Sale LIVE (${shop.storeSalePercent ?? 0}% OFF)` : 'Enable Sale'}
@@ -1733,20 +1839,20 @@ export const ShopkeeperPortal: React.FC = () => {
               </div>
 
               {shop.offersDisabledByAdmin ? (
-                <p className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-800">
+                <p className="rounded-xl border border-rose-200 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/40 px-3 py-2 text-xs font-semibold text-rose-800 dark:text-rose-300">
                   Promotional offers for this shop are temporarily disabled by Admin due to offer policy review.
                 </p>
               ) : (
                 <div className="flex flex-wrap items-center gap-2">
                   <label className="flex items-center gap-2">
-                    <span className="text-xs font-semibold text-neutral-600">Discount %</span>
+                    <span className="text-xs font-semibold text-neutral-600 dark:text-zinc-400">Discount %</span>
                     <input
                       type="number"
                       min={0}
                       max={95}
                       value={storeSalePercentInput}
                       onChange={(e) => setStoreSalePercentInput(e.target.value)}
-                      className="min-h-[40px] w-20 rounded-xl border border-neutral-300 px-3 font-mono text-sm font-bold"
+                      className="min-h-[40px] w-20 rounded-xl border border-neutral-300 dark:border-white/15 bg-white dark:bg-[#0f1412] text-neutral-950 dark:text-zinc-100 px-3 font-mono text-sm font-bold"
                     />
                   </label>
                   <button
@@ -1758,13 +1864,13 @@ export const ShopkeeperPortal: React.FC = () => {
                         storeSalePercentInput
                       )
                     }
-                    className="min-h-[40px] rounded-xl bg-neutral-950 px-4 text-xs font-bold text-white cursor-pointer disabled:opacity-60"
+                    className="min-h-[40px] rounded-xl bg-neutral-950 dark:bg-orange-600 px-4 text-xs font-bold text-white cursor-pointer disabled:opacity-60"
                   >
                     {savingStoreSale ? 'Saving...' : 'Save Sale'}
                   </button>
                   {Number(storeSalePercentInput) > 80 && (
-                    <span className="inline-flex items-center gap-1 rounded-xl bg-amber-50 border border-amber-300 px-2.5 py-1.5 text-[11px] font-bold text-amber-900">
-                      <AlertTriangle className="h-3.5 w-3.5 text-amber-600" />
+                    <span className="inline-flex items-center gap-1 rounded-xl bg-amber-50 dark:bg-amber-950/50 border border-amber-300 dark:border-amber-700 px-2.5 py-1.5 text-[11px] font-bold text-amber-900 dark:text-amber-300">
+                      <AlertTriangle className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400" />
                       Warning: &gt;80% OFF may be flagged as fake offer by Admin
                     </span>
                   )}
@@ -1787,13 +1893,13 @@ export const ShopkeeperPortal: React.FC = () => {
             )}
 
             {products.length === 0 ? (
-              <div className="rounded-3xl border border-neutral-200 bg-neutral-50 py-14 text-center">
-                <p className="text-sm font-semibold text-neutral-700">
+              <div className="rounded-3xl border border-neutral-200 dark:border-white/10 bg-neutral-50 dark:bg-[#161b19] py-14 text-center">
+                <p className="text-sm font-semibold text-neutral-700 dark:text-zinc-300">
                   No items added yet. Tap &quot;Add Product&quot; to publish your catalog with pack sizes &amp; variants live to customers.
                 </p>
               </div>
             ) : (
-              <div className="overflow-hidden rounded-3xl border border-neutral-200 bg-white divide-y divide-neutral-100">
+              <div className="overflow-hidden rounded-3xl border border-neutral-200 dark:border-white/10 bg-white dark:bg-[#161b19] divide-y divide-neutral-100 dark:divide-white/10">
                 {products.map((product) => {
                   const isEditing = editingPriceId === product.id;
                   const variants = getProductVariants(product);
@@ -1815,55 +1921,55 @@ export const ShopkeeperPortal: React.FC = () => {
                             src={sanitizeUrl(product.imageUrl)}
                             alt={product.name}
                             referrerPolicy="no-referrer"
-                            className="h-14 w-14 shrink-0 rounded-xl border border-neutral-200 object-cover bg-neutral-50"
+                            className="h-14 w-14 shrink-0 rounded-xl border border-neutral-200 dark:border-white/10 object-cover bg-neutral-50 dark:bg-zinc-900"
                           />
                         )}
                         <div className="min-w-0 flex-1">
                           {(product.subCategory || product.childCategory) && (
-                            <p className="text-[10px] font-bold uppercase tracking-wide text-orange-700 truncate">
+                            <p className="text-[10px] font-bold uppercase tracking-wide text-orange-700 dark:text-orange-400 truncate">
                               {[product.subCategory, product.childCategory].filter(Boolean).join(' › ')}
                             </p>
                           )}
                           <div className="flex flex-wrap items-center gap-1.5">
-                            <p className="text-sm font-bold text-neutral-950">{product.name}</p>
+                            <p className="text-sm font-bold text-neutral-950 dark:text-zinc-100">{product.name}</p>
                             {hasDiscount && !product.offerDisabledByAdmin && (
                               <span
                                 className={`rounded-md px-1.5 py-0.5 text-[10px] font-bold ${
                                   offPct > 80
-                                    ? 'bg-amber-100 text-amber-900'
-                                    : 'bg-emerald-50 text-emerald-700'
+                                    ? 'bg-amber-100 dark:bg-amber-950/60 text-amber-900 dark:text-amber-300'
+                                    : 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300'
                                 }`}
                               >
                                 {offPct}% OFF
                               </span>
                             )}
                             {product.requiresRx && (
-                              <span className="inline-flex items-center gap-0.5 rounded-md bg-rose-50 px-1.5 py-0.5 text-[10px] font-bold text-rose-700">
+                              <span className="inline-flex items-center gap-0.5 rounded-md bg-rose-50 dark:bg-rose-950/60 px-1.5 py-0.5 text-[10px] font-bold text-rose-700 dark:text-rose-300">
                                 <Pill className="h-3 w-3" /> Rx
                               </span>
                             )}
                             {product.isEggless && (
-                              <span className="rounded-md bg-emerald-50 px-1.5 py-0.5 text-[10px] font-bold text-emerald-700">
+                              <span className="rounded-md bg-emerald-50 dark:bg-emerald-950/60 px-1.5 py-0.5 text-[10px] font-bold text-emerald-700 dark:text-emerald-300">
                                 Eggless
                               </span>
                             )}
                             {product.color && (
-                              <span className="rounded-md bg-neutral-100 px-1.5 py-0.5 text-[10px] font-semibold text-neutral-700">
+                              <span className="rounded-md bg-neutral-100 dark:bg-white/10 px-1.5 py-0.5 text-[10px] font-semibold text-neutral-700 dark:text-zinc-300">
                                 {product.color}
                               </span>
                             )}
                             {hasDiscount && offPct > 80 && !product.offerDisabledByAdmin && (
-                              <span className="inline-flex items-center gap-0.5 rounded-md bg-rose-50 px-1.5 py-0.5 text-[10px] font-bold text-rose-700">
+                              <span className="inline-flex items-center gap-0.5 rounded-md bg-rose-50 dark:bg-rose-950/60 px-1.5 py-0.5 text-[10px] font-bold text-rose-700 dark:text-rose-300">
                                 <AlertTriangle className="h-3 w-3" /> Check MRP (&gt;80%)
                               </span>
                             )}
                             {product.offerDisabledByAdmin && (
-                              <span className="rounded-md bg-neutral-100 px-1.5 py-0.5 text-[10px] font-bold text-neutral-500">
+                              <span className="rounded-md bg-neutral-100 dark:bg-white/10 px-1.5 py-0.5 text-[10px] font-bold text-neutral-500 dark:text-zinc-400">
                                 Offer disabled by Admin
                               </span>
                             )}
                           </div>
-                          <p className="text-xs text-neutral-500">
+                          <p className="text-xs text-neutral-500 dark:text-zinc-400">
                             {product.unit}
                             {primaryRate ? ` (${primaryRate})` : ''}
                             {hasDiscount ? (
@@ -1881,8 +1987,8 @@ export const ShopkeeperPortal: React.FC = () => {
                                   key={v.id}
                                   className={`rounded-lg border px-2 py-0.5 font-mono text-[10px] font-semibold ${
                                     v.inStock && v.stock > 0
-                                      ? 'border-neutral-200 bg-neutral-50 text-neutral-800'
-                                      : 'border-rose-200 bg-rose-50 text-rose-600 line-through'
+                                      ? 'border-neutral-200 dark:border-white/10 bg-neutral-50 dark:bg-[#0f1412] text-neutral-800 dark:text-zinc-200'
+                                      : 'border-rose-200 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/40 text-rose-600 dark:text-rose-400 line-through'
                                   }`}
                                 >
                                   {v.label} · {formatINR(v.price)}
@@ -1917,7 +2023,7 @@ export const ShopkeeperPortal: React.FC = () => {
                               placeholder="Price"
                               value={editingPriceValue}
                               onChange={(e) => setEditingPriceValue(e.target.value)}
-                              className="min-h-[40px] w-20 rounded-xl border border-neutral-950 px-2 font-mono text-sm font-bold"
+                              className="min-h-[40px] w-20 rounded-xl border border-neutral-950 dark:border-orange-500 bg-white dark:bg-[#0f1412] text-neutral-950 dark:text-zinc-100 px-2 font-mono text-sm font-bold"
                             />
                             <input
                               type="number"
@@ -1925,18 +2031,18 @@ export const ShopkeeperPortal: React.FC = () => {
                               placeholder="MRP"
                               value={editingMrpValue}
                               onChange={(e) => setEditingMrpValue(e.target.value)}
-                              className="min-h-[40px] w-20 rounded-xl border border-neutral-300 px-2 font-mono text-sm"
+                              className="min-h-[40px] w-20 rounded-xl border border-neutral-300 dark:border-white/15 bg-white dark:bg-[#0f1412] text-neutral-950 dark:text-zinc-100 px-2 font-mono text-sm"
                             />
                             <button
                               type="submit"
-                              className="min-h-[40px] rounded-xl bg-neutral-950 px-3 text-xs font-bold text-white cursor-pointer"
+                              className="min-h-[40px] rounded-xl bg-neutral-950 dark:bg-orange-600 px-3 text-xs font-bold text-white cursor-pointer"
                             >
                               Save
                             </button>
                             <button
                               type="button"
                               onClick={() => setEditingPriceId(null)}
-                              className="min-h-[40px] rounded-xl border border-neutral-200 px-2.5 text-xs font-bold text-neutral-500 cursor-pointer"
+                              className="min-h-[40px] rounded-xl border border-neutral-200 dark:border-white/15 px-2.5 text-xs font-bold text-neutral-500 dark:text-zinc-400 cursor-pointer"
                             >
                               ✕
                             </button>
@@ -1949,7 +2055,7 @@ export const ShopkeeperPortal: React.FC = () => {
                               setEditingPriceValue(String(product.price));
                               setEditingMrpValue(product.mrp ? String(product.mrp) : '');
                             }}
-                            className="min-h-[40px] rounded-xl border border-neutral-200 px-3.5 font-mono text-sm font-bold text-neutral-950 tabular-nums cursor-pointer"
+                            className="min-h-[40px] rounded-xl border border-neutral-200 dark:border-white/15 px-3.5 font-mono text-sm font-bold text-neutral-950 dark:text-zinc-100 tabular-nums cursor-pointer"
                           >
                             {formatINR(product.price)}
                           </button>
@@ -1961,7 +2067,7 @@ export const ShopkeeperPortal: React.FC = () => {
                             setShowAddForm(true);
                           }}
                           aria-label={`Edit ${product.name}`}
-                          className="inline-flex h-10 items-center gap-1 rounded-xl border border-neutral-200 px-3 text-xs font-bold text-neutral-700 hover:border-neutral-950 hover:bg-neutral-50 cursor-pointer"
+                          className="inline-flex h-10 items-center gap-1 rounded-xl border border-neutral-200 dark:border-white/15 px-3 text-xs font-bold text-neutral-700 dark:text-zinc-200 hover:border-neutral-950 dark:hover:border-white/40 hover:bg-neutral-50 dark:hover:bg-white/5 cursor-pointer"
                         >
                           <Pencil className="h-3.5 w-3.5" />
                           <span>Edit</span>
@@ -1980,11 +2086,11 @@ export const ShopkeeperPortal: React.FC = () => {
                           }}
                           className={`min-h-[40px] min-w-[104px] rounded-xl px-3 text-xs font-bold cursor-pointer ${
                             product.inStock
-                              ? 'bg-emerald-50 text-emerald-800'
-                              : 'bg-rose-50 text-rose-800'
+                              ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300'
+                              : 'bg-rose-50 dark:bg-rose-950/60 text-rose-800 dark:text-rose-300'
                           }`}
                         >
-                          {product.inStock ? 'In Stock' : 'Out of Stock'}
+                          {product.inStock ? t('common.inStock') : t('common.outOfStock')}
                         </button>
                         <button
                           type="button"
@@ -1994,7 +2100,7 @@ export const ShopkeeperPortal: React.FC = () => {
                               .then(() => notify('Item removed', 'info'))
                               .catch(() => notify('Delete failed', 'error'));
                           }}
-                          className="flex h-10 w-10 items-center justify-center rounded-xl border border-neutral-200 text-neutral-500 hover:bg-rose-50 hover:text-rose-700 cursor-pointer"
+                          className="flex h-10 w-10 items-center justify-center rounded-xl border border-neutral-200 dark:border-white/15 text-neutral-500 dark:text-zinc-400 hover:bg-rose-50 dark:hover:bg-rose-950/50 hover:text-rose-700 dark:hover:text-rose-400 cursor-pointer"
                         >
                           <Trash2 className="h-4 w-4" />
                         </button>
@@ -2009,9 +2115,9 @@ export const ShopkeeperPortal: React.FC = () => {
 
         {/* SHOP & KYC PROFILE */}
         {tab === 'profile' && (
-          <div className="dg-fade-up mx-auto max-w-xl overflow-hidden rounded-3xl border border-neutral-200 bg-white shadow-xs">
+          <div className="dg-fade-up mx-auto max-w-xl overflow-hidden rounded-3xl border border-neutral-200 dark:border-white/10 bg-white dark:bg-[#161b19] shadow-xs">
             {sanitizeUrl(kyc?.bannerPhotoUrl || shop.image) && (
-              <div className="h-36 w-full overflow-hidden bg-neutral-100">
+              <div className="h-36 w-full overflow-hidden bg-neutral-100 dark:bg-zinc-900">
                 <img
                   src={sanitizeUrl(kyc?.bannerPhotoUrl || shop.image)}
                   alt={shop.name}
@@ -2028,16 +2134,16 @@ export const ShopkeeperPortal: React.FC = () => {
                       src={sanitizeUrl(kyc?.profilePhotoUrl || user.photoURL)}
                       alt="Owner"
                       referrerPolicy="no-referrer"
-                      className="h-14 w-14 shrink-0 rounded-2xl object-cover border border-neutral-200"
+                      className="h-14 w-14 shrink-0 rounded-2xl object-cover border border-neutral-200 dark:border-white/10"
                     />
                   ) : (
-                    <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl bg-neutral-100">
-                      <Store className="h-6 w-6 text-neutral-600" />
+                    <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl bg-neutral-100 dark:bg-white/10">
+                      <Store className="h-6 w-6 text-neutral-600 dark:text-zinc-300" />
                     </div>
                   )}
                   <div className="min-w-0">
-                    <h1 className="text-lg sm:text-xl font-extrabold text-neutral-950 truncate">{shop.name}</h1>
-                    <p className="inline-flex items-center gap-1 text-xs text-emerald-700 font-semibold">
+                    <h1 className="text-lg sm:text-xl font-extrabold text-neutral-950 dark:text-zinc-100 truncate">{shop.name}</h1>
+                    <p className="inline-flex items-center gap-1 text-xs text-emerald-700 dark:text-emerald-400 font-semibold">
                       <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
                       {shop.shopCategory || shop.category} · Approved Partner
                     </p>
@@ -2046,58 +2152,67 @@ export const ShopkeeperPortal: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => void signOutUser()}
-                  className="inline-flex min-h-[40px] shrink-0 items-center gap-1.5 rounded-xl border border-neutral-200 px-3 text-xs font-bold text-neutral-700 hover:bg-neutral-50 active:scale-[0.97] transition cursor-pointer"
+                  className="inline-flex min-h-[40px] shrink-0 items-center gap-1.5 rounded-xl border border-neutral-200 dark:border-white/15 px-3 text-xs font-bold text-neutral-700 dark:text-zinc-300 hover:bg-neutral-50 dark:hover:bg-white/5 active:scale-[0.97] transition cursor-pointer"
                 >
                   <LogOut className="h-3.5 w-3.5" />
-                  <span>Sign Out</span>
+                  <span>{t('common.signOut')}</span>
                 </button>
               </div>
-              <div className="divide-y divide-neutral-100 text-sm">
+              <LanguageSelector variant="card" />
+              <div className="divide-y divide-neutral-100 dark:divide-white/10 text-sm">
+                {(shop.city || shop.state) && (
+                  <div className="py-2.5 flex justify-between gap-3">
+                    <span className="text-neutral-500 dark:text-zinc-400 shrink-0">City / State</span>
+                    <span className="font-semibold text-right">
+                      {[shop.city, shop.state].filter(Boolean).join(', ')}
+                    </span>
+                  </div>
+                )}
                 <div className="py-2.5 flex justify-between gap-3">
-                  <span className="text-neutral-500 shrink-0">Address</span>
+                  <span className="text-neutral-500 dark:text-zinc-400 shrink-0">Address</span>
                   <span className="font-semibold text-right">{shop.address}</span>
                 </div>
                 <div className="py-2.5 flex justify-between gap-3">
-                  <span className="text-neutral-500 shrink-0">Payout UPI</span>
+                  <span className="text-neutral-500 dark:text-zinc-400 shrink-0">Payout UPI</span>
                   <span className="font-mono font-semibold truncate">{shop.upiId}</span>
                 </div>
                 {kyc && (
                   <>
                     <div className="py-2.5 flex justify-between gap-3">
-                      <span className="text-neutral-500 shrink-0">Owner</span>
+                      <span className="text-neutral-500 dark:text-zinc-400 shrink-0">Owner</span>
                       <span className="font-semibold text-right">{kyc.ownerName}</span>
                     </div>
                     <div className="py-2.5 flex justify-between gap-3">
-                      <span className="text-neutral-500 shrink-0">Phone</span>
+                      <span className="text-neutral-500 dark:text-zinc-400 shrink-0">Phone</span>
                       <span className="font-mono font-semibold">{kyc.phone}</span>
                     </div>
                     <div className="py-2.5 flex justify-between gap-3">
-                      <span className="text-neutral-500 shrink-0">Shop Number</span>
+                      <span className="text-neutral-500 dark:text-zinc-400 shrink-0">Shop Number</span>
                       <span className="font-semibold text-right">{kyc.shopNumber}</span>
                     </div>
                     <div className="py-2.5 flex justify-between gap-3">
-                      <span className="text-neutral-500 shrink-0">Verified Card</span>
+                      <span className="text-neutral-500 dark:text-zinc-400 shrink-0">Verified Card</span>
                       <span className="font-mono text-xs font-semibold text-right">
                         {kyc.cardType} · {kyc.cardNumber}
                       </span>
                     </div>
                     <div className="py-2.5 flex flex-wrap items-center justify-between gap-2">
-                      <span className="text-neutral-500">KYC Docs</span>
+                      <span className="text-neutral-500 dark:text-zinc-400">KYC Docs</span>
                       <div className="flex flex-wrap justify-end gap-1.5 text-[11px] font-bold">
                         {kyc.aadhaarPhotoUrl && (
-                          <span className="rounded-lg bg-emerald-50 px-2 py-0.5 text-emerald-800">Aadhaar ✓</span>
+                          <span className="rounded-lg bg-emerald-50 dark:bg-emerald-950/60 px-2 py-0.5 text-emerald-800 dark:text-emerald-300">Aadhaar ✓</span>
                         )}
                         {kyc.panPhotoUrl && (
-                          <span className="rounded-lg bg-emerald-50 px-2 py-0.5 text-emerald-800">PAN ✓</span>
+                          <span className="rounded-lg bg-emerald-50 dark:bg-emerald-950/60 px-2 py-0.5 text-emerald-800 dark:text-emerald-300">PAN ✓</span>
                         )}
                         {(kyc.shopLicensePhotoUrl || kyc.cardImageUrl) && (
-                          <span className="rounded-lg bg-emerald-50 px-2 py-0.5 text-emerald-800">License ✓</span>
+                          <span className="rounded-lg bg-emerald-50 dark:bg-emerald-950/60 px-2 py-0.5 text-emerald-800 dark:text-emerald-300">License ✓</span>
                         )}
                         {kyc.drugLicensePhotoUrl && (
-                          <span className="rounded-lg bg-emerald-50 px-2 py-0.5 text-emerald-800">Drug Lic ✓</span>
+                          <span className="rounded-lg bg-emerald-50 dark:bg-emerald-950/60 px-2 py-0.5 text-emerald-800 dark:text-emerald-300">Drug Lic ✓</span>
                         )}
                         {kyc.fssaiPhotoUrl && (
-                          <span className="rounded-lg bg-emerald-50 px-2 py-0.5 text-emerald-800">FSSAI ✓</span>
+                          <span className="rounded-lg bg-emerald-50 dark:bg-emerald-950/60 px-2 py-0.5 text-emerald-800 dark:text-emerald-300">FSSAI ✓</span>
                         )}
                       </div>
                     </div>
@@ -2113,14 +2228,14 @@ export const ShopkeeperPortal: React.FC = () => {
       {/* Floating Mobile bottom nav */}
       <nav
         aria-label="Shopkeeper Navigation"
-        className="fixed left-3 right-3 bottom-0 z-50 mb-[max(12px,env(safe-area-inset-bottom))] grid grid-cols-4 items-center rounded-2xl border border-neutral-200/80 dg-glass-strong py-1 shadow-[0_8px_30px_rgba(10,10,10,0.12)] lg:hidden"
+        className="fixed left-3 right-3 bottom-0 z-50 mb-[max(12px,env(safe-area-inset-bottom))] grid grid-cols-4 items-center rounded-2xl border border-neutral-200/80 dark:border-white/10 dg-glass-strong py-1 shadow-[0_8px_30px_rgba(10,10,10,0.12)] lg:hidden"
       >
         {(
           [
-            { id: 'incoming', label: 'Orders', icon: ClipboardList, badge: pendingCount },
-            { id: 'handover', label: 'Handover', icon: PackageCheck, badge: activeOtpCount },
-            { id: 'inventory', label: 'Inventory', icon: Store, badge: 0 },
-            { id: 'profile', label: 'Shop', icon: UserCheck, badge: 0 },
+            { id: 'incoming', label: t('nav.liveOrders'), icon: ClipboardList, badge: pendingCount },
+            { id: 'handover', label: t('nav.handover'), icon: PackageCheck, badge: activeOtpCount },
+            { id: 'inventory', label: t('nav.products'), icon: Store, badge: 0 },
+            { id: 'profile', label: t('nav.profile'), icon: UserCheck, badge: 0 },
           ] as const
         ).map(({ id, label, icon: Icon, badge }) => (
           <button
@@ -2128,13 +2243,13 @@ export const ShopkeeperPortal: React.FC = () => {
             type="button"
             onClick={() => setTab(id)}
             className={`relative flex min-h-[54px] min-w-0 flex-col items-center justify-center gap-0.5 px-1 text-[10px] font-semibold cursor-pointer transition ${
-              tab === id ? 'text-[#ff5a1f]' : 'text-neutral-500'
+              tab === id ? 'text-[#ff5a1f]' : 'text-neutral-500 dark:text-zinc-400'
             }`}
           >
             <span className="relative">
               <Icon className="h-5 w-5" />
               {badge > 0 && (
-                <span className="dg-pop absolute -top-1.5 -right-2.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-neutral-950 px-1 font-mono text-[10px] font-bold text-white tabular-nums">
+                <span className="dg-pop absolute -top-1.5 -right-2.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-neutral-950 dark:bg-orange-600 px-1 font-mono text-[10px] font-bold text-white tabular-nums">
                   {badge}
                 </span>
               )}
@@ -2155,6 +2270,8 @@ export const ShopkeeperPortal: React.FC = () => {
           setLat(Number(loc.lat.toFixed(6)));
           setLng(Number(loc.lng.toFixed(6)));
           if (loc.address) setAddress(loc.address);
+          if (loc.state) setFormState(loc.state);
+          if (loc.city) setFormCity(loc.city);
           setMapPickerOpen(false);
           notify('Exact shop location pinned!', 'success');
         }}

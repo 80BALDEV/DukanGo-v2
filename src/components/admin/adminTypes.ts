@@ -7,6 +7,7 @@ export type AdminTab =
   | 'calendar'
   | 'analytics'
   | 'team'
+  | 'locations'
   | 'kyc'
   | 'payouts'
   | 'support'

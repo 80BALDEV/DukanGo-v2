@@ -206,7 +206,7 @@ service cloud.firestore {
 
     function isValidCustomer(data, docUid) {
       return data.keys().hasAll(['uid', 'name', 'phone', 'address', 'lat', 'lng', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['uid', 'name', 'email', 'phone', 'photoUrl', 'address', 'landmark', 'lat', 'lng', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'name', 'email', 'phone', 'photoUrl', 'address', 'landmark', 'state', 'city', 'lat', 'lng', 'createdAt', 'updatedAt']) &&
         isValidId(data.uid) && data.uid == docUid &&
         data.name is string && data.name.size() >= 1 && data.name.size() <= 100 &&
         isOptString(data, 'email', 160) &&
@@ -214,6 +214,8 @@ service cloud.firestore {
         isOptImage(data, 'photoUrl', 100000) &&
         data.address is string && data.address.size() >= 3 && data.address.size() <= 300 &&
         isOptString(data, 'landmark', 160) &&
+        isOptString(data, 'state', 80) &&
+        isOptString(data, 'city', 80) &&
         isValidCoord(data.lat, data.lng) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
@@ -222,8 +224,8 @@ service cloud.firestore {
     function isValidShop(data, shopId) {
       return data.keys().hasAll(['id', 'ownerUid', 'name', 'category', 'address', 'lat', 'lng', 'upiId', 'isOpen', 'approvalStatus', 'createdAt', 'updatedAt']) &&
         data.keys().hasOnly([
-          'id', 'ownerUid', 'name', 'category', 'shopCategory', 'address', 'landmark', 'lat', 'lng', 'image',
-          'upiId', 'etaMinutes', 'rating', 'reviewCount', 'isOpen', 'approvalStatus',
+          'id', 'ownerUid', 'name', 'category', 'shopCategory', 'address', 'landmark', 'state', 'city', 'lat', 'lng', 'image',
+          'upiId', 'etaMinutes', 'rating', 'reviewCount', 'isOpen', 'isPromoted', 'isFeatured', 'subscriptionActive', 'approvalStatus',
           'storeSalePercent', 'storeSaleActive', 'offersDisabledByAdmin',
           'createdAt', 'updatedAt'
         ]) &&
@@ -234,6 +236,8 @@ service cloud.firestore {
         (!('shopCategory' in data) || isValidMainShopCategory(data.shopCategory)) &&
         data.address is string && data.address.size() >= 3 && data.address.size() <= 260 &&
         isOptString(data, 'landmark', 160) &&
+        isOptString(data, 'state', 80) &&
+        isOptString(data, 'city', 80) &&
         isValidCoord(data.lat, data.lng) &&
         isOptImage(data, 'image', 100000) &&
         data.upiId is string && data.upiId.size() >= 3 && data.upiId.size() <= 100 &&
@@ -241,6 +245,9 @@ service cloud.firestore {
         isOptNumber(data, 'rating', 0, 5) &&
         isOptNumber(data, 'reviewCount', 0, 1000000) &&
         data.isOpen is bool &&
+        isOptBool(data, 'isPromoted') &&
+        isOptBool(data, 'isFeatured') &&
+        isOptBool(data, 'subscriptionActive') &&
         data.approvalStatus in ['PENDING_KYC', 'APPROVED', 'PAUSED', 'REJECTED'] &&
         isOptNumber(data, 'storeSalePercent', 0, 100) &&
         isOptBool(data, 'storeSaleActive') &&
@@ -371,13 +378,15 @@ service cloud.firestore {
     function isValidRider(data, riderId) {
       return data.keys().hasAll(['uid', 'name', 'area', 'vehicle', 'isOnline', 'approvalStatus', 'lat', 'lng', 'createdAt', 'updatedAt']) &&
         data.keys().hasOnly([
-          'uid', 'name', 'area', 'vehicle', 'photoUrl', 'isOnline', 'approvalStatus', 'rating', 'lat', 'lng',
+          'uid', 'name', 'area', 'state', 'city', 'vehicle', 'photoUrl', 'isOnline', 'approvalStatus', 'rating', 'lat', 'lng',
           'completedOrdersCount', 'disputesCount', 'pocketBalance', 'maxCashLimit', 'availableCashLimit',
           'lastPocketOrderId', 'lastDepositWarning', 'createdAt', 'updatedAt'
         ]) &&
         isValidId(data.uid) && data.uid == riderId &&
         data.name is string && data.name.size() >= 2 && data.name.size() <= 100 &&
         data.area is string && data.area.size() >= 2 && data.area.size() <= 160 &&
+        isOptString(data, 'state', 80) &&
+        isOptString(data, 'city', 80) &&
         data.vehicle is string && data.vehicle.size() >= 2 && data.vehicle.size() <= 120 &&
         isOptImage(data, 'photoUrl', 90000) &&
         data.isOnline is bool &&
@@ -392,6 +401,26 @@ service cloud.firestore {
         (!('lastPocketOrderId' in data) || isValidId(data.lastPocketOrderId)) &&
         isOptBool(data, 'lastDepositWarning') &&
         data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidServiceCity(data, cityKey) {
+      return data.keys().hasAll([
+          'key', 'state', 'city', 'isServiceActive',
+          'totalCustomers', 'approvedShops', 'approvedRiders', 'onlineRiders', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'key', 'state', 'city', 'isServiceActive',
+          'totalCustomers', 'approvedShops', 'approvedRiders', 'onlineRiders', 'updatedAt'
+        ]) &&
+        isValidId(data.key) && data.key == cityKey &&
+        data.state is string && data.state.size() >= 1 && data.state.size() <= 80 &&
+        data.city is string && data.city.size() >= 1 && data.city.size() <= 80 &&
+        data.isServiceActive is bool &&
+        data.totalCustomers is number && data.totalCustomers >= 0 && data.totalCustomers <= 10000000 &&
+        data.approvedShops is number && data.approvedShops >= 0 && data.approvedShops <= 1000000 &&
+        data.approvedRiders is number && data.approvedRiders >= 0 && data.approvedRiders <= 1000000 &&
+        data.onlineRiders is number && data.onlineRiders >= 0 && data.onlineRiders <= 1000000 &&
         data.updatedAt is timestamp;
     }
 
@@ -655,7 +684,7 @@ service cloud.firestore {
         incoming().updatedAt == request.time && (
           isAdmin() || (
             request.auth.uid == uid &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'email', 'phone', 'photoUrl', 'address', 'landmark', 'lat', 'lng', 'updatedAt'])
+            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'email', 'phone', 'photoUrl', 'address', 'landmark', 'state', 'city', 'lat', 'lng', 'updatedAt'])
           )
         );
       allow delete: if isAdmin();
@@ -684,7 +713,7 @@ service cloud.firestore {
           (
             existing().ownerUid == request.auth.uid &&
             incoming().diff(existing()).affectedKeys().hasOnly([
-              'name', 'category', 'shopCategory', 'address', 'landmark', 'lat', 'lng', 'image', 'upiId',
+              'name', 'category', 'shopCategory', 'address', 'landmark', 'state', 'city', 'lat', 'lng', 'image', 'upiId',
               'etaMinutes', 'isOpen', 'storeSalePercent', 'storeSaleActive', 'updatedAt'
             ]) &&
             (!existing().get('offersDisabledByAdmin', false) || !incoming().get('storeSaleActive', false))
@@ -693,7 +722,7 @@ service cloud.firestore {
             existing().ownerUid == request.auth.uid &&
             existing().approvalStatus == 'REJECTED' &&
             incoming().approvalStatus == 'PENDING_KYC' &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'category', 'shopCategory', 'address', 'landmark', 'lat', 'lng', 'image', 'upiId', 'etaMinutes', 'approvalStatus', 'updatedAt'])
+            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'category', 'shopCategory', 'address', 'landmark', 'state', 'city', 'lat', 'lng', 'image', 'upiId', 'etaMinutes', 'approvalStatus', 'updatedAt'])
           )
         );
       allow delete: if isAdmin();
@@ -784,7 +813,7 @@ service cloud.firestore {
           (
             request.auth.uid == riderId &&
             existing().approvalStatus == 'APPROVED' &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'area', 'vehicle', 'photoUrl', 'isOnline', 'lat', 'lng', 'updatedAt'])
+            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'area', 'state', 'city', 'vehicle', 'photoUrl', 'isOnline', 'lat', 'lng', 'updatedAt'])
           ) ||
           (
             // Drop OTP atomic pocket update — mathematically locked to the delivered order snapshot
@@ -818,9 +847,19 @@ service cloud.firestore {
             existing().approvalStatus == 'REJECTED' &&
             incoming().approvalStatus == 'PENDING_KYC' &&
             incoming().isOnline == false &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'area', 'vehicle', 'photoUrl', 'approvalStatus', 'isOnline', 'updatedAt'])
+            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'area', 'state', 'city', 'vehicle', 'photoUrl', 'approvalStatus', 'isOnline', 'updatedAt'])
           )
         );
+      allow delete: if isAdmin();
+    }
+
+    // 7b. Pan-India Service Cities (non-PII aggregate availability status)
+    match /serviceCities/{cityKey} {
+      allow get: if isValidId(cityKey);
+      allow list: if existing().isServiceActive is bool;
+      allow create, update: if isAdmin() && isValidId(cityKey) &&
+        isValidServiceCity(incoming(), cityKey) &&
+        incoming().updatedAt == request.time;
       allow delete: if isAdmin();
     }
 

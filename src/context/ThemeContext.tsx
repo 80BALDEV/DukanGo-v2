@@ -1,5 +1,6 @@
 import React, { createContext, useContext, useEffect, useState } from 'react';
 import { Moon, Sun } from 'lucide-react';
+import { useLanguage } from '../i18n/LanguageContext';
 
 interface ThemeContextValue {
   isDark: boolean;
@@ -49,12 +50,13 @@ export function useTheme(): ThemeContextValue {
 
 export const ThemeToggleButton: React.FC<{ className?: string }> = ({ className = '' }) => {
   const { isDark, toggleTheme } = useTheme();
+  const { t } = useLanguage();
   return (
     <button
       type="button"
       onClick={toggleTheme}
-      aria-label={isDark ? 'Switch to light mode' : 'Switch to dark mode'}
-      title={isDark ? 'Light Mode' : 'Dark Mode'}
+      aria-label={isDark ? t('theme.light') : t('theme.dark')}
+      title={isDark ? t('theme.light') : t('theme.dark')}
       className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-neutral-200 bg-white text-neutral-700 transition hover:bg-neutral-50 dark:border-white/15 dark:bg-neutral-800 dark:text-amber-300 dark:hover:bg-neutral-700 cursor-pointer ${className}`}
     >
       {isDark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}

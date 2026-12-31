@@ -66,11 +66,11 @@ export const ProductDetailSheet: React.FC<ProductDetailSheetProps> = ({
       aria-label={product.name}
     >
       <div
-        className="dg-slide-up flex max-h-[90dvh] w-full max-w-lg flex-col overflow-hidden rounded-t-3xl bg-white shadow-2xl sm:rounded-3xl"
+        className="dg-slide-up flex max-h-[90dvh] w-full max-w-lg flex-col overflow-hidden rounded-t-3xl bg-white dark:bg-[#161b19] shadow-2xl border-t sm:border border-transparent dark:border-white/10 sm:rounded-3xl"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header Image */}
-        <div className="relative h-52 w-full shrink-0 bg-neutral-100">
+        <div className="relative h-52 w-full shrink-0 bg-neutral-100 dark:bg-[#0f1412]">
           <img
             src={heroSrc}
             alt={product.name}
@@ -81,7 +81,7 @@ export const ProductDetailSheet: React.FC<ProductDetailSheetProps> = ({
             type="button"
             onClick={onClose}
             aria-label="Close product details"
-            className="absolute top-3 right-3 flex h-9 w-9 items-center justify-center rounded-full bg-white/95 text-neutral-900 shadow-md hover:bg-white cursor-pointer"
+            className="absolute top-3 right-3 flex h-9 w-9 items-center justify-center rounded-full bg-white/95 dark:bg-[#161b19]/90 text-neutral-900 dark:text-zinc-100 shadow-md hover:bg-white dark:hover:bg-[#161b19] cursor-pointer"
           >
             <X className="h-4 w-4" />
           </button>
@@ -96,17 +96,17 @@ export const ProductDetailSheet: React.FC<ProductDetailSheetProps> = ({
         <div className="overflow-y-auto px-5 py-4 space-y-4">
           <div className="space-y-1">
             {(product.subCategory || product.childCategory) && (
-              <p className="text-[11px] font-semibold text-orange-700">
+              <p className="text-[11px] font-semibold text-orange-700 dark:text-orange-400">
                 {[product.subCategory, product.childCategory].filter(Boolean).join(' › ')}
               </p>
             )}
             <div className="flex flex-wrap items-center gap-2">
-              <h2 className="text-xl font-extrabold text-neutral-950 leading-tight">
+              <h2 className="text-xl font-extrabold text-neutral-950 dark:text-zinc-100 leading-tight">
                 {product.name}
               </h2>
               {typeof product.veg === 'boolean' && (
                 <span
-                  className={`inline-flex h-4 w-4 items-center justify-center rounded border ${
+                  className={`inline-flex h-4 w-4 items-center justify-center rounded border bg-white ${
                     product.veg ? 'border-emerald-600' : 'border-rose-600'
                   }`}
                   title={product.veg ? 'Vegetarian' : 'Non-Veg'}
@@ -119,31 +119,33 @@ export const ProductDetailSheet: React.FC<ProductDetailSheetProps> = ({
                 </span>
               )}
             </div>
-            <div className="flex flex-wrap items-center gap-2 text-xs text-neutral-600">
+            <div className="flex flex-wrap items-center gap-2 text-xs text-neutral-600 dark:text-zinc-400">
               {shop && (
-                <span className="inline-flex items-center gap-1 font-semibold text-neutral-800">
-                  <Store className="h-3.5 w-3.5 text-orange-600" /> {shop.name}
+                <span className="inline-flex items-center gap-1 font-semibold text-neutral-800 dark:text-zinc-200">
+                  <Store className="h-3.5 w-3.5 text-orange-600 dark:text-orange-400" /> {shop.name}
                 </span>
               )}
               {product.isEggless && (
-                <span className="rounded-md bg-emerald-50 px-1.5 py-0.5 text-[10px] font-bold text-emerald-700">
+                <span className="rounded-md bg-emerald-50 dark:bg-emerald-950/60 px-1.5 py-0.5 text-[10px] font-bold text-emerald-700 dark:text-emerald-300">
                   Eggless
                 </span>
               )}
               {product.color && (
-                <span className="rounded-md bg-neutral-100 px-1.5 py-0.5 text-[10px] font-bold text-neutral-700">
+                <span className="rounded-md bg-neutral-100 dark:bg-white/10 px-1.5 py-0.5 text-[10px] font-bold text-neutral-700 dark:text-zinc-300">
                   Color: {product.color}
                 </span>
               )}
             </div>
             {product.description && (
-              <p className="pt-1 text-xs leading-relaxed text-neutral-600">{product.description}</p>
+              <p className="pt-1 text-xs leading-relaxed text-neutral-600 dark:text-zinc-400">
+                {product.description}
+              </p>
             )}
           </div>
 
           {/* Select Unit Cards */}
           <div className="space-y-2.5">
-            <p className="text-xs font-extrabold uppercase tracking-wider text-neutral-500">
+            <p className="text-xs font-extrabold uppercase tracking-wider text-neutral-500 dark:text-zinc-400">
               Select Unit
             </p>
             <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
@@ -161,10 +163,10 @@ export const ProductDetailSheet: React.FC<ProductDetailSheetProps> = ({
                     onClick={() => setSelectedVariantId(v.id)}
                     className={`relative flex flex-col justify-between rounded-2xl border-2 p-3 text-left transition ${
                       !inStock
-                        ? 'border-neutral-200 bg-neutral-100 text-neutral-400 cursor-not-allowed opacity-70'
+                        ? 'border-neutral-200 dark:border-white/10 bg-neutral-100 dark:bg-white/5 text-neutral-400 dark:text-zinc-500 cursor-not-allowed opacity-70'
                         : isSelected
-                          ? 'border-emerald-600 bg-emerald-50/70 text-neutral-950 shadow-sm cursor-pointer'
-                          : 'border-neutral-200 bg-white text-neutral-900 hover:border-neutral-400 cursor-pointer'
+                          ? 'border-emerald-600 dark:border-emerald-500 bg-emerald-50/70 dark:bg-emerald-950/50 text-neutral-950 dark:text-zinc-100 shadow-sm cursor-pointer'
+                          : 'border-neutral-200 dark:border-white/15 bg-white dark:bg-[#0f1412] text-neutral-900 dark:text-zinc-100 hover:border-neutral-400 dark:hover:border-white/30 cursor-pointer'
                     }`}
                   >
                     {offPct > 0 && inStock && (
@@ -178,11 +180,13 @@ export const ProductDetailSheet: React.FC<ProductDetailSheetProps> = ({
                           {v.label}
                         </p>
                         {v.color && (
-                          <p className="text-[10px] font-semibold text-neutral-500">{v.color}</p>
+                          <p className="text-[10px] font-semibold text-neutral-500 dark:text-zinc-400">
+                            {v.color}
+                          </p>
                         )}
                       </div>
                       {!inStock && (
-                        <span className="rounded-md bg-neutral-200 px-1.5 py-0.5 text-[10px] font-bold text-neutral-600">
+                        <span className="rounded-md bg-neutral-200 dark:bg-white/10 px-1.5 py-0.5 text-[10px] font-bold text-neutral-600 dark:text-zinc-400">
                           Out of stock
                         </span>
                       )}
@@ -193,13 +197,13 @@ export const ProductDetailSheet: React.FC<ProductDetailSheetProps> = ({
                           {formatINR(v.price)}
                         </span>
                         {v.mrp > v.price && !offersBlocked && (
-                          <span className="font-mono text-xs text-neutral-400 line-through tabular-nums">
+                          <span className="font-mono text-xs text-neutral-400 dark:text-zinc-500 line-through tabular-nums">
                             {formatINR(v.mrp)}
                           </span>
                         )}
                       </div>
                       {perUnit && inStock && (
-                        <span className="font-mono text-[10px] font-semibold text-neutral-500">
+                        <span className="font-mono text-[10px] font-semibold text-neutral-500 dark:text-zinc-400">
                           {perUnit}
                         </span>
                       )}
@@ -212,15 +216,17 @@ export const ProductDetailSheet: React.FC<ProductDetailSheetProps> = ({
         </div>
 
         {/* Sticky Bottom Add Bar */}
-        <div className="shrink-0 flex items-center justify-between gap-3 border-t border-neutral-200 bg-white px-5 py-3.5 pb-[max(14px,env(safe-area-inset-bottom))]">
+        <div className="shrink-0 flex items-center justify-between gap-3 border-t border-neutral-200 dark:border-white/10 bg-white dark:bg-[#161b19] px-5 py-3.5 pb-[max(14px,env(safe-area-inset-bottom))]">
           <div>
-            <p className="text-[11px] font-semibold text-neutral-500">{activeVariant?.label}</p>
+            <p className="text-[11px] font-semibold text-neutral-500 dark:text-zinc-400">
+              {activeVariant?.label}
+            </p>
             <div className="flex items-baseline gap-1.5">
-              <span className="font-mono text-lg font-extrabold text-neutral-950 tabular-nums">
+              <span className="font-mono text-lg font-extrabold text-neutral-950 dark:text-zinc-100 tabular-nums">
                 {formatINR(activeVariant?.price ?? product.price)}
               </span>
               {(activeVariant?.mrp ?? 0) > (activeVariant?.price ?? 0) && !offersBlocked && (
-                <span className="font-mono text-xs text-neutral-400 line-through tabular-nums">
+                <span className="font-mono text-xs text-neutral-400 dark:text-zinc-500 line-through tabular-nums">
                   {formatINR(activeVariant?.mrp ?? 0)}
                 </span>
               )}
@@ -231,7 +237,7 @@ export const ProductDetailSheet: React.FC<ProductDetailSheetProps> = ({
             <button
               type="button"
               disabled
-              className="min-h-[46px] rounded-2xl bg-neutral-200 px-6 text-sm font-bold text-neutral-500"
+              className="min-h-[46px] rounded-2xl bg-neutral-200 dark:bg-white/10 px-6 text-sm font-bold text-neutral-500 dark:text-zinc-400"
             >
               Shop Closed
             </button>
@@ -239,7 +245,7 @@ export const ProductDetailSheet: React.FC<ProductDetailSheetProps> = ({
             <button
               type="button"
               disabled
-              className="min-h-[46px] rounded-2xl bg-neutral-200 px-6 text-sm font-bold text-neutral-500"
+              className="min-h-[46px] rounded-2xl bg-neutral-200 dark:bg-white/10 px-6 text-sm font-bold text-neutral-500 dark:text-zinc-400"
             >
               Out of Stock
             </button>

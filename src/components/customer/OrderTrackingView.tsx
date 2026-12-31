@@ -22,6 +22,7 @@ import { CustomerProfileDoc, OrderDoc, ShopDoc, SupportTicketDoc } from '../../t
 import { formatINR, formatTime } from '../../utils/format';
 import { LiveRouteMap } from '../LiveRouteMap';
 import { SimulatedQR } from '../SimulatedQR';
+import { useLanguage } from '../../i18n/LanguageContext';
 
 const STATUS_STEPS: { status: OrderStatus; label: string; desc: string }[] = [
   { status: 'PLACED', label: 'Placed & Paid', desc: 'Prepaid & sent to shopkeeper' },
@@ -64,6 +65,7 @@ export const OrderTrackingView: React.FC<OrderTrackingViewProps> = ({
   supportTickets = [],
 }) => {
   const { notify } = useToast();
+  const { t } = useLanguage();
   const [confirmingCancel, setConfirmingCancel] = useState(false);
   const [cancelling, setCancelling] = useState(false);
   const [supportOpen, setSupportOpen] = useState(false);
@@ -147,8 +149,8 @@ export const OrderTrackingView: React.FC<OrderTrackingViewProps> = ({
               }}
               className={`min-h-[40px] rounded-xl px-3.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 o.id === order.id
-                  ? 'bg-neutral-950 text-white'
-                  : 'border border-neutral-200 bg-white text-neutral-700 hover:bg-neutral-50'
+                  ? 'bg-neutral-950 dark:bg-white text-white dark:text-neutral-950'
+                  : 'border border-neutral-200 dark:border-white/15 bg-white dark:bg-[#161b19] text-neutral-700 dark:text-zinc-300 hover:bg-neutral-50 dark:hover:bg-white/10'
               }`}
             >
               {o.orderNumber} · {o.shopName.split(' ')[0]}
@@ -160,10 +162,10 @@ export const OrderTrackingView: React.FC<OrderTrackingViewProps> = ({
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
         <div className="space-y-5 lg:col-span-7">
           <div>
-            <p className="font-mono text-xs font-semibold text-neutral-500">
+            <p className="font-mono text-xs font-semibold text-neutral-500 dark:text-zinc-400">
               {order.orderNumber} · {formatTime(order.createdAt || order.timeline[0]?.timestamp)}
             </p>
-            <h2 className="mt-1 text-2xl font-extrabold tracking-tight text-neutral-950">
+            <h2 className="mt-1 text-2xl font-extrabold tracking-tight text-neutral-950 dark:text-zinc-100">
               {isRejected
                 ? 'Order Rejected by Shop'
                 : isCancelled
@@ -182,25 +184,25 @@ export const OrderTrackingView: React.FC<OrderTrackingViewProps> = ({
                               ? `Preparing · Ready in ${order.prepTimeMinutes || 15} min`
                               : 'Waiting for Shop Acceptance'}
             </h2>
-            <p className="mt-1 text-sm text-neutral-600">
+            <p className="mt-1 text-sm text-neutral-600 dark:text-zinc-400">
               {order.shopName} · {order.items.reduce((s, i) => s + i.quantity, 0)} items ·{' '}
-              <span className="font-semibold text-neutral-900 tabular-nums">
+              <span className="font-semibold text-neutral-900 dark:text-zinc-100 tabular-nums">
                 {formatINR(order.totalAmount)}
               </span>{' '}
               ·{' '}
-              <span className="font-semibold text-emerald-700">
+              <span className="font-semibold text-emerald-700 dark:text-emerald-400">
                 Paid (Prepaid) via {order.paymentMode}
               </span>
             </p>
           </div>
 
           {!isClosed && (
-            <div className="dg-slide-up rounded-3xl bg-neutral-950 p-5 text-white shadow-xl shadow-neutral-950/15 sm:p-6">
+            <div className="dg-slide-up rounded-3xl bg-neutral-950 dark:bg-[#0a0d0c] dark:border dark:border-white/10 p-5 text-white shadow-xl shadow-neutral-950/15 sm:p-6">
               <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
                 <div className="space-y-1">
                   <div className="flex items-center gap-2 text-orange-400">
                     <KeyRound className="h-4 w-4" />
-                    <span className="text-xs font-semibold tracking-wide">Delivery OTP (Drop OTP)</span>
+                    <span className="text-xs font-semibold tracking-wide">{t('checkout.deliveryOtp')}</span>
                   </div>
                   <p className="text-sm text-neutral-300">
                     Share this 4-digit code with the rider when your order arrives. Rider distance &amp; fare will unlock instantly after Drop OTP.
@@ -227,18 +229,18 @@ export const OrderTrackingView: React.FC<OrderTrackingViewProps> = ({
           {(order.status === 'PLACED' ||
             order.status === 'ACCEPTED' ||
             order.status === 'RIDER_ASSIGNED') && (
-            <div className="rounded-3xl border border-amber-300 bg-amber-50 p-5 text-amber-950 space-y-2">
+            <div className="rounded-3xl border border-amber-300 dark:border-amber-700/60 bg-amber-50 dark:bg-amber-950/40 p-5 text-amber-950 dark:text-amber-100 space-y-2">
               <div className="flex items-center gap-2">
-                <QrCode className="h-5 w-5 shrink-0 text-amber-700" />
+                <QrCode className="h-5 w-5 shrink-0 text-amber-700 dark:text-amber-400" />
                 <p className="text-sm font-extrabold">Payment Notice (Pickup OTP &amp; Drop OTP)</p>
               </div>
-              <p className="text-xs leading-relaxed text-amber-900">
+              <p className="text-xs leading-relaxed text-amber-900 dark:text-amber-200/90">
                 1. <strong>Shop Bill ({formatINR(order.subtotal)})</strong> aapko{' '}
                 <strong>Pickup OTP lagne ke baad</strong> yahi app par exact-amount Merchant UPI QR
                 se seedha <strong>{order.shopName}</strong> ko pay karna hoga (amount locked rahega —
                 sirf {formatINR(order.subtotal)}).
               </p>
-              <p className="text-xs leading-relaxed text-amber-900">
+              <p className="text-xs leading-relaxed text-amber-900 dark:text-amber-200/90">
                 2. <strong>Rider ka delivery charge</strong> alag se aapko hi dena hoga. Rider kitne
                 km distance se aaya hai aur kitna fare bana, yeh <strong>Drop OTP</strong> dene ke
                 baad screen par show hoga.
@@ -248,17 +250,17 @@ export const OrderTrackingView: React.FC<OrderTrackingViewProps> = ({
 
           {/* Exact-Amount Shop Merchant UPI QR — UNLOCKS INSTANTLY AFTER PICKUP OTP (PICKED_UP) */}
           {order.status === 'PICKED_UP' && (
-            <div className="dg-slide-up rounded-3xl border-2 border-emerald-400 bg-emerald-50 p-5 sm:p-6 space-y-4">
+            <div className="dg-slide-up rounded-3xl border-2 border-emerald-400 dark:border-emerald-600/70 bg-emerald-50 dark:bg-emerald-950/40 p-5 sm:p-6 space-y-4">
               <div className="flex flex-wrap items-start justify-between gap-2">
                 <div className="space-y-0.5">
-                  <p className="inline-flex items-center gap-1.5 text-xs font-extrabold text-emerald-800">
+                  <p className="inline-flex items-center gap-1.5 text-xs font-extrabold text-emerald-800 dark:text-emerald-300">
                     <CheckCircle2 className="h-4 w-4" />
                     Pickup OTP Verified — Pay Shop Bill Now
                   </p>
-                  <h3 className="text-lg font-extrabold text-neutral-950">
+                  <h3 className="text-lg font-extrabold text-neutral-950 dark:text-zinc-100">
                     Direct Merchant QR · Locked {formatINR(order.subtotal)}
                   </h3>
-                  <p className="text-xs text-emerald-900">
+                  <p className="text-xs text-emerald-900 dark:text-emerald-200/90">
                     Amount seedha <strong>{order.shopName}</strong> ke UPI account par jayega. QR
                     sirf exact <strong>₹{exactShopAmount}</strong> accept karega.
                   </p>
@@ -280,12 +282,12 @@ export const OrderTrackingView: React.FC<OrderTrackingViewProps> = ({
                   </a>
                 </div>
               ) : (
-                <p className="rounded-xl bg-white p-3 text-center text-xs font-semibold text-neutral-600">
+                <p className="rounded-xl bg-white dark:bg-[#161b19] p-3 text-center text-xs font-semibold text-neutral-600 dark:text-zinc-400">
                   Loading shop merchant UPI QR...
                 </p>
               )}
 
-              <p className="rounded-xl border border-amber-300/70 bg-amber-50 px-3.5 py-2.5 text-[11px] font-semibold text-amber-900">
+              <p className="rounded-xl border border-amber-300/70 dark:border-amber-700/60 bg-amber-50 dark:bg-amber-950/50 px-3.5 py-2.5 text-[11px] font-semibold text-amber-900 dark:text-amber-200">
                 Note: Yeh QR sirf saman ka bill ({formatINR(order.subtotal)}) hai. Rider ka distance
                 delivery charge Drop OTP verify hone ke baad alag se show hoga.
               </p>
@@ -294,7 +296,7 @@ export const OrderTrackingView: React.FC<OrderTrackingViewProps> = ({
 
           {/* Post-Drop OTP Rider Distance & Fare Breakdown (DELIVERED) */}
           {order.status === 'DELIVERED' && (
-            <div className="dg-slide-up rounded-3xl border-2 border-neutral-950 bg-neutral-950 p-5 sm:p-6 text-white shadow-xl space-y-3">
+            <div className="dg-slide-up rounded-3xl border-2 border-neutral-950 dark:border-white/15 bg-neutral-950 dark:bg-[#0a0d0c] p-5 sm:p-6 text-white shadow-xl space-y-3">
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2 text-orange-400">
                   <Bike className="h-5 w-5" />
@@ -338,11 +340,11 @@ export const OrderTrackingView: React.FC<OrderTrackingViewProps> = ({
           )}
 
           {isRejected && (
-            <div className="flex items-start gap-3 rounded-2xl border border-rose-200 bg-rose-50 p-4 text-rose-900">
-              <XCircle className="mt-0.5 h-5 w-5 shrink-0 text-rose-700" />
+            <div className="flex items-start gap-3 rounded-2xl border border-rose-200 dark:border-rose-700/60 bg-rose-50 dark:bg-rose-950/40 p-4 text-rose-900 dark:text-rose-200">
+              <XCircle className="mt-0.5 h-5 w-5 shrink-0 text-rose-700 dark:text-rose-400" />
               <div>
                 <p className="text-sm font-bold">This order could not be accepted</p>
-                <p className="mt-0.5 text-sm text-rose-800">
+                <p className="mt-0.5 text-sm text-rose-800 dark:text-rose-200/90">
                   {order.rejectedReason || 'Items were unavailable at the shop.'}
                 </p>
               </div>
@@ -350,11 +352,11 @@ export const OrderTrackingView: React.FC<OrderTrackingViewProps> = ({
           )}
 
           {isCancelled && (
-            <div className="flex items-start gap-3 rounded-2xl border border-neutral-300 bg-neutral-100 p-4 text-neutral-900">
-              <XCircle className="mt-0.5 h-5 w-5 shrink-0 text-neutral-700" />
+            <div className="flex items-start gap-3 rounded-2xl border border-neutral-300 dark:border-white/15 bg-neutral-100 dark:bg-[#161b19] p-4 text-neutral-900 dark:text-zinc-100">
+              <XCircle className="mt-0.5 h-5 w-5 shrink-0 text-neutral-700 dark:text-zinc-400" />
               <div>
                 <p className="text-sm font-bold">Order cancelled by customer</p>
-                <p className="mt-0.5 text-sm text-neutral-600">
+                <p className="mt-0.5 text-sm text-neutral-600 dark:text-zinc-400">
                   Cancelled before pickup. Your prepaid amount will be refunded to your{' '}
                   {order.paymentMode} source.
                 </p>
@@ -363,11 +365,11 @@ export const OrderTrackingView: React.FC<OrderTrackingViewProps> = ({
           )}
 
           {isReturning && (
-            <div className="flex items-start gap-3 rounded-2xl border border-rose-300 bg-rose-50 p-4 text-rose-950">
-              <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-rose-700" />
+            <div className="flex items-start gap-3 rounded-2xl border border-rose-300 dark:border-rose-700/60 bg-rose-50 dark:bg-rose-950/40 p-4 text-rose-950 dark:text-rose-100">
+              <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-rose-700 dark:text-rose-400" />
               <div className="space-y-1">
                 <p className="text-sm font-bold">Rider is returning your order to the shop</p>
-                <p className="text-xs text-rose-800">
+                <p className="text-xs text-rose-800 dark:text-rose-200/90">
                   Because the order was already picked up, our rider has been alerted to return it
                   to {order.shopName} using a 4-digit Return OTP.
                 </p>
@@ -376,11 +378,11 @@ export const OrderTrackingView: React.FC<OrderTrackingViewProps> = ({
           )}
 
           {isReturned && (
-            <div className="flex items-start gap-3 rounded-2xl border border-neutral-200 bg-neutral-50 p-4 text-neutral-900">
-              <RotateCcw className="mt-0.5 h-5 w-5 shrink-0 text-emerald-700" />
+            <div className="flex items-start gap-3 rounded-2xl border border-neutral-200 dark:border-white/10 bg-neutral-50 dark:bg-[#161b19] p-4 text-neutral-900 dark:text-zinc-100">
+              <RotateCcw className="mt-0.5 h-5 w-5 shrink-0 text-emerald-700 dark:text-emerald-400" />
               <div>
                 <p className="text-sm font-bold">Package returned to {order.shopName}</p>
-                <p className="text-xs text-neutral-600">
+                <p className="text-xs text-neutral-600 dark:text-zinc-400">
                   Shopkeeper verified the Return OTP and received the cancelled order.
                 </p>
               </div>
@@ -390,20 +392,24 @@ export const OrderTrackingView: React.FC<OrderTrackingViewProps> = ({
           {!isRejected && !isCancelled && <LiveRouteMap order={order} />}
 
           {order.riderName && (
-            <div className="flex items-center justify-between gap-4 rounded-2xl border border-neutral-200 bg-white p-4">
+            <div className="flex items-center justify-between gap-4 rounded-2xl border border-neutral-200 dark:border-white/10 bg-white dark:bg-[#161b19] p-4">
               <div className="flex items-center gap-3 min-w-0">
-                <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-orange-50 text-orange-700">
+                <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-orange-50 dark:bg-orange-950/60 text-orange-700 dark:text-orange-300">
                   <Bike className="h-5 w-5" />
                 </div>
                 <div className="min-w-0">
-                  <p className="text-sm font-bold text-neutral-950 truncate">{order.riderName}</p>
-                  <p className="text-xs text-neutral-600 truncate">{order.riderVehicle}</p>
+                  <p className="text-sm font-bold text-neutral-950 dark:text-zinc-100 truncate">
+                    {order.riderName}
+                  </p>
+                  <p className="text-xs text-neutral-600 dark:text-zinc-400 truncate">
+                    {order.riderVehicle}
+                  </p>
                 </div>
               </div>
               {order.riderPhone && (
                 <a
                   href={`tel:${order.riderPhone}`}
-                  className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border border-neutral-200 px-3.5 text-xs font-semibold text-neutral-900 hover:bg-neutral-50 shrink-0"
+                  className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border border-neutral-200 dark:border-white/15 px-3.5 text-xs font-semibold text-neutral-900 dark:text-zinc-100 hover:bg-neutral-50 dark:hover:bg-white/10 shrink-0"
                 >
                   <Phone className="h-3.5 w-3.5" />
                   <span>Call</span>
@@ -414,8 +420,8 @@ export const OrderTrackingView: React.FC<OrderTrackingViewProps> = ({
         </div>
 
         <div className="space-y-5 lg:col-span-5">
-          <div className="rounded-3xl border border-neutral-200 bg-white p-5 sm:p-6">
-            <h3 className="text-base font-bold text-neutral-950">Order Status</h3>
+          <div className="rounded-3xl border border-neutral-200 dark:border-white/10 bg-white dark:bg-[#161b19] p-5 sm:p-6">
+            <h3 className="text-base font-bold text-neutral-950 dark:text-zinc-100">Order Status</h3>
             <ol className="mt-5 space-y-5">
               {STATUS_STEPS.map((step, idx) => {
                 const isDone =
@@ -430,7 +436,9 @@ export const OrderTrackingView: React.FC<OrderTrackingViewProps> = ({
                       <span
                         aria-hidden="true"
                         className={`absolute top-7 left-[13px] h-[calc(100%+4px)] w-0.5 ${
-                          isDone && currentRank > idx ? 'bg-neutral-950' : 'bg-neutral-200'
+                          isDone && currentRank > idx
+                            ? 'bg-neutral-950 dark:bg-emerald-500'
+                            : 'bg-neutral-200 dark:bg-white/10'
                         }`}
                       />
                     )}
@@ -439,8 +447,8 @@ export const OrderTrackingView: React.FC<OrderTrackingViewProps> = ({
                         isDone
                           ? isCurrent && order.status !== 'DELIVERED'
                             ? 'dg-pulse-ring dg-pulse-orange bg-gradient-to-br from-[#ff7a3d] to-[#ff5a1f] text-white'
-                            : 'bg-neutral-950 text-white'
-                          : 'bg-neutral-100 text-neutral-400'
+                            : 'bg-neutral-950 dark:bg-emerald-600 text-white'
+                          : 'bg-neutral-100 dark:bg-white/10 text-neutral-400 dark:text-zinc-500'
                       }`}
                     >
                       {idx === 0 && <Clock className="h-3.5 w-3.5" />}
@@ -453,18 +461,26 @@ export const OrderTrackingView: React.FC<OrderTrackingViewProps> = ({
                       <div className="flex items-baseline justify-between gap-2">
                         <p
                           className={`text-sm font-bold ${
-                            isDone ? 'text-neutral-950' : 'text-neutral-400'
+                            isDone
+                              ? 'text-neutral-950 dark:text-zinc-100'
+                              : 'text-neutral-400 dark:text-zinc-500'
                           }`}
                         >
                           {step.label}
                         </p>
                         {evt && (
-                          <span className="font-mono text-[11px] text-neutral-500 tabular-nums shrink-0">
+                          <span className="font-mono text-[11px] text-neutral-500 dark:text-zinc-400 tabular-nums shrink-0">
                             {formatTime(evt.timestamp)}
                           </span>
                         )}
                       </div>
-                      <p className={`text-xs ${isDone ? 'text-neutral-600' : 'text-neutral-400'}`}>
+                      <p
+                        className={`text-xs ${
+                          isDone
+                            ? 'text-neutral-600 dark:text-zinc-400'
+                            : 'text-neutral-400 dark:text-zinc-500'
+                        }`}
+                      >
                         {evt?.note || step.desc}
                       </p>
                     </div>
@@ -474,18 +490,18 @@ export const OrderTrackingView: React.FC<OrderTrackingViewProps> = ({
             </ol>
 
             {canCustomerCancel && (
-              <div className="mt-5 border-t border-neutral-100 pt-4">
+              <div className="mt-5 border-t border-neutral-100 dark:border-white/10 pt-4">
                 {!confirmingCancel ? (
                   <button
                     type="button"
                     onClick={() => setConfirmingCancel(true)}
-                    className="min-h-[42px] w-full rounded-xl border border-rose-200 bg-white text-xs font-bold text-rose-700 transition-all hover:bg-rose-50 active:scale-[0.97] cursor-pointer"
+                    className="min-h-[42px] w-full rounded-xl border border-rose-200 dark:border-rose-700/60 bg-white dark:bg-rose-950/30 text-xs font-bold text-rose-700 dark:text-rose-300 transition-all hover:bg-rose-50 dark:hover:bg-rose-950/60 active:scale-[0.97] cursor-pointer"
                   >
                     Cancel Order
                   </button>
                 ) : (
-                  <div className="dg-slide-up rounded-2xl border border-rose-200 bg-white/95 backdrop-blur-md p-3.5 shadow-xl space-y-2.5">
-                    <p className="text-xs font-semibold text-rose-900">
+                  <div className="dg-slide-up rounded-2xl border border-rose-200 dark:border-rose-700/60 bg-white/95 dark:bg-[#0f1412] backdrop-blur-md p-3.5 shadow-xl space-y-2.5">
+                    <p className="text-xs font-semibold text-rose-900 dark:text-rose-200">
                       {order.status === 'PICKED_UP'
                         ? 'Rider has already picked up your order! Cancelling now will trigger a return trip back to the shop with a Return OTP.'
                         : 'Are you sure you want to cancel this prepaid order?'}
@@ -494,7 +510,7 @@ export const OrderTrackingView: React.FC<OrderTrackingViewProps> = ({
                       <button
                         type="button"
                         onClick={() => setConfirmingCancel(false)}
-                        className="min-h-[38px] rounded-xl border border-neutral-300 bg-white text-xs font-semibold text-neutral-800 transition-all hover:border-neutral-950 active:scale-[0.97] cursor-pointer"
+                        className="min-h-[38px] rounded-xl border border-neutral-300 dark:border-white/15 bg-white dark:bg-[#161b19] text-xs font-semibold text-neutral-800 dark:text-zinc-200 transition-all hover:border-neutral-950 active:scale-[0.97] cursor-pointer"
                       >
                         Keep Order
                       </button>
@@ -513,69 +529,69 @@ export const OrderTrackingView: React.FC<OrderTrackingViewProps> = ({
             )}
           </div>
 
-          <div className="rounded-3xl border border-neutral-200 bg-white p-5 sm:p-6">
-            <h3 className="text-base font-bold text-neutral-950">Order Summary</h3>
-            <ul className="mt-3 divide-y divide-neutral-100">
+          <div className="rounded-3xl border border-neutral-200 dark:border-white/10 bg-white dark:bg-[#161b19] p-5 sm:p-6">
+            <h3 className="text-base font-bold text-neutral-950 dark:text-zinc-100">Order Summary</h3>
+            <ul className="mt-3 divide-y divide-neutral-100 dark:divide-white/10">
               {order.items.map((item) => (
                 <li
                   key={item.productId}
                   className="flex items-center justify-between gap-3 py-2.5 text-sm"
                 >
-                  <span className="text-neutral-800">
-                    <span className="font-mono font-semibold text-neutral-950">
+                  <span className="text-neutral-800 dark:text-zinc-200">
+                    <span className="font-mono font-semibold text-neutral-950 dark:text-zinc-100">
                       {item.quantity}×
                     </span>{' '}
                     {item.name}
-                    <span className="text-neutral-500"> ({item.unit})</span>
+                    <span className="text-neutral-500 dark:text-zinc-400"> ({item.unit})</span>
                   </span>
-                  <span className="font-mono font-medium text-neutral-900 tabular-nums shrink-0">
+                  <span className="font-mono font-medium text-neutral-900 dark:text-zinc-100 tabular-nums shrink-0">
                     {formatINR(item.price * item.quantity)}
                   </span>
                 </li>
               ))}
             </ul>
-            <div className="mt-3 space-y-1.5 border-t border-neutral-200 pt-3 text-sm">
-              <div className="flex justify-between text-neutral-700">
+            <div className="mt-3 space-y-1.5 border-t border-neutral-200 dark:border-white/10 pt-3 text-sm">
+              <div className="flex justify-between text-neutral-700 dark:text-zinc-300">
                 <span>Item Subtotal</span>
                 <span className="font-mono font-semibold tabular-nums">{formatINR(order.subtotal)}</span>
               </div>
               {Boolean(order.shopDiscount) && (order.shopDiscount || 0) > 0 && (
-                <div className="flex justify-between text-emerald-700">
+                <div className="flex justify-between text-emerald-700 dark:text-emerald-400">
                   <span>Shop Discount</span>
                   <span className="font-mono tabular-nums">−{formatINR(order.shopDiscount || 0)}</span>
                 </div>
               )}
               {Boolean(order.couponDiscount) && (order.couponDiscount || 0) > 0 && (
-                <div className="flex justify-between font-semibold text-emerald-700">
+                <div className="flex justify-between font-semibold text-emerald-700 dark:text-emerald-400">
                   <span>Coupon {order.couponCode ? `(${order.couponCode})` : ''}</span>
                   <span className="font-mono tabular-nums">−{formatINR(order.couponDiscount || 0)}</span>
                 </div>
               )}
-              <div className="flex justify-between text-neutral-600">
+              <div className="flex justify-between text-neutral-600 dark:text-zinc-400">
                 <span>Delivery Fee ({order.distanceKm} km)</span>
                 <span className="font-mono tabular-nums">
                   {order.deliveryFee === 0 ? 'FREE' : formatINR(order.deliveryFee)}
                 </span>
               </div>
               {typeof order.platformFee === 'number' && (
-                <div className="flex justify-between text-neutral-600">
+                <div className="flex justify-between text-neutral-600 dark:text-zinc-400">
                   <span>Platform Fee</span>
                   <span className="font-mono tabular-nums">{formatINR(order.platformFee)}</span>
                 </div>
               )}
               {typeof order.handlingFee === 'number' && (
-                <div className="flex justify-between text-neutral-600">
+                <div className="flex justify-between text-neutral-600 dark:text-zinc-400">
                   <span>Handling Fee</span>
                   <span className="font-mono tabular-nums">{formatINR(order.handlingFee)}</span>
                 </div>
               )}
               {Boolean(order.rainSurge) && (order.rainSurge || 0) > 0 && (
-                <div className="flex justify-between text-sky-700 font-semibold">
+                <div className="flex justify-between text-sky-700 dark:text-sky-400 font-semibold">
                   <span>Rain Surge</span>
                   <span className="font-mono tabular-nums">{formatINR(order.rainSurge || 0)}</span>
                 </div>
               )}
-              <div className="flex justify-between border-t border-neutral-100 pt-2 text-base font-bold text-neutral-950">
+              <div className="flex justify-between border-t border-neutral-100 dark:border-white/10 pt-2 text-base font-bold text-neutral-950 dark:text-zinc-100">
                 <span>
                   {order.paymentMode === 'COD' ? 'Total Payable (COD)' : 'Total Paid'}
                 </span>
@@ -585,18 +601,20 @@ export const OrderTrackingView: React.FC<OrderTrackingViewProps> = ({
           </div>
 
           {/* Help / Issue with Order Support Card */}
-          <div className="rounded-3xl border border-neutral-200 bg-white p-5 sm:p-6 space-y-3">
+          <div className="rounded-3xl border border-neutral-200 dark:border-white/10 bg-white dark:bg-[#161b19] p-5 sm:p-6 space-y-3">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
-                <LifeBuoy className="h-4 w-4 text-orange-600" />
-                <h3 className="text-sm font-bold text-neutral-950">Help / Issue with Order</h3>
+                <LifeBuoy className="h-4 w-4 text-orange-600 dark:text-orange-400" />
+                <h3 className="text-sm font-bold text-neutral-950 dark:text-zinc-100">
+                  {t('policy.helpIssue')}
+                </h3>
               </div>
               <button
                 type="button"
                 onClick={() => setSupportOpen((v) => !v)}
-                className="min-h-[34px] rounded-xl border border-neutral-200 px-3 text-xs font-bold text-neutral-800 hover:bg-neutral-50 cursor-pointer"
+                className="min-h-[34px] rounded-xl border border-neutral-200 dark:border-white/15 px-3 text-xs font-bold text-neutral-800 dark:text-zinc-200 hover:bg-neutral-50 dark:hover:bg-white/10 cursor-pointer"
               >
-                {supportOpen ? 'Close' : 'Report Issue'}
+                {supportOpen ? t('common.close') : t('policy.reportIssue')}
               </button>
             </div>
 
@@ -605,25 +623,27 @@ export const OrderTrackingView: React.FC<OrderTrackingViewProps> = ({
                 {orderTickets.map((t) => (
                   <div
                     key={t.id}
-                    className="rounded-2xl border border-neutral-200 bg-neutral-50 p-3 text-xs space-y-1"
+                    className="rounded-2xl border border-neutral-200 dark:border-white/10 bg-neutral-50 dark:bg-[#0f1412] p-3 text-xs space-y-1"
                   >
                     <div className="flex items-center justify-between gap-2">
-                      <span className="font-bold text-neutral-900">{t.category}</span>
+                      <span className="font-bold text-neutral-900 dark:text-zinc-100">
+                        {t.category}
+                      </span>
                       <span
                         className={`rounded-md px-2 py-0.5 text-[10px] font-bold ${
                           t.status === 'RESOLVED'
-                            ? 'bg-emerald-100 text-emerald-800'
+                            ? 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300'
                             : t.status === 'IN_PROGRESS'
-                              ? 'bg-amber-100 text-amber-800'
-                              : 'bg-orange-100 text-orange-800'
+                              ? 'bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300'
+                              : 'bg-orange-100 dark:bg-orange-950/60 text-orange-800 dark:text-orange-300'
                         }`}
                       >
                         {t.status.replace('_', ' ')}
                       </span>
                     </div>
-                    <p className="text-neutral-600">{t.message}</p>
+                    <p className="text-neutral-600 dark:text-zinc-400">{t.message}</p>
                     {t.resolutionNote && (
-                      <p className="font-semibold text-emerald-800">
+                      <p className="font-semibold text-emerald-800 dark:text-emerald-300">
                         Admin reply: {t.resolutionNote}
                       </p>
                     )}
@@ -635,13 +655,15 @@ export const OrderTrackingView: React.FC<OrderTrackingViewProps> = ({
             {supportOpen && (
               <form onSubmit={handleSubmitSupport} className="space-y-3 pt-1">
                 <label className="block">
-                  <span className="text-xs font-medium text-neutral-600">Issue Type</span>
+                  <span className="text-xs font-medium text-neutral-600 dark:text-zinc-400">
+                    Issue Type
+                  </span>
                   <select
                     value={supportCategory}
                     onChange={(e) =>
                       setSupportCategory(e.target.value as SupportTicketDoc['category'])
                     }
-                    className="mt-1 min-h-[42px] w-full rounded-xl border border-neutral-300 bg-white px-3 text-sm focus:border-neutral-950 focus:outline-none"
+                    className="mt-1 min-h-[42px] w-full rounded-xl border border-neutral-300 dark:border-white/15 bg-white dark:bg-[#0f1412] px-3 text-sm text-neutral-950 dark:text-zinc-100 focus:border-neutral-950 dark:focus:border-emerald-500 focus:outline-none"
                   >
                     {SUPPORT_CATEGORIES.map((cat) => (
                       <option key={cat} value={cat}>
@@ -651,7 +673,9 @@ export const OrderTrackingView: React.FC<OrderTrackingViewProps> = ({
                   </select>
                 </label>
                 <label className="block">
-                  <span className="text-xs font-medium text-neutral-600">Describe the issue</span>
+                  <span className="text-xs font-medium text-neutral-600 dark:text-zinc-400">
+                    Describe the issue
+                  </span>
                   <textarea
                     rows={3}
                     required
@@ -660,15 +684,15 @@ export const OrderTrackingView: React.FC<OrderTrackingViewProps> = ({
                     value={supportMessage}
                     onChange={(e) => setSupportMessage(e.target.value)}
                     placeholder="Share details so DukanGo support can help fast..."
-                    className="mt-1 w-full rounded-xl border border-neutral-300 px-3 py-2 text-sm focus:border-neutral-950 focus:outline-none"
+                    className="mt-1 w-full rounded-xl border border-neutral-300 dark:border-white/15 bg-white dark:bg-[#0f1412] px-3 py-2 text-sm text-neutral-950 dark:text-zinc-100 placeholder:text-neutral-400 dark:placeholder:text-zinc-500 focus:border-neutral-950 dark:focus:border-emerald-500 focus:outline-none"
                   />
                 </label>
                 <button
                   type="submit"
                   disabled={submittingSupport}
-                  className="min-h-[44px] w-full rounded-xl bg-neutral-950 text-xs font-bold text-white hover:bg-neutral-800 disabled:opacity-60 cursor-pointer"
+                  className="min-h-[44px] w-full rounded-xl bg-neutral-950 dark:bg-emerald-600 text-xs font-bold text-white hover:bg-neutral-800 dark:hover:bg-emerald-500 disabled:opacity-60 cursor-pointer"
                 >
-                  {submittingSupport ? 'Submitting...' : 'Submit Support Ticket'}
+                  {submittingSupport ? 'Submitting...' : t('policy.submitTicket')}
                 </button>
               </form>
             )}
