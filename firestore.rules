@@ -60,7 +60,9 @@ service cloud.firestore {
       return (!('state' in d) || (d.state is string && d.state.size() <= 80)) &&
         (!('district' in d) || (d.district is string && d.district.size() <= 80)) &&
         (!('city' in d) || (d.city is string && d.city.size() <= 80)) &&
-        (!('village' in d) || (d.village is string && d.village.size() <= 80));
+        (!('village' in d) || (d.village is string && d.village.size() <= 80)) &&
+        (!('pincode' in d) || (d.pincode is string && d.pincode.size() <= 10)) &&
+        (!('streetNumber' in d) || (d.streetNumber is string && d.streetNumber.size() <= 120));
     }
 
     function isValidCounterIncrement() {
@@ -217,7 +219,20 @@ service cloud.firestore {
     match /serviceCities/{cityKey} {
       allow get: if isValidId(cityKey);
       allow list: if resource.data.isServiceActive is bool;
-      allow create, update: if isAdmin() && isValidId(cityKey) && request.resource.data.updatedAt == request.time;
+      allow create: if isValidId(cityKey) && request.resource.data.updatedAt == request.time && (
+        isAdmin() ||
+        (isVerified() &&
+          request.resource.data.key == cityKey &&
+          request.resource.data.isServiceActive == false &&
+          request.resource.data.get('isActive', false) == false)
+      );
+      allow update: if isValidId(cityKey) && request.resource.data.updatedAt == request.time && (
+        isAdmin() ||
+        (isVerified() &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['pincodes', 'updatedAt']) &&
+          request.resource.data.pincodes is list &&
+          request.resource.data.pincodes.size() <= 200)
+      );
       allow delete: if isAdmin();
     }
 
@@ -236,7 +251,7 @@ service cloud.firestore {
         request.resource.data.createdAt == resource.data.createdAt &&
         request.resource.data.updatedAt == request.time && validLoc(request.resource.data) && (
           (isAdmin() && isOptCustomerIdCode(request.resource.data)) ||
-          (request.auth.uid == uid && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'email', 'phone', 'photoUrl', 'address', 'landmark', 'state', 'district', 'city', 'village', 'lat', 'lng', 'updatedAt']))
+          (request.auth.uid == uid && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'email', 'phone', 'photoUrl', 'address', 'streetNumber', 'landmark', 'pincode', 'state', 'district', 'city', 'village', 'lat', 'lng', 'updatedAt']))
         );
       allow delete: if isAdmin();
     }
@@ -259,10 +274,10 @@ service cloud.firestore {
         validLoc(request.resource.data) && (
           (isAdmin() && isOptShopIdCode(request.resource.data)) ||
           (resource.data.ownerUid == request.auth.uid &&
-            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'category', 'shopCategory', 'address', 'landmark', 'state', 'district', 'city', 'village', 'lat', 'lng', 'image', 'upiId', 'etaMinutes', 'isOpen', 'storeSalePercent', 'storeSaleActive', 'updatedAt']) &&
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'category', 'shopCategory', 'address', 'streetNumber', 'landmark', 'pincode', 'state', 'district', 'city', 'village', 'lat', 'lng', 'image', 'upiId', 'etaMinutes', 'isOpen', 'storeSalePercent', 'storeSaleActive', 'updatedAt']) &&
             (!resource.data.get('offersDisabledByAdmin', false) || !request.resource.data.get('storeSaleActive', false))) ||
           (resource.data.ownerUid == request.auth.uid && resource.data.approvalStatus == 'REJECTED' && request.resource.data.approvalStatus == 'PENDING_KYC' &&
-            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'category', 'shopCategory', 'address', 'landmark', 'state', 'district', 'city', 'village', 'lat', 'lng', 'image', 'upiId', 'etaMinutes', 'approvalStatus', 'updatedAt']))
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'category', 'shopCategory', 'address', 'streetNumber', 'landmark', 'pincode', 'state', 'district', 'city', 'village', 'lat', 'lng', 'image', 'upiId', 'etaMinutes', 'approvalStatus', 'updatedAt']))
         );
       allow delete: if isAdmin();
     }
@@ -317,7 +332,7 @@ service cloud.firestore {
         request.resource.data.updatedAt == request.time && validLoc(request.resource.data) && (
           (isAdmin() && isOptRiderIdCode(request.resource.data)) ||
           (request.auth.uid == riderId && resource.data.approvalStatus == 'APPROVED' &&
-            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'area', 'state', 'district', 'city', 'village', 'vehicle', 'photoUrl', 'isOnline', 'lat', 'lng', 'updatedAt'])) ||
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'area', 'state', 'district', 'city', 'village', 'vehicle', 'photoUrl', 'isOnline', 'outOfZone', 'lat', 'lng', 'updatedAt'])) ||
           (request.auth.uid == riderId && resource.data.approvalStatus == 'APPROVED' &&
             request.resource.data.diff(resource.data).affectedKeys().hasOnly(['completedOrdersCount', 'pocketBalance', 'maxCashLimit', 'availableCashLimit', 'lastPocketOrderId', 'lastDepositWarning', 'isOnline', 'updatedAt']) &&
             ('lastPocketOrderId' in request.resource.data) &&

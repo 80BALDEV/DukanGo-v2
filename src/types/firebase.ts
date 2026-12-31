@@ -24,7 +24,9 @@ export interface CustomerProfileDoc {
   phone: string;
   photoUrl?: string;
   address: string;
+  streetNumber?: string;
   landmark?: string;
+  pincode?: string;
   state?: string;
   district?: string;
   city?: string;
@@ -43,7 +45,9 @@ export interface ShopDoc {
   category: ShopCategory;
   shopCategory?: MainShopCategory;
   address: string;
+  streetNumber?: string;
   landmark?: string;
+  pincode?: string;
   state?: string;
   district?: string;
   city?: string;
@@ -122,6 +126,7 @@ export interface RiderDoc {
   idCode?: string;
   name: string;
   area: string;
+  pincode?: string;
   state?: string;
   district?: string;
   city?: string;
@@ -129,6 +134,7 @@ export interface RiderDoc {
   vehicle: string;
   photoUrl?: string;
   isOnline: boolean;
+  outOfZone?: boolean;
   approvalStatus: RiderApprovalStatus;
   rating?: number;
   lat: number;
@@ -178,6 +184,9 @@ export interface OrderDoc {
   customerName: string;
   customerPhone?: string;
   deliveryAddress: string;
+  customerStreetNumber?: string;
+  customerLandmark?: string;
+  customerPincode?: string;
   customerLat: number;
   customerLng: number;
   items: OrderItem[];
@@ -306,11 +315,31 @@ export interface CouponDoc {
   updatedAt?: Timestamp | null;
 }
 
+export interface CityBoundaryPoint {
+  lat: number;
+  lng: number;
+}
+
+export interface CityBoundaryBBox {
+  minLat: number;
+  maxLat: number;
+  minLng: number;
+  maxLng: number;
+}
+
+export type CityBoundaryStatus = 'AUTO_BOUNDARY' | 'PINCODE_FALLBACK';
+
 export interface ServiceCityDoc {
   key: string;
   state: string;
+  district?: string;
   city: string;
+  isActive?: boolean;
   isServiceActive: boolean;
+  pincodes?: string[];
+  boundaryStatus?: CityBoundaryStatus;
+  boundaryPoints?: CityBoundaryPoint[];
+  bbox?: CityBoundaryBBox;
   totalCustomers: number;
   approvedShops: number;
   approvedRiders: number;

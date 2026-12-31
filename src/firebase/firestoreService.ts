@@ -61,10 +61,16 @@ import {
 } from '../utils/format';
 import {
   buildServiceCityKey,
+  evaluateRiderZoneStatus,
+  fetchCityBoundaryFromNominatim,
   inferFullLocation,
   inferStateCity,
   normalizeCityName,
+  normalizeDistrictName,
+  normalizePincode,
   normalizeStateName,
+  reverseGeocodeWithRegion,
+  RIDER_OUT_OF_ZONE_MESSAGE,
 } from '../utils/location';
 import {
   EntityRole,
@@ -283,7 +289,9 @@ export async function saveCustomerProfile(
     phone: string;
     photoUrl?: string;
     address: string;
+    streetNumber?: string;
     landmark?: string;
+    pincode?: string;
     state?: string;
     district?: string;
     city?: string;
@@ -304,6 +312,7 @@ export async function saveCustomerProfile(
     lat: input.lat,
     lng: input.lng,
   });
+  const cleanPin = normalizePincode(input.pincode);
   const payload = {
     uid,
     name: clampStr(input.name, 100) || 'Customer',
@@ -311,7 +320,9 @@ export async function saveCustomerProfile(
     phone: clampStr(input.phone, 24),
     photoUrl: sanitizeUrl(input.photoUrl, '', 100000),
     address: clampStr(input.address, 300),
+    streetNumber: clampStr(input.streetNumber, 120),
     landmark: clampStr(input.landmark, 160),
+    pincode: cleanPin,
     state: clampStr(fullLoc.state, 80),
     district: clampStr(fullLoc.district, 80),
     city: clampStr(fullLoc.city, 80),
@@ -335,7 +346,9 @@ export async function saveCustomerProfile(
         phone: payload.phone,
         photoUrl: payload.photoUrl,
         address: payload.address,
+        streetNumber: payload.streetNumber,
         landmark: payload.landmark,
+        pincode: payload.pincode,
         state: payload.state,
         district: payload.district,
         city: payload.city,
@@ -458,7 +471,9 @@ export async function submitShopRegistration(
     category: ShopCategory;
     shopCategory?: MainShopCategory;
     address: string;
+    streetNumber?: string;
     landmark?: string;
+    pincode?: string;
     state?: string;
     district?: string;
     city?: string;
@@ -535,13 +550,18 @@ export async function submitShopRegistration(
     lng: input.lng,
   });
 
+  const cleanPin = normalizePincode(input.pincode);
+  const cleanStreet = clampStr(input.streetNumber || input.shopNumber, 120);
+
   if (isResubmit) {
     batch.update(shopRef, {
       name: clampStr(input.shopName, 120),
       category: resolvedCategory,
       ...(input.shopCategory ? { shopCategory: input.shopCategory } : {}),
       address: clampStr(input.address, 260),
+      streetNumber: cleanStreet,
       landmark: clampStr(input.landmark, 160),
+      pincode: cleanPin,
       state: clampStr(fullLoc.state, 80),
       district: clampStr(fullLoc.district, 80),
       city: clampStr(fullLoc.city, 80),
@@ -565,7 +585,9 @@ export async function submitShopRegistration(
       category: resolvedCategory,
       ...(input.shopCategory ? { shopCategory: input.shopCategory } : {}),
       address: clampStr(input.address, 260),
+      streetNumber: cleanStreet,
       landmark: clampStr(input.landmark, 160),
+      pincode: cleanPin,
       state: clampStr(fullLoc.state, 80),
       district: clampStr(fullLoc.district, 80),
       city: clampStr(fullLoc.city, 80),
@@ -597,6 +619,16 @@ export async function submitShopRegistration(
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
+
+  // Non-blocking: auto-discover city in /serviceCities with OSM boundary (defaults OFF until Admin enables)
+  void ensureServiceCityWithBoundary({
+    state: fullLoc.state,
+    district: fullLoc.district,
+    city: fullLoc.city,
+    pincode: cleanPin,
+  }).catch(() => {
+    // Non-fatal if Nominatim or city sync is temporarily unavailable
+  });
 }
 
 export async function updateShopOpenToggle(shopId: string, isOpen: boolean): Promise<void> {
@@ -1190,15 +1222,54 @@ export async function submitRiderRegistration(
   }
 }
 
-export async function updateRiderOnlineStatus(uid: string, isOnline: boolean): Promise<void> {
+export async function updateRiderOnlineStatus(
+  uid: string,
+  isOnline: boolean,
+  options?: { outOfZone?: boolean; lat?: number; lng?: number }
+): Promise<void> {
   const path = `riders/${uid}`;
+  const patch: Record<string, unknown> = {
+    isOnline,
+    updatedAt: serverTimestamp(),
+  };
+  if (typeof options?.outOfZone === 'boolean') {
+    patch.outOfZone = options.outOfZone;
+  }
+  if (typeof options?.lat === 'number' && Number.isFinite(options.lat)) {
+    patch.lat = safeLat(options.lat);
+  }
+  if (typeof options?.lng === 'number' && Number.isFinite(options.lng)) {
+    patch.lng = safeLng(options.lng);
+  }
   try {
-    await updateDoc(doc(db, 'riders', uid), {
-      isOnline,
-      updatedAt: serverTimestamp(),
-    });
+    await updateDoc(doc(db, 'riders', uid), patch);
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function updateRiderZoneStatus(
+  uid: string,
+  params: { outOfZone: boolean; lat?: number; lng?: number; pauseOnline?: boolean }
+): Promise<void> {
+  const path = `riders/${uid}`;
+  const patch: Record<string, unknown> = {
+    outOfZone: params.outOfZone,
+    updatedAt: serverTimestamp(),
+  };
+  if (params.pauseOnline) {
+    patch.isOnline = false;
+  }
+  if (typeof params.lat === 'number' && Number.isFinite(params.lat)) {
+    patch.lat = safeLat(params.lat);
+  }
+  if (typeof params.lng === 'number' && Number.isFinite(params.lng)) {
+    patch.lng = safeLng(params.lng);
+  }
+  try {
+    await updateDoc(doc(db, 'riders', uid), patch);
+  } catch (error) {
+    console.warn('Could not update rider zone status:', error);
   }
 }
 
@@ -1388,6 +1459,9 @@ export async function createPrepaidOrder(input: {
   customerName: string;
   customerPhone: string;
   deliveryAddress: string;
+  customerStreetNumber?: string;
+  customerLandmark?: string;
+  customerPincode?: string;
   customerLat: number;
   customerLng: number;
   items: OrderItem[];
@@ -1488,6 +1562,15 @@ export async function createPrepaidOrder(input: {
     customerName: clampStr(input.customerName, 100),
     customerPhone: clampStr(input.customerPhone, 24),
     deliveryAddress: clampStr(input.deliveryAddress, 300),
+    ...(input.customerStreetNumber
+      ? { customerStreetNumber: clampStr(input.customerStreetNumber, 120) }
+      : {}),
+    ...(input.customerLandmark
+      ? { customerLandmark: clampStr(input.customerLandmark, 160) }
+      : {}),
+    ...(input.customerPincode
+      ? { customerPincode: normalizePincode(input.customerPincode) }
+      : {}),
     customerLat: custLat,
     customerLng: custLng,
     items: cleanItems,
@@ -1561,11 +1644,29 @@ export async function createPrepaidOrder(input: {
 export async function acceptOrderWithPrepTime(
   order: OrderDoc,
   prepTimeMinutes: number,
-  onlineRiders: RiderDoc[]
+  onlineRiders: RiderDoc[],
+  serviceCities: ServiceCityDoc[] = []
 ): Promise<{ matchedName?: string; matchedDistanceKm?: number }> {
   const path = `orders/${order.id}`;
   const ranked = onlineRiders
-    .filter((r) => r.approvalStatus === 'APPROVED' && r.isOnline)
+    .filter((r) => {
+      if (r.approvalStatus !== 'APPROVED' || !r.isOnline || r.outOfZone === true) {
+        return false;
+      }
+      if (serviceCities.length > 0) {
+        const zoneCheck = evaluateRiderZoneStatus({
+          rider: r,
+          serviceCities,
+          lat: r.lat,
+          lng: r.lng,
+          pincode: r.pincode,
+        });
+        if (!zoneCheck.inZone && !zoneCheck.needsPincode) {
+          return false;
+        }
+      }
+      return true;
+    })
     .map((r) => ({
       rider: r,
       dist: calcDistanceKm({ lat: r.lat, lng: r.lng }, { lat: order.shopLat, lng: order.shopLng }),
@@ -1575,7 +1676,7 @@ export async function acceptOrderWithPrepTime(
   const nearest = ranked[0];
   const note = nearest
     ? `Accepted · Ready in ${prepTimeMinutes} min · Matched nearest rider ${nearest.rider.name} (${nearest.dist} km)`
-    : `Accepted · Ready in ${prepTimeMinutes} min · Broadcast to nearby riders`;
+    : `Accepted · Ready in ${prepTimeMinutes} min · Broadcast to nearby in-zone riders`;
 
   const nextTimeline = [
     ...order.timeline.slice(-18),
@@ -1633,9 +1734,35 @@ export async function assignRiderToOrder(
   order: OrderDoc,
   rider: RiderDoc,
   riderPhone: string,
-  rateCard: RateCardConfig = RIDER_PAY_CONFIG
+  rateCard: RateCardConfig = RIDER_PAY_CONFIG,
+  serviceCities: ServiceCityDoc[] = []
 ): Promise<void> {
   const path = `orders/${order.id}`;
+  if (rider.outOfZone === true) {
+    throw new Error(RIDER_OUT_OF_ZONE_MESSAGE);
+  }
+  if (serviceCities.length > 0) {
+    let zoneCheck = evaluateRiderZoneStatus({
+      rider,
+      serviceCities,
+      lat: rider.lat,
+      lng: rider.lng,
+      pincode: rider.pincode,
+    });
+    if (zoneCheck.needsPincode) {
+      const geo = await reverseGeocodeWithRegion(rider.lat, rider.lng);
+      zoneCheck = evaluateRiderZoneStatus({
+        rider,
+        serviceCities,
+        lat: rider.lat,
+        lng: rider.lng,
+        pincode: geo.pincode,
+      });
+    }
+    if (!zoneCheck.inZone) {
+      throw new Error(RIDER_OUT_OF_ZONE_MESSAGE);
+    }
+  }
   const pickupDist = calcDistanceKm(
     { lat: rider.lat, lng: rider.lng },
     { lat: order.shopLat, lng: order.shopLng }
@@ -2430,10 +2557,133 @@ export function subscribeServiceCities(
   );
 }
 
-export async function upsertServiceCityOverride(input: {
+export async function ensureServiceCityWithBoundary(input: {
   state: string;
+  district?: string;
+  city: string;
+  pincode?: string;
+}): Promise<ServiceCityDoc | null> {
+  const state = clampStr(normalizeStateName(input.state) || 'Haryana', 80);
+  const city = clampStr(normalizeCityName(input.city) || 'Rewari', 80);
+  const district = clampStr(normalizeDistrictName(input.district) || city, 80);
+  const cleanPin = normalizePincode(input.pincode);
+  const key = buildServiceCityKey(state, city);
+  const ref = doc(db, 'serviceCities', key);
+
+  try {
+    const existingSnap = await getDoc(ref);
+    if (existingSnap.exists()) {
+      const existing = existingSnap.data() as ServiceCityDoc;
+      if (cleanPin) {
+        const currentPins = Array.isArray(existing.pincodes)
+          ? existing.pincodes.map((p) => normalizePincode(p)).filter(Boolean)
+          : [];
+        if (!currentPins.includes(cleanPin)) {
+          const nextPins = Array.from(new Set([...currentPins, cleanPin])).slice(0, 200);
+          await updateDoc(ref, {
+            pincodes: nextPins,
+            updatedAt: serverTimestamp(),
+          });
+        }
+      }
+      return { ...existing, key };
+    }
+
+    const fetched = await fetchCityBoundaryFromNominatim({ city, state, district });
+    const newDoc = {
+      key,
+      state,
+      district,
+      city,
+      isActive: false,
+      isServiceActive: false,
+      pincodes: cleanPin ? [cleanPin] : [],
+      boundaryStatus: fetched.boundaryStatus,
+      boundaryPoints: fetched.boundaryPoints,
+      ...(fetched.bbox ? { bbox: fetched.bbox } : {}),
+      totalCustomers: 0,
+      approvedShops: 0,
+      approvedRiders: 0,
+      onlineRiders: 0,
+      updatedAt: serverTimestamp(),
+    };
+    await setDoc(ref, newDoc);
+    return {
+      key,
+      state,
+      district,
+      city,
+      isActive: false,
+      isServiceActive: false,
+      pincodes: cleanPin ? [cleanPin] : [],
+      boundaryStatus: fetched.boundaryStatus,
+      boundaryPoints: fetched.boundaryPoints,
+      ...(fetched.bbox ? { bbox: fetched.bbox } : {}),
+      totalCustomers: 0,
+      approvedShops: 0,
+      approvedRiders: 0,
+      onlineRiders: 0,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function adminFetchAndSaveCityBoundary(input: {
+  state: string;
+  district?: string;
   city: string;
   isServiceActive: boolean;
+  pincodes?: string[];
+  totalCustomers: number;
+  approvedShops: number;
+  approvedRiders: number;
+  onlineRiders: number;
+}): Promise<'AUTO_BOUNDARY' | 'PINCODE_FALLBACK'> {
+  const state = clampStr(normalizeStateName(input.state) || 'Haryana', 80);
+  const city = clampStr(normalizeCityName(input.city) || 'Rewari', 80);
+  const district = clampStr(normalizeDistrictName(input.district) || city, 80);
+  const key = buildServiceCityKey(state, city);
+  const path = `serviceCities/${key}`;
+  const fetched = await fetchCityBoundaryFromNominatim({ city, state, district });
+  const cleanPins = Array.from(
+    new Set((input.pincodes || []).map((p) => normalizePincode(p)).filter((p) => p.length === 6))
+  ).slice(0, 200);
+  try {
+    await setDoc(
+      doc(db, 'serviceCities', key),
+      {
+        key,
+        state,
+        district,
+        city,
+        isActive: Boolean(input.isServiceActive),
+        isServiceActive: Boolean(input.isServiceActive),
+        pincodes: cleanPins,
+        boundaryStatus: fetched.boundaryStatus,
+        boundaryPoints: fetched.boundaryPoints,
+        ...(fetched.bbox ? { bbox: fetched.bbox } : {}),
+        totalCustomers: Math.max(0, Math.round(Number(input.totalCustomers) || 0)),
+        approvedShops: Math.max(0, Math.round(Number(input.approvedShops) || 0)),
+        approvedRiders: Math.max(0, Math.round(Number(input.approvedRiders) || 0)),
+        onlineRiders: Math.max(0, Math.round(Number(input.onlineRiders) || 0)),
+        updatedAt: serverTimestamp(),
+      },
+      { merge: true }
+    );
+    return fetched.boundaryStatus;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+    return 'PINCODE_FALLBACK';
+  }
+}
+
+export async function upsertServiceCityOverride(input: {
+  state: string;
+  district?: string;
+  city: string;
+  isServiceActive: boolean;
+  pincodes?: string[];
   totalCustomers: number;
   approvedShops: number;
   approvedRiders: number;
@@ -2441,20 +2691,34 @@ export async function upsertServiceCityOverride(input: {
 }): Promise<void> {
   const state = clampStr(normalizeStateName(input.state) || 'Haryana', 80);
   const city = clampStr(normalizeCityName(input.city) || 'Rewari', 80);
+  const district = clampStr(normalizeDistrictName(input.district) || city, 80);
   const key = buildServiceCityKey(state, city);
   const path = `serviceCities/${key}`;
+  const activeFlag = Boolean(input.isServiceActive);
+  const cleanPins = input.pincodes
+    ? Array.from(
+        new Set(input.pincodes.map((p) => normalizePincode(p)).filter((p) => p.length === 6))
+      ).slice(0, 200)
+    : undefined;
   try {
-    await setDoc(doc(db, 'serviceCities', key), {
-      key,
-      state,
-      city,
-      isServiceActive: Boolean(input.isServiceActive),
-      totalCustomers: Math.max(0, Math.round(Number(input.totalCustomers) || 0)),
-      approvedShops: Math.max(0, Math.round(Number(input.approvedShops) || 0)),
-      approvedRiders: Math.max(0, Math.round(Number(input.approvedRiders) || 0)),
-      onlineRiders: Math.max(0, Math.round(Number(input.onlineRiders) || 0)),
-      updatedAt: serverTimestamp(),
-    });
+    await setDoc(
+      doc(db, 'serviceCities', key),
+      {
+        key,
+        state,
+        district,
+        city,
+        isActive: activeFlag,
+        isServiceActive: activeFlag,
+        ...(cleanPins ? { pincodes: cleanPins } : {}),
+        totalCustomers: Math.max(0, Math.round(Number(input.totalCustomers) || 0)),
+        approvedShops: Math.max(0, Math.round(Number(input.approvedShops) || 0)),
+        approvedRiders: Math.max(0, Math.round(Number(input.approvedRiders) || 0)),
+        onlineRiders: Math.max(0, Math.round(Number(input.onlineRiders) || 0)),
+        updatedAt: serverTimestamp(),
+      },
+      { merge: true }
+    );
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
@@ -2463,8 +2727,10 @@ export async function upsertServiceCityOverride(input: {
 export async function syncAllServiceCities(
   cities: Array<{
     state: string;
+    district?: string;
     city: string;
     isServiceActive: boolean;
+    pincodes?: string[];
     totalCustomers: number;
     approvedShops: number;
     approvedRiders: number;
@@ -2479,18 +2745,32 @@ export async function syncAllServiceCities(
     for (const item of chunk) {
       const state = clampStr(normalizeStateName(item.state) || 'Haryana', 80);
       const city = clampStr(normalizeCityName(item.city) || 'Rewari', 80);
+      const district = clampStr(normalizeDistrictName(item.district) || city, 80);
       const key = buildServiceCityKey(state, city);
-      batch.set(doc(db, 'serviceCities', key), {
-        key,
-        state,
-        city,
-        isServiceActive: Boolean(item.isServiceActive),
-        totalCustomers: Math.max(0, Math.round(Number(item.totalCustomers) || 0)),
-        approvedShops: Math.max(0, Math.round(Number(item.approvedShops) || 0)),
-        approvedRiders: Math.max(0, Math.round(Number(item.approvedRiders) || 0)),
-        onlineRiders: Math.max(0, Math.round(Number(item.onlineRiders) || 0)),
-        updatedAt: serverTimestamp(),
-      });
+      const activeFlag = Boolean(item.isServiceActive);
+      const cleanPins = item.pincodes
+        ? Array.from(
+            new Set(item.pincodes.map((p) => normalizePincode(p)).filter((p) => p.length === 6))
+          ).slice(0, 200)
+        : undefined;
+      batch.set(
+        doc(db, 'serviceCities', key),
+        {
+          key,
+          state,
+          district,
+          city,
+          isActive: activeFlag,
+          isServiceActive: activeFlag,
+          ...(cleanPins && cleanPins.length > 0 ? { pincodes: cleanPins } : {}),
+          totalCustomers: Math.max(0, Math.round(Number(item.totalCustomers) || 0)),
+          approvedShops: Math.max(0, Math.round(Number(item.approvedShops) || 0)),
+          approvedRiders: Math.max(0, Math.round(Number(item.approvedRiders) || 0)),
+          onlineRiders: Math.max(0, Math.round(Number(item.onlineRiders) || 0)),
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true }
+      );
       synced += 1;
     }
     try {

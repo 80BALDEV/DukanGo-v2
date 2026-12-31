@@ -67,6 +67,9 @@ import {
   evaluateCityAvailability,
   INDIAN_STATES,
   inferStateCity,
+  isPointInServiceCity,
+  normalizeDistrictName,
+  normalizePincode,
   reverseGeocodeWithRegion,
 } from '../utils/location';
 import { PhoneOtpLoginCard } from '../components/auth/PhoneOtpLoginCard';
@@ -109,8 +112,11 @@ export const CustomerPortal: React.FC = () => {
   const [formPhone, setFormPhone] = useState('');
   const [formPhotoUrl, setFormPhotoUrl] = useState('');
   const [formAddress, setFormAddress] = useState('');
+  const [formStreetNumber, setFormStreetNumber] = useState('');
   const [formLandmark, setFormLandmark] = useState('');
+  const [formPincode, setFormPincode] = useState('');
   const [formState, setFormState] = useState(DEFAULT_STATE);
+  const [formDistrict, setFormDistrict] = useState('');
   const [formCity, setFormCity] = useState(DEFAULT_CITY);
   const [formLat, setFormLat] = useState(REWARI_DEFAULT_COORDS.lat);
   const [formLng, setFormLng] = useState(REWARI_DEFAULT_COORDS.lng);
@@ -177,8 +183,11 @@ export const CustomerPortal: React.FC = () => {
           setFormPhone(existing.phone || user.phoneNumber || '');
           setFormPhotoUrl(existing.photoUrl || user.photoURL || '');
           setFormAddress(existing.address);
+          setFormStreetNumber(existing.streetNumber || '');
           setFormLandmark(existing.landmark || '');
+          setFormPincode(existing.pincode || '');
           setFormState(region.state);
+          setFormDistrict(existing.district || '');
           setFormCity(region.city);
           setFormLat(existing.lat);
           setFormLng(existing.lng);
@@ -190,8 +199,11 @@ export const CustomerPortal: React.FC = () => {
           setFormPhone(user.phoneNumber || '');
           setFormPhotoUrl(user.photoURL || '');
           setFormAddress('');
+          setFormStreetNumber('');
           setFormLandmark('');
+          setFormPincode('');
           setFormState(DEFAULT_STATE);
+          setFormDistrict('');
           setFormCity(DEFAULT_CITY);
           setFormLat(REWARI_DEFAULT_COORDS.lat);
           setFormLng(REWARI_DEFAULT_COORDS.lng);
@@ -266,7 +278,10 @@ export const CustomerPortal: React.FC = () => {
     notify(successMsg, 'success');
     void reverseGeocodeWithRegion(fixedLat, fixedLng).then((region) => {
       if (region.state) setFormState(region.state);
+      if (region.district) setFormDistrict(region.district);
       if (region.city) setFormCity(region.city);
+      if (region.pincode) setFormPincode(region.pincode);
+      if (region.streetNumber) setFormStreetNumber((prev) => prev || region.streetNumber || '');
       if (region.address && !formAddress.trim()) setFormAddress(region.address);
     });
   };
@@ -327,9 +342,12 @@ export const CustomerPortal: React.FC = () => {
           email: formEmail,
           phone: user.phoneNumber || formPhone,
           photoUrl: formPhotoUrl,
-          address: formAddress,
+          address: formAddress.trim() || [formCity, formState].filter(Boolean).join(', ') || 'India',
+          streetNumber: formStreetNumber.trim(),
           landmark: formLandmark,
+          pincode: normalizePincode(formPincode),
           state: formState,
+          district: normalizeDistrictName(formDistrict),
           city: formCity,
           lat: formLat,
           lng: formLng,
@@ -376,28 +394,41 @@ export const CustomerPortal: React.FC = () => {
       return buildServiceCityKey(r.state, r.city) === customerCityKey;
     }).length;
     const override = serviceCities.find((sc) => sc.key === customerCityKey);
+    const adminActive = override ? (override.isActive ?? override.isServiceActive) !== false : true;
     return evaluateCityAvailability({
       state: customerRegion.state,
       city: customerRegion.city,
       approvedShops: approvedShopsInCity,
       approvedRiders: approvedRidersInCity,
-      adminServiceActive: override ? override.isServiceActive !== false : true,
+      adminServiceActive: adminActive,
     });
   }, [shops, approvedRiders, serviceCities, customerCityKey, customerRegion]);
 
   const serviceUnavailableReason = useMemo(() => {
+    if (serviceCities.length > 0 && profile) {
+      const matched = serviceCities.find((sc) => sc.key === customerCityKey);
+      if (matched) {
+        const isActive = matched.isActive ?? matched.isServiceActive;
+        if (!isActive) return 'Abhi aapke area mein delivery uplabdh nahi hai.';
+        const hasBoundary =
+          (matched.boundaryPoints && matched.boundaryPoints.length >= 3) ||
+          (matched.pincodes && matched.pincodes.length > 0);
+        if (
+          hasBoundary &&
+          !isPointInServiceCity({
+            lat: profile.lat,
+            lng: profile.lng,
+            pincode: profile.pincode,
+            serviceCity: matched,
+          })
+        ) {
+          return 'Abhi aapke area mein delivery uplabdh nahi hai.';
+        }
+      }
+    }
     if (cityAvailability.isLive) return null;
-    if (cityAvailability.reason === 'PAUSED_BY_ADMIN') {
-      return `Service is temporarily paused in ${cityAvailability.city}. Please check back soon.`;
-    }
-    if (cityAvailability.reason === 'MISSING_BOTH') {
-      return `Service coming soon in ${cityAvailability.city} — we're onboarding local shops & delivery riders.`;
-    }
-    if (cityAvailability.reason === 'MISSING_SHOPS') {
-      return `Service coming soon in ${cityAvailability.city} — we're onboarding local shops.`;
-    }
-    return `Service coming soon in ${cityAvailability.city} — we're onboarding delivery riders.`;
-  }, [cityAvailability]);
+    return 'Abhi aapke area mein delivery uplabdh nahi hai.';
+  }, [cityAvailability, serviceCities, profile, customerCityKey]);
 
   const isShopPromoted = (s: ShopDoc) =>
     Boolean(s.isPromoted || s.isFeatured || s.subscriptionActive);
@@ -864,55 +895,17 @@ export const CustomerPortal: React.FC = () => {
                 className="mt-1 min-h-[44px] w-full rounded-xl border border-neutral-300 bg-white px-3.5 text-base sm:text-sm text-neutral-950 focus:border-neutral-950 focus:outline-none dark:border-white/15 dark:bg-zinc-900 dark:text-zinc-100"
               />
             </label>
-            <label className="block">
-              <span className="text-xs font-semibold text-neutral-700 dark:text-zinc-300">State *</span>
-              <select
-                required
-                value={formState}
-                onChange={(e) => setFormState(e.target.value)}
-                className="mt-1 min-h-[44px] w-full rounded-xl border border-neutral-300 bg-white px-3 text-base sm:text-sm text-neutral-950 focus:border-neutral-950 focus:outline-none dark:border-white/15 dark:bg-zinc-900 dark:text-zinc-100"
-              >
-                {INDIAN_STATES.map((st) => (
-                  <option key={st} value={st}>
-                    {st}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="block">
-              <span className="text-xs font-semibold text-neutral-700 dark:text-zinc-300">City / Town *</span>
-              <input
-                type="text"
-                required
-                maxLength={80}
-                value={formCity}
-                onChange={(e) => setFormCity(e.target.value)}
-                placeholder="e.g. Rewari, Jaipur, Delhi"
-                className="mt-1 min-h-[44px] w-full rounded-xl border border-neutral-300 bg-white px-3.5 text-base sm:text-sm text-neutral-950 focus:border-neutral-950 focus:outline-none dark:border-white/15 dark:bg-zinc-900 dark:text-zinc-100"
-              />
-            </label>
             <label className="block sm:col-span-2">
-              <span className="text-xs font-semibold text-neutral-700 dark:text-zinc-300">Delivery Address *</span>
+              <span className="text-xs font-semibold text-neutral-700 dark:text-zinc-300">
+                Delivery Address (optional — you can auto-fill at checkout)
+              </span>
               <textarea
                 rows={2}
-                required
-                minLength={3}
                 maxLength={300}
                 value={formAddress}
                 onChange={(e) => setFormAddress(e.target.value)}
-                placeholder="House No., Colony / Sector, City"
+                placeholder="House No., Street, Landmark"
                 className="mt-1 w-full rounded-xl border border-neutral-300 bg-white px-3.5 py-2.5 text-base sm:text-sm text-neutral-950 focus:border-neutral-950 focus:outline-none dark:border-white/15 dark:bg-zinc-900 dark:text-zinc-100"
-              />
-            </label>
-            <label className="block sm:col-span-2">
-              <span className="text-xs font-semibold text-neutral-700 dark:text-zinc-300">Landmark (optional)</span>
-              <input
-                type="text"
-                maxLength={160}
-                value={formLandmark}
-                onChange={(e) => setFormLandmark(e.target.value)}
-                placeholder="Near main market / chowk"
-                className="mt-1 min-h-[44px] w-full rounded-xl border border-neutral-300 bg-white px-3.5 text-base sm:text-sm text-neutral-950 focus:border-neutral-950 focus:outline-none dark:border-white/15 dark:bg-zinc-900 dark:text-zinc-100"
               />
             </label>
           </div>
@@ -925,7 +918,7 @@ export const CustomerPortal: React.FC = () => {
               className="flex min-h-[42px] w-full items-center justify-center gap-2 rounded-xl border border-neutral-300 bg-neutral-50 text-xs font-bold text-neutral-800 hover:bg-neutral-100 dark:border-white/15 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-white/10 cursor-pointer"
             >
               <LocateFixed className="h-4 w-4 text-orange-600 dark:text-orange-400" />
-              <span>{locating ? 'Detecting GPS...' : 'Auto-Detect GPS'}</span>
+              <span>{locating ? 'Detecting Location...' : 'Use Current Location'}</span>
             </button>
             <button
               type="button"
@@ -937,7 +930,7 @@ export const CustomerPortal: React.FC = () => {
             </button>
           </div>
           <p className="text-center font-mono text-[10px] text-neutral-500 dark:text-zinc-400 tabular-nums">
-            Pinned: {formLat.toFixed(4)}, {formLng.toFixed(4)} · {formCity}, {formState}
+            Detected: {[formCity, formDistrict, formState, formPincode].filter(Boolean).join(', ') || 'Set at checkout'}
           </p>
 
           <button
@@ -967,7 +960,10 @@ export const CustomerPortal: React.FC = () => {
             setFormLng(Number(loc.lng.toFixed(6)));
             if (loc.address) setFormAddress(loc.address);
             if (loc.state) setFormState(loc.state);
+            if (loc.district) setFormDistrict(loc.district);
             if (loc.city) setFormCity(loc.city);
+            if (loc.pincode) setFormPincode(loc.pincode);
+            if (loc.streetNumber) setFormStreetNumber((prev) => prev || loc.streetNumber || '');
             setMapPickerOpen(false);
             notify('Exact doorstep location pinned!', 'success');
           }}
@@ -1567,6 +1563,7 @@ export const CustomerPortal: React.FC = () => {
             profile={profile}
             rateCard={rateCard}
             activeCoupons={activeCoupons}
+            serviceCities={serviceCities}
             serviceUnavailableReason={serviceUnavailableReason}
             onUpdateQty={handleUpdateQty}
             onClearCart={() => setCart([])}
@@ -1705,6 +1702,28 @@ export const CustomerPortal: React.FC = () => {
                   className="mt-1 min-h-[44px] w-full rounded-xl border border-neutral-300 bg-white px-3.5 text-base sm:text-sm text-neutral-950 focus:border-neutral-950 focus:outline-none dark:border-white/15 dark:bg-zinc-900 dark:text-zinc-100"
                 />
               </label>
+              <label className="block">
+                <span className="text-xs font-semibold text-neutral-600 dark:text-zinc-400">District</span>
+                <input
+                  type="text"
+                  maxLength={80}
+                  value={formDistrict}
+                  onChange={(e) => setFormDistrict(e.target.value)}
+                  className="mt-1 min-h-[44px] w-full rounded-xl border border-neutral-300 bg-white px-3.5 text-base sm:text-sm text-neutral-950 focus:border-neutral-950 focus:outline-none dark:border-white/15 dark:bg-zinc-900 dark:text-zinc-100"
+                />
+              </label>
+              <label className="block">
+                <span className="text-xs font-semibold text-neutral-600 dark:text-zinc-400">6-Digit Pincode</span>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  maxLength={6}
+                  value={formPincode}
+                  onChange={(e) => setFormPincode(normalizePincode(e.target.value))}
+                  placeholder="e.g. 123401"
+                  className="mt-1 min-h-[44px] w-full rounded-xl border border-neutral-300 bg-white px-3.5 font-mono text-base sm:text-sm text-neutral-950 focus:border-neutral-950 focus:outline-none dark:border-white/15 dark:bg-zinc-900 dark:text-zinc-100"
+                />
+              </label>
               <label className="block sm:col-span-2">
                 <span className="text-xs font-semibold text-neutral-600 dark:text-zinc-400">Email (optional)</span>
                 <input
@@ -1726,6 +1745,26 @@ export const CustomerPortal: React.FC = () => {
                   maxChars={42000}
                 />
               </div>
+              <label className="block">
+                <span className="text-xs font-semibold text-neutral-600 dark:text-zinc-400">House No. / गली नंबर</span>
+                <input
+                  type="text"
+                  maxLength={120}
+                  value={formStreetNumber}
+                  onChange={(e) => setFormStreetNumber(e.target.value)}
+                  className="mt-1 min-h-[44px] w-full rounded-xl border border-neutral-300 bg-white px-3.5 text-base sm:text-sm text-neutral-950 focus:border-neutral-950 focus:outline-none dark:border-white/15 dark:bg-zinc-900 dark:text-zinc-100"
+                />
+              </label>
+              <label className="block">
+                <span className="text-xs font-semibold text-neutral-600 dark:text-zinc-400">Landmark</span>
+                <input
+                  type="text"
+                  maxLength={160}
+                  value={formLandmark}
+                  onChange={(e) => setFormLandmark(e.target.value)}
+                  className="mt-1 min-h-[44px] w-full rounded-xl border border-neutral-300 bg-white px-3.5 text-base sm:text-sm text-neutral-950 focus:border-neutral-950 focus:outline-none dark:border-white/15 dark:bg-zinc-900 dark:text-zinc-100"
+                />
+              </label>
               <label className="block sm:col-span-2">
                 <span className="text-xs font-semibold text-neutral-600 dark:text-zinc-400">Delivery Address</span>
                 <textarea
@@ -1738,16 +1777,6 @@ export const CustomerPortal: React.FC = () => {
                   className="mt-1 w-full rounded-xl border border-neutral-300 bg-white px-3.5 py-2.5 text-base sm:text-sm text-neutral-950 focus:border-neutral-950 focus:outline-none dark:border-white/15 dark:bg-zinc-900 dark:text-zinc-100"
                 />
               </label>
-              <label className="block sm:col-span-2">
-                <span className="text-xs font-semibold text-neutral-600 dark:text-zinc-400">Landmark</span>
-                <input
-                  type="text"
-                  maxLength={160}
-                  value={formLandmark}
-                  onChange={(e) => setFormLandmark(e.target.value)}
-                  className="mt-1 min-h-[44px] w-full rounded-xl border border-neutral-300 bg-white px-3.5 text-base sm:text-sm text-neutral-950 focus:border-neutral-950 focus:outline-none dark:border-white/15 dark:bg-zinc-900 dark:text-zinc-100"
-                />
-              </label>
             </div>
 
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
@@ -1758,7 +1787,7 @@ export const CustomerPortal: React.FC = () => {
                 className="flex min-h-[42px] w-full items-center justify-center gap-2 rounded-xl border border-neutral-300 bg-neutral-50 text-xs font-bold text-neutral-800 dark:border-white/15 dark:bg-zinc-900 dark:text-zinc-200 cursor-pointer"
               >
                 <LocateFixed className="h-4 w-4 text-orange-600 dark:text-orange-400" />
-                <span>{locating ? 'Detecting GPS...' : 'Auto-Detect GPS'}</span>
+                <span>{locating ? 'Detecting Location...' : 'Use Current Location'}</span>
               </button>
               <button
                 type="button"
@@ -1988,7 +2017,10 @@ export const CustomerPortal: React.FC = () => {
           setFormLng(Number(loc.lng.toFixed(6)));
           if (loc.address) setFormAddress(loc.address);
           if (loc.state) setFormState(loc.state);
+          if (loc.district) setFormDistrict(loc.district);
           if (loc.city) setFormCity(loc.city);
+          if (loc.pincode) setFormPincode(loc.pincode);
+          if (loc.streetNumber) setFormStreetNumber((prev) => prev || loc.streetNumber || '');
           setMapPickerOpen(false);
           notify('Exact doorstep location pinned!', 'success');
         }}

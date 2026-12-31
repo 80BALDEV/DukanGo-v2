@@ -10,7 +10,10 @@ export interface PickedLocation {
   lng: number;
   address: string;
   state?: string;
+  district?: string;
   city?: string;
+  pincode?: string;
+  streetNumber?: string;
 }
 
 interface LocationPickerModalProps {
@@ -51,7 +54,10 @@ export const LocationPickerModal: React.FC<LocationPickerModalProps> = ({
   const [lng, setLng] = useState(startLng);
   const [address, setAddress] = useState(initialAddress);
   const [pickedState, setPickedState] = useState('');
+  const [pickedDistrict, setPickedDistrict] = useState('');
   const [pickedCity, setPickedCity] = useState('');
+  const [pickedPincode, setPickedPincode] = useState('');
+  const [pickedStreet, setPickedStreet] = useState('');
   const [geocoding, setGeocoding] = useState(false);
   const [detecting, setDetecting] = useState(false);
   const [gpsError, setGpsError] = useState('');
@@ -62,7 +68,10 @@ export const LocationPickerModal: React.FC<LocationPickerModalProps> = ({
     setLng(startLng);
     setAddress(initialAddress);
     setPickedState('');
+    setPickedDistrict('');
     setPickedCity('');
+    setPickedPincode('');
+    setPickedStreet('');
     setGpsError('');
   }, [open, startLat, startLng, initialAddress]);
 
@@ -81,7 +90,10 @@ export const LocationPickerModal: React.FC<LocationPickerModalProps> = ({
         .then((resolved) => {
           if (resolved.address) setAddress(resolved.address);
           if (resolved.state) setPickedState(resolved.state);
+          if (resolved.district) setPickedDistrict(resolved.district);
           if (resolved.city) setPickedCity(resolved.city);
+          if (resolved.pincode) setPickedPincode(resolved.pincode);
+          if (resolved.streetNumber) setPickedStreet(resolved.streetNumber);
         })
         .finally(() => setGeocoding(false));
     }
@@ -229,9 +241,9 @@ export const LocationPickerModal: React.FC<LocationPickerModalProps> = ({
               placeholder="House no., street, landmark, city, state"
               className="min-h-[44px] w-full rounded-xl border border-neutral-300 bg-white px-3.5 text-sm font-medium text-neutral-900 focus:border-orange-500 focus:outline-none dark:border-white/15 dark:bg-zinc-900 dark:text-zinc-100 dark:placeholder:text-zinc-500"
             />
-            {(pickedCity || pickedState) && (
+            {(pickedCity || pickedDistrict || pickedState || pickedPincode) && (
               <p className="mt-1.5 text-[11px] font-semibold text-emerald-700 dark:text-emerald-400">
-                Detected region: {[pickedCity, pickedState].filter(Boolean).join(', ')}
+                Detected: {[pickedCity, pickedDistrict, pickedState, pickedPincode].filter(Boolean).join(', ')}
               </p>
             )}
           </div>
@@ -252,7 +264,10 @@ export const LocationPickerModal: React.FC<LocationPickerModalProps> = ({
                   lng,
                   address: address.trim() || `${lat.toFixed(5)}, ${lng.toFixed(5)}`,
                   ...(pickedState ? { state: pickedState } : {}),
+                  ...(pickedDistrict ? { district: pickedDistrict } : {}),
                   ...(pickedCity ? { city: pickedCity } : {}),
+                  ...(pickedPincode ? { pincode: pickedPincode } : {}),
+                  ...(pickedStreet ? { streetNumber: pickedStreet } : {}),
                 })
               }
               className="flex-1 min-h-[44px] rounded-xl bg-neutral-950 text-xs font-bold text-white hover:bg-neutral-800 dark:bg-orange-600 dark:hover:bg-orange-500 cursor-pointer"

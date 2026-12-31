@@ -37,14 +37,16 @@ import {
   subscribeMyRider,
   subscribeMyRiderOrders,
   subscribeRateCard,
+  subscribeServiceCities,
   updateRiderCoords,
   updateRiderOnlineStatus,
+  updateRiderZoneStatus,
   verifyDeliveryOtp,
   verifyPickupOtp,
   verifyReturnOtp,
 } from '../firebase/firestoreService';
 import { RateCardConfig } from '../types/domain';
-import { OrderDoc, RiderDoc, RiderKycDoc } from '../types/firebase';
+import { OrderDoc, RiderDoc, RiderKycDoc, ServiceCityDoc } from '../types/firebase';
 import {
   buildGoogleMapsDirectionsUrl,
   calcDistanceKm,
@@ -72,11 +74,14 @@ import { getDisplayIdCode } from '../utils/idCode';
 import {
   DEFAULT_CITY,
   DEFAULT_STATE,
+  evaluateRiderZoneStatus,
   INDIAN_STATES,
   inferStateCity,
   normalizeCityName,
+  normalizeDistrictName,
   normalizeStateName,
   reverseGeocodeWithRegion,
+  RIDER_OUT_OF_ZONE_MESSAGE,
 } from '../utils/location';
 
 type RiderTab = 'requests' | 'active' | 'earnings' | 'profile';
@@ -109,24 +114,34 @@ export const RiderPortal: React.FC = () => {
   const [rcPhotoUrl, setRcPhotoUrl] = useState('');
   const [area, setArea] = useState('');
   const [formState, setFormState] = useState(DEFAULT_STATE);
+  const [formDistrict, setFormDistrict] = useState('');
   const [formCity, setFormCity] = useState(DEFAULT_CITY);
-  const [riderLat, setRiderLat] = useState(REWARI_DEFAULT_COORDS.lat);
-  const [riderLng, setRiderLng] = useState(REWARI_DEFAULT_COORDS.lng);
-  const [locating, setLocating] = useState(false);
+  const [riderLat] = useState(REWARI_DEFAULT_COORDS.lat);
+  const [riderLng] = useState(REWARI_DEFAULT_COORDS.lng);
   const [idCardUrl, setIdCardUrl] = useState('');
   const [submittingKyc, setSubmittingKyc] = useState(false);
   const prevAvailableRef = useRef<Set<string>>(new Set());
   const availableInitRef = useRef(false);
   const prevReturningRef = useRef<Set<string>>(new Set());
   const riderIsOnlineRef = useRef(false);
+  const riderOutOfZoneRef = useRef(false);
   const riderUidRef = useRef<string | null>(null);
+  const riderRef = useRef<RiderDoc | null>(null);
+  const serviceCitiesRef = useRef<ServiceCityDoc[]>([]);
   const myOrdersRef = useRef<OrderDoc[]>([]);
+  const lastZoneCheckRef = useRef<number>(0);
+  const lastPinLookupRef = useRef<number>(0);
+  const lastObservedCoordsRef = useRef<{ lat: number; lng: number } | null>(null);
+  const deferredOutOfZoneRef = useRef<boolean>(false);
 
   // Live operational state
   const [rateCard, setRateCard] = useState<RateCardConfig>(DEFAULT_MASTER_RATE_CARD);
+  const [serviceCities, setServiceCities] = useState<ServiceCityDoc[]>([]);
   const [availableOrders, setAvailableOrders] = useState<OrderDoc[]>([]);
   const [myOrders, setMyOrders] = useState<OrderDoc[]>([]);
   const [tab, setTab] = useState<RiderTab>('requests');
+  const [zoneChecking, setZoneChecking] = useState(false);
+  const [outOfZoneBanner, setOutOfZoneBanner] = useState<string | null>(null);
 
   // OTP inputs & Trip summary
   const [pickupOtpInput, setPickupOtpInput] = useState<Record<string, string>>({});
@@ -148,9 +163,15 @@ export const RiderPortal: React.FC = () => {
   const prevOnlineRef = useRef<boolean | null>(null);
 
   useEffect(() => {
+    riderRef.current = rider;
     riderIsOnlineRef.current = Boolean(rider?.isOnline);
+    riderOutOfZoneRef.current = Boolean(rider?.outOfZone);
     riderUidRef.current = rider?.uid ?? null;
-  }, [rider?.isOnline, rider?.uid]);
+  }, [rider]);
+
+  useEffect(() => {
+    serviceCitiesRef.current = serviceCities;
+  }, [serviceCities]);
 
   useEffect(() => {
     myOrdersRef.current = myOrders;
@@ -246,11 +267,13 @@ export const RiderPortal: React.FC = () => {
       });
 
     const unsubRate = subscribeRateCard(setRateCard);
+    const unsubCities = subscribeServiceCities(setServiceCities);
 
     return () => {
       active = false;
       unsubRider();
       unsubRate();
+      unsubCities();
     };
   }, [authReady, user]);
 
@@ -265,11 +288,8 @@ export const RiderPortal: React.FC = () => {
         address: rider.area,
       });
       setFormState(region.state);
+      setFormDistrict(rider.district || '');
       setFormCity(region.city);
-      if (typeof rider.lat === 'number' && typeof rider.lng === 'number') {
-        setRiderLat(rider.lat);
-        setRiderLng(rider.lng);
-      }
       const parts = rider.vehicle?.split('·');
       if (parts && parts.length > 1) {
         setVehicleModel(parts.slice(1).join('·').trim());
@@ -297,7 +317,12 @@ export const RiderPortal: React.FC = () => {
       const next = new Set<string>();
       list.forEach((o) => {
         next.add(o.id);
-        if (initialized && !prev.has(o.id) && riderIsOnlineRef.current) {
+        if (
+          initialized &&
+          !prev.has(o.id) &&
+          riderIsOnlineRef.current &&
+          !riderOutOfZoneRef.current
+        ) {
           sendLocalNotification(
             `New Delivery Request (${o.orderNumber})`,
             `Pickup: ${o.shopName} · Earn ₹${o.riderEarningAmount ?? o.riderEarning} (${o.paymentMode === 'COD' ? 'COD' : 'PREPAID'})`
@@ -404,6 +429,117 @@ export const RiderPortal: React.FC = () => {
     };
   }, [gpsOrderId]);
 
+  const checkLiveCoordsAgainstZone = async (
+    targetRider: RiderDoc,
+    lat: number,
+    lng: number,
+    allowReverseGeocode = true
+  ): Promise<{ inZone: boolean; status: string }> => {
+    const cities = serviceCitiesRef.current;
+    let check = evaluateRiderZoneStatus({
+      rider: targetRider,
+      serviceCities: cities,
+      lat,
+      lng,
+      pincode: targetRider.pincode,
+    });
+    if (check.needsPincode && allowReverseGeocode) {
+      const geo = await reverseGeocodeWithRegion(lat, lng);
+      check = evaluateRiderZoneStatus({
+        rider: targetRider,
+        serviceCities: cities,
+        lat,
+        lng,
+        pincode: geo.pincode,
+      });
+    }
+    return { inZone: check.inZone, status: check.status };
+  };
+
+  // Live background GPS zone monitor while rider is ONLINE.
+  // Never interrupts active deliveries — defers outOfZone pause until delivery finishes.
+  const riderOnlineFlag = Boolean(rider?.isOnline);
+  useEffect(() => {
+    if (
+      !authReady ||
+      !riderUid ||
+      riderApprovalStatus !== 'APPROVED' ||
+      !riderOnlineFlag ||
+      !navigator.geolocation
+    ) {
+      return;
+    }
+
+    let cancelled = false;
+    const watchId = navigator.geolocation.watchPosition(
+      (pos) => {
+        if (cancelled) return;
+        const currentRider = riderRef.current;
+        if (!currentRider || !currentRider.isOnline) return;
+        const lat = Number(pos.coords.latitude.toFixed(6));
+        const lng = Number(pos.coords.longitude.toFixed(6));
+        lastObservedCoordsRef.current = { lat, lng };
+
+        const now = Date.now();
+        if (now - lastZoneCheckRef.current < 15_000) return;
+        lastZoneCheckRef.current = now;
+
+        const hasActiveTrip = myOrdersRef.current.some(
+          (o) =>
+            o.status === 'RIDER_ASSIGNED' ||
+            o.status === 'PICKED_UP' ||
+            o.status === 'RETURNING_TO_SHOP'
+        );
+
+        const canReverseGeocode = now - lastPinLookupRef.current >= 30_000;
+        if (canReverseGeocode) lastPinLookupRef.current = now;
+
+        void checkLiveCoordsAgainstZone(currentRider, lat, lng, canReverseGeocode).then(
+          (res) => {
+            if (cancelled) return;
+            if (!res.inZone) {
+              if (hasActiveTrip) {
+                // Do not interrupt an active delivery; apply pause after completion
+                deferredOutOfZoneRef.current = true;
+                return;
+              }
+              deferredOutOfZoneRef.current = false;
+              setOutOfZoneBanner(RIDER_OUT_OF_ZONE_MESSAGE);
+              if (!currentRider.outOfZone) {
+                notify(RIDER_OUT_OF_ZONE_MESSAGE, 'error');
+                void updateRiderZoneStatus(currentRider.uid, {
+                  outOfZone: true,
+                  lat,
+                  lng,
+                });
+              }
+            } else {
+              deferredOutOfZoneRef.current = false;
+              setOutOfZoneBanner(null);
+              if (currentRider.outOfZone) {
+                notify('Aap zone ke andar aa gaye hain. Orders phir se chalu ho gaye!', 'success');
+                void updateRiderZoneStatus(currentRider.uid, {
+                  outOfZone: false,
+                  lat,
+                  lng,
+                });
+              }
+            }
+          }
+        );
+      },
+      () => {
+        // Silent fallback if browser/iframe blocks background GPS watch
+      },
+      { enableHighAccuracy: true, maximumAge: 10_000 }
+    );
+
+    return () => {
+      cancelled = true;
+      navigator.geolocation.clearWatch(watchId);
+    };
+  }, [authReady, riderUid, riderApprovalStatus, riderOnlineFlag]);
+
   const handleSubmitKyc = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!user || submittingKyc) return;
@@ -445,8 +581,9 @@ export const RiderPortal: React.FC = () => {
           vehicleModel,
           vehicleNumber,
           licenseNumber,
-          area,
+          area: area.trim() || normalizeCityName(formCity),
           state: normalizeStateName(formState),
+          district: normalizeDistrictName(formDistrict),
           city: normalizeCityName(formCity),
           idCardUrl: licensePhotoUrl || idCardUrl,
           aadhaarNumber,
@@ -483,7 +620,7 @@ export const RiderPortal: React.FC = () => {
   );
 
   const rankedRequests = useMemo(() => {
-    if (!rider) return [];
+    if (!rider || rider.outOfZone) return [];
     const activeRainSurge = calculateRainSurge(rateCard);
     return availableOrders
       .map((order) => {
@@ -541,10 +678,41 @@ export const RiderPortal: React.FC = () => {
   );
 
   const returningAlertCount = activeTrips.filter((o) => o.status === 'RETURNING_TO_SHOP').length;
+  const isOutOfZoneActive = Boolean(rider?.outOfZone || outOfZoneBanner);
+
+  // If rider drifted outside zone during an active delivery, apply pause once all active trips complete
+  useEffect(() => {
+    if (!rider || !rider.isOnline || activeTrips.length > 0 || !deferredOutOfZoneRef.current) {
+      return;
+    }
+    const coords = lastObservedCoordsRef.current || { lat: rider.lat, lng: rider.lng };
+    deferredOutOfZoneRef.current = false;
+    void checkLiveCoordsAgainstZone(rider, coords.lat, coords.lng, true).then((res) => {
+      if (!res.inZone) {
+        setOutOfZoneBanner(RIDER_OUT_OF_ZONE_MESSAGE);
+        notify(RIDER_OUT_OF_ZONE_MESSAGE, 'error');
+        void updateRiderZoneStatus(rider.uid, {
+          outOfZone: true,
+          lat: coords.lat,
+          lng: coords.lng,
+        });
+      }
+    });
+  }, [activeTrips.length, rider]);
 
   const handleToggleOnline = async () => {
-    if (!rider || rider.approvalStatus !== 'APPROVED') return;
-    if (!rider.isOnline && pocketSnapshot.shouldAutoOffline) {
+    if (!rider || rider.approvalStatus !== 'APPROVED' || zoneChecking) return;
+    if (rider.isOnline) {
+      try {
+        await updateRiderOnlineStatus(rider.uid, false);
+        notify('You are now Offline', 'info');
+      } catch {
+        notify('Could not update online status.', 'error');
+      }
+      return;
+    }
+
+    if (pocketSnapshot.shouldAutoOffline) {
       notify(
         `Available Cash Limit is ${formatINR(pocketSnapshot.availableCashLimit)}. Deposit COD cash in Pocket tab before going Online.`,
         'error'
@@ -552,23 +720,73 @@ export const RiderPortal: React.FC = () => {
       setTab('earnings');
       return;
     }
+
+    if (!navigator.geolocation) {
+      notify('GPS location is required to verify your delivery zone before going Online.', 'error');
+      return;
+    }
+
+    setZoneChecking(true);
     try {
-      await updateRiderOnlineStatus(rider.uid, !rider.isOnline);
-      notify(
-        !rider.isOnline ? 'You are now Online and ready for orders' : 'You are now Offline',
-        !rider.isOnline ? 'success' : 'info'
-      );
-    } catch {
-      notify('Could not update online status.', 'error');
+      const pos = await new Promise<GeolocationPosition>((resolve, reject) => {
+        navigator.geolocation.getCurrentPosition(resolve, reject, {
+          enableHighAccuracy: true,
+          timeout: 10_000,
+          maximumAge: 10_000,
+        });
+      });
+      const liveLat = Number(pos.coords.latitude.toFixed(6));
+      const liveLng = Number(pos.coords.longitude.toFixed(6));
+      lastObservedCoordsRef.current = { lat: liveLat, lng: liveLng };
+      lastZoneCheckRef.current = Date.now();
+
+      const res = await checkLiveCoordsAgainstZone(rider, liveLat, liveLng, true);
+      if (!res.inZone) {
+        setOutOfZoneBanner(RIDER_OUT_OF_ZONE_MESSAGE);
+        notify(RIDER_OUT_OF_ZONE_MESSAGE, 'error');
+        await updateRiderZoneStatus(rider.uid, {
+          outOfZone: true,
+          lat: liveLat,
+          lng: liveLng,
+          pauseOnline: true,
+        });
+        return;
+      }
+
+      setOutOfZoneBanner(null);
+      deferredOutOfZoneRef.current = false;
+      await updateRiderOnlineStatus(rider.uid, true, {
+        outOfZone: false,
+        lat: liveLat,
+        lng: liveLng,
+      });
+      notify('You are now Online and ready for orders', 'success');
+    } catch (err) {
+      const geoErr = err as GeolocationPositionError | undefined;
+      if (geoErr && typeof geoErr.code === 'number') {
+        notify(
+          'Please allow GPS location access to verify your delivery zone and go Online.',
+          'error'
+        );
+      } else {
+        notify('Could not update online status.', 'error');
+      }
+    } finally {
+      setZoneChecking(false);
     }
   };
 
   const handleAcceptRequest = async (order: OrderDoc) => {
     if (!rider || busyOrdersRef.current.has(order.id)) return;
+    if (rider.outOfZone) {
+      setOutOfZoneBanner(RIDER_OUT_OF_ZONE_MESSAGE);
+      notify(RIDER_OUT_OF_ZONE_MESSAGE, 'error');
+      return;
+    }
     busyOrdersRef.current.add(order.id);
     setBusyOrders((prev) => ({ ...prev, [order.id]: 'assign' }));
     try {
-      await assignRiderToOrder(order, rider, kyc?.phone || '', rateCard);
+      await assignRiderToOrder(order, rider, kyc?.phone || '', rateCard, serviceCities);
       notify(`Accepted ${order.orderNumber}! Head to ${order.shopName}.`, 'success');
       setTab('active');
     } catch (err) {
@@ -686,40 +904,6 @@ export const RiderPortal: React.FC = () => {
   }
 
   if (!rider || editingRejected) {
-    const handleCaptureRiderGps = () => {
-      if (!navigator.geolocation) {
-        notify('GPS not supported on this device. Opening map picker.', 'info');
-        setMapPickerOpen(true);
-        return;
-      }
-      setLocating(true);
-      navigator.geolocation.getCurrentPosition(
-        (pos) => {
-          const nextLat = Number(pos.coords.latitude.toFixed(6));
-          const nextLng = Number(pos.coords.longitude.toFixed(6));
-          setRiderLat(nextLat);
-          setRiderLng(nextLng);
-          setLocating(false);
-          notify('GPS location captured!', 'success');
-          void reverseGeocodeWithRegion(nextLat, nextLng)
-            .then((geo) => {
-              if (geo.state) setFormState(geo.state);
-              if (geo.city) setFormCity(geo.city);
-              if (geo.address) setArea((prev) => prev || geo.address);
-            })
-            .catch(() => {
-              // Silent fallback
-            });
-        },
-        () => {
-          setLocating(false);
-          notify('Could not detect GPS. Tap "Pin on Map" to choose your city.', 'info');
-          setMapPickerOpen(true);
-        },
-        { enableHighAccuracy: true, timeout: 8000 }
-      );
-    };
-
     return (
       <div className="flex h-[100dvh] w-full flex-col overflow-y-auto overflow-x-hidden [-webkit-overflow-scrolling:touch] bg-[#f9f2e8]/45 dark:bg-[#0d1110] px-3 sm:px-4 py-6 sm:py-8 pt-safe pb-safe pl-safe pr-safe">
         <form
@@ -832,37 +1016,33 @@ export const RiderPortal: React.FC = () => {
             </label>
             <label className="block">
               <span className="text-xs font-semibold text-neutral-700 dark:text-zinc-300">
-                Area / Locality ({formCity || 'Your City'}) *
+                District (optional)
               </span>
               <input
                 type="text"
-                required
+                maxLength={80}
+                value={formDistrict}
+                onChange={(e) => setFormDistrict(e.target.value)}
+                placeholder="e.g. Rewari"
+                className="mt-1 min-h-[44px] w-full rounded-xl border border-neutral-300 dark:border-white/15 bg-white dark:bg-[#0f1412] text-neutral-950 dark:text-zinc-100 px-3.5 text-base sm:text-sm"
+              />
+            </label>
+            <label className="block sm:col-span-2">
+              <span className="text-xs font-semibold text-neutral-700 dark:text-zinc-300">
+                Address / Area (optional)
+              </span>
+              <input
+                type="text"
                 maxLength={160}
                 value={area}
                 onChange={(e) => setArea(e.target.value)}
                 placeholder="e.g. Main Market & Model Town"
                 className="mt-1 min-h-[44px] w-full rounded-xl border border-neutral-300 dark:border-white/15 bg-white dark:bg-[#0f1412] text-neutral-950 dark:text-zinc-100 px-3.5 text-base sm:text-sm"
               />
+              <span className="mt-1 block text-[11px] text-neutral-500 dark:text-zinc-400">
+                Live GPS is only used during active deliveries so customers can track your route.
+              </span>
             </label>
-            <div className="sm:col-span-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
-              <button
-                type="button"
-                onClick={handleCaptureRiderGps}
-                disabled={locating}
-                className="flex min-h-[42px] w-full items-center justify-center gap-2 rounded-xl border border-neutral-300 dark:border-white/15 bg-neutral-50 dark:bg-white/5 text-xs font-bold text-neutral-800 dark:text-zinc-200 hover:bg-neutral-100 dark:hover:bg-white/10 cursor-pointer"
-              >
-                <Navigation className="h-4 w-4 text-orange-600" />
-                <span>{locating ? 'Detecting GPS...' : 'Auto-Detect City GPS'}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setMapPickerOpen(true)}
-                className="flex min-h-[42px] w-full items-center justify-center gap-2 rounded-xl border border-orange-300 dark:border-orange-700 bg-orange-50 dark:bg-orange-950/40 text-xs font-bold text-orange-700 dark:text-orange-300 hover:bg-orange-100 dark:hover:bg-orange-950/60 cursor-pointer"
-              >
-                <MapPin className="h-4 w-4" />
-                <span>Pin Location on Map</span>
-              </button>
-            </div>
 
             <div className="sm:col-span-2 border-t border-neutral-100 dark:border-white/10 pt-3">
               <p className="text-xs font-bold text-neutral-950 dark:text-zinc-100">
@@ -1013,25 +1193,6 @@ export const RiderPortal: React.FC = () => {
             </button>
           </div>
         </form>
-
-        <LocationPickerModal
-          open={mapPickerOpen}
-          initialLat={riderLat}
-          initialLng={riderLng}
-          initialAddress={area}
-          title="Pin Your Operating City"
-          subtitle="Helps assign nearby orders accurately across India."
-          onConfirm={(loc) => {
-            setRiderLat(Number(loc.lat.toFixed(6)));
-            setRiderLng(Number(loc.lng.toFixed(6)));
-            if (loc.address) setArea(loc.address);
-            if (loc.state) setFormState(loc.state);
-            if (loc.city) setFormCity(loc.city);
-            setMapPickerOpen(false);
-            notify('Operating location pinned!', 'success');
-          }}
-          onClose={() => setMapPickerOpen(false)}
-        />
       </div>
     );
   }
@@ -1186,21 +1347,36 @@ export const RiderPortal: React.FC = () => {
               type="button"
               role="switch"
               aria-checked={rider.isOnline}
+              disabled={zoneChecking}
               onClick={() => void handleToggleOnline()}
-              className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-xl px-2.5 sm:px-3 text-xs font-bold whitespace-nowrap active:scale-[0.97] transition cursor-pointer ${
-                rider.isOnline
+              className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-xl px-2.5 sm:px-3 text-xs font-bold whitespace-nowrap active:scale-[0.97] transition cursor-pointer disabled:opacity-60 disabled:cursor-wait ${
+                rider.isOnline && !rider.outOfZone
                   ? 'bg-emerald-700 text-white shadow-sm hover:bg-emerald-800'
-                  : 'bg-neutral-200 dark:bg-zinc-800 text-neutral-700 dark:text-zinc-300 hover:bg-neutral-300 dark:hover:bg-zinc-700'
+                  : rider.isOnline && rider.outOfZone
+                    ? 'bg-amber-600 text-white shadow-sm hover:bg-amber-700'
+                    : 'bg-neutral-200 dark:bg-zinc-800 text-neutral-700 dark:text-zinc-300 hover:bg-neutral-300 dark:hover:bg-zinc-700'
               }`}
             >
-              {rider.isOnline ? (
+              {zoneChecking ? (
+                <span className="h-3.5 w-3.5 rounded-full border-2 border-current border-t-transparent animate-spin" />
+              ) : rider.isOnline && !rider.outOfZone ? (
                 <span className="relative flex h-2 w-2">
                   <span className="dg-pulse-ring h-2 w-2 rounded-full bg-emerald-300" />
                 </span>
+              ) : rider.isOnline && rider.outOfZone ? (
+                <AlertTriangle className="h-3.5 w-3.5" />
               ) : (
                 <Power className="h-3.5 w-3.5" />
               )}
-              <span>{rider.isOnline ? t('common.online') : t('common.offline')}</span>
+              <span>
+                {zoneChecking
+                  ? 'Checking...'
+                  : rider.isOnline && rider.outOfZone
+                    ? 'Out of Zone'
+                    : rider.isOnline
+                      ? t('common.online')
+                      : t('common.offline')}
+              </span>
             </button>
           </div>
         </div>
@@ -1263,6 +1439,22 @@ export const RiderPortal: React.FC = () => {
           </button>
         )}
 
+        {/* Out-of-Zone Warning Banner (never interrupts active trip view) */}
+        {isOutOfZoneActive && tab !== 'active' && (
+          <div
+            role="alert"
+            className="mb-5 flex items-start gap-3 rounded-2xl border-2 border-amber-500 bg-amber-50 dark:bg-amber-950/50 px-4 py-3.5 text-amber-950 dark:text-amber-100"
+          >
+            <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-amber-600 dark:text-amber-400" />
+            <div className="min-w-0 flex-1 space-y-1">
+              <p className="text-sm font-extrabold">Out of Delivery Zone</p>
+              <p className="text-xs font-semibold leading-relaxed text-amber-900 dark:text-amber-200">
+                {RIDER_OUT_OF_ZONE_MESSAGE}
+              </p>
+            </div>
+          </div>
+        )}
+
         {/* REQUESTS */}
         {tab === 'requests' && (
           <div className="space-y-4">
@@ -1295,11 +1487,25 @@ export const RiderPortal: React.FC = () => {
                 </p>
                 <button
                   type="button"
+                  disabled={zoneChecking}
                   onClick={() => void handleToggleOnline()}
-                  className="mt-5 min-h-[46px] rounded-xl bg-emerald-700 px-6 text-sm font-bold text-white cursor-pointer"
+                  className="mt-5 inline-flex min-h-[46px] items-center justify-center gap-2 rounded-xl bg-emerald-700 px-6 text-sm font-bold text-white cursor-pointer disabled:opacity-60 disabled:cursor-wait"
                 >
-                  {t('rider.goOnline')}
+                  {zoneChecking && (
+                    <span className="h-4 w-4 rounded-full border-2 border-white border-t-transparent animate-spin" />
+                  )}
+                  <span>{zoneChecking ? 'Checking zone...' : t('rider.goOnline')}</span>
                 </button>
+              </div>
+            ) : rider.outOfZone ? (
+              <div className="rounded-3xl border border-amber-300 dark:border-amber-500/40 bg-amber-50/70 dark:bg-amber-950/30 py-14 text-center px-4">
+                <AlertTriangle className="mx-auto h-8 w-8 text-amber-600 dark:text-amber-400" />
+                <p className="mt-3 text-base font-bold text-amber-950 dark:text-amber-100">
+                  Incoming orders paused
+                </p>
+                <p className="mx-auto mt-1.5 max-w-md text-sm font-medium text-amber-900 dark:text-amber-200">
+                  Return inside your assigned delivery zone ({rider.city || rider.area || 'service zone'}) to resume alerts automatically.
+                </p>
               </div>
             ) : rankedRequests.length === 0 ? (
               <div className="rounded-3xl border border-neutral-200 dark:border-white/10 bg-neutral-50 dark:bg-[#161b19] py-14 text-center px-4">
@@ -2094,10 +2300,41 @@ export const RiderPortal: React.FC = () => {
         title="Pin Your Current Location"
         subtitle="Helps assign nearby orders and starts live tracking accurately."
         onConfirm={(loc) => {
+          const nextLat = Number(loc.lat.toFixed(6));
+          const nextLng = Number(loc.lng.toFixed(6));
+          lastObservedCoordsRef.current = { lat: nextLat, lng: nextLng };
           if (rider) {
-            void updateRiderCoords(rider.uid, Number(loc.lat.toFixed(6)), Number(loc.lng.toFixed(6)))
-              .then(() => notify('Rider location updated on map!', 'success'))
-              .catch(() => notify('Could not update location', 'error'));
+            const hasActive = activeTrips.length > 0;
+            const zoneRes = evaluateRiderZoneStatus({
+              rider,
+              serviceCities,
+              lat: nextLat,
+              lng: nextLng,
+              pincode: loc.pincode || rider.pincode,
+            });
+            if (!zoneRes.inZone && !zoneRes.needsPincode) {
+              if (hasActive) {
+                deferredOutOfZoneRef.current = true;
+                void updateRiderCoords(rider.uid, nextLat, nextLng)
+                  .then(() => notify('Rider location updated on map!', 'success'))
+                  .catch(() => notify('Could not update location', 'error'));
+              } else {
+                setOutOfZoneBanner(RIDER_OUT_OF_ZONE_MESSAGE);
+                void updateRiderZoneStatus(rider.uid, {
+                  outOfZone: true,
+                  lat: nextLat,
+                  lng: nextLng,
+                }).then(() => notify(RIDER_OUT_OF_ZONE_MESSAGE, 'error'));
+              }
+            } else {
+              deferredOutOfZoneRef.current = false;
+              setOutOfZoneBanner(null);
+              void updateRiderZoneStatus(rider.uid, {
+                outOfZone: false,
+                lat: nextLat,
+                lng: nextLng,
+              }).then(() => notify('Rider location updated on map!', 'success'));
+            }
           }
           if (loc.state) setFormState(loc.state);
           if (loc.city) setFormCity(loc.city);

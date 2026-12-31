@@ -1,16 +1,26 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Banknote, CheckCircle2, CloudRain, Loader2, QrCode, ShoppingCart, Smartphone, Ticket, X } from 'lucide-react';
+import { Banknote, CheckCircle2, CloudRain, Loader2, LocateFixed, MapPin, QrCode, ShoppingCart, Smartphone, Ticket, X } from 'lucide-react';
 import { useToast } from '../../context/ToastContext';
 import { buildCartItemKey } from '../../constants/catalogTree';
 import { createPrepaidOrder, evaluateCouponDiscount } from '../../firebase/firestoreService';
 import { CartItem, PaymentMode, RateCardConfig } from '../../types/domain';
-import { CouponDoc, CustomerProfileDoc, OrderDoc, ShopDoc } from '../../types/firebase';
+import { CouponDoc, CustomerProfileDoc, OrderDoc, ServiceCityDoc, ShopDoc } from '../../types/firebase';
 import { COD_DISABLED_THRESHOLD } from '../../utils/distanceFee';
 import { calcDistanceKm, formatINR } from '../../utils/format';
 import { calculateOrderSplit } from '../../utils/orderSplit';
+import {
+  buildServiceCityKey,
+  INDIAN_STATES,
+  isPointInServiceCity,
+  normalizePincode,
+  reverseGeocodeWithRegion,
+} from '../../utils/location';
+import { LocationPickerModal } from '../LocationPickerModal';
 import { SimulatedQR } from '../SimulatedQR';
 import { useLanguage } from '../../i18n/LanguageContext';
 import { getCategoryLabel } from '../../i18n/translations';
+
+const AREA_UNAVAILABLE_MSG = 'Abhi aapke area mein delivery uplabdh nahi hai.';
 
 interface CustomerCheckoutProps {
   cart: CartItem[];
@@ -18,6 +28,7 @@ interface CustomerCheckoutProps {
   profile: CustomerProfileDoc;
   rateCard: RateCardConfig;
   activeCoupons?: CouponDoc[];
+  serviceCities?: ServiceCityDoc[];
   serviceUnavailableReason?: string | null;
   onUpdateQty: (cartKey: string, delta: number) => void;
   onClearCart: () => void;
@@ -43,6 +54,7 @@ export const CustomerCheckout: React.FC<CustomerCheckoutProps> = ({
   profile,
   rateCard,
   activeCoupons = [],
+  serviceCities = [],
   serviceUnavailableReason = null,
   onUpdateQty,
   onClearCart,
@@ -61,6 +73,16 @@ export const CustomerCheckout: React.FC<CustomerCheckoutProps> = ({
   const [customerName, setCustomerName] = useState(profile.name);
   const [customerPhone, setCustomerPhone] = useState(profile.phone);
   const [deliveryAddress, setDeliveryAddress] = useState(profile.address);
+  const [deliveryStreetNumber, setDeliveryStreetNumber] = useState(profile.streetNumber || '');
+  const [deliveryLandmark, setDeliveryLandmark] = useState(profile.landmark || '');
+  const [deliveryState, setDeliveryState] = useState(profile.state || 'Haryana');
+  const [deliveryDistrict, setDeliveryDistrict] = useState(profile.district || '');
+  const [deliveryCity, setDeliveryCity] = useState(profile.city || 'Rewari');
+  const [deliveryPincode, setDeliveryPincode] = useState(profile.pincode || '');
+  const [deliveryLat, setDeliveryLat] = useState(profile.lat);
+  const [deliveryLng, setDeliveryLng] = useState(profile.lng);
+  const [locatingGps, setLocatingGps] = useState(false);
+  const [mapPickerOpen, setMapPickerOpen] = useState(false);
   const [couponInput, setCouponInput] = useState('');
   const [appliedCoupon, setAppliedCoupon] = useState<CouponDoc | null>(null);
   const [couponError, setCouponError] = useState<string | null>(null);
@@ -75,9 +97,88 @@ export const CustomerCheckout: React.FC<CustomerCheckoutProps> = ({
   const dropDistanceKm = cartShop
     ? calcDistanceKm(
         { lat: cartShop.lat, lng: cartShop.lng },
-        { lat: profile.lat, lng: profile.lng }
+        { lat: deliveryLat, lng: deliveryLng }
       )
     : 1;
+
+  // Enforce city ON/OFF and auto-fetched boundary polygon / pincode geofence at checkout
+  const geofenceBlockedReason = useMemo<string | null>(() => {
+    if (serviceCities.length > 0) {
+      const targetKey = buildServiceCityKey(deliveryState, deliveryCity);
+      const matchedCity = serviceCities.find((sc) => sc.key === targetKey);
+      if (matchedCity) {
+        const isActive = matchedCity.isActive ?? matchedCity.isServiceActive;
+        if (!isActive) return AREA_UNAVAILABLE_MSG;
+        const hasBoundary =
+          (matchedCity.boundaryPoints && matchedCity.boundaryPoints.length >= 3) ||
+          (matchedCity.pincodes && matchedCity.pincodes.length > 0);
+        if (
+          hasBoundary &&
+          !isPointInServiceCity({
+            lat: deliveryLat,
+            lng: deliveryLng,
+            pincode: deliveryPincode,
+            serviceCity: matchedCity,
+          })
+        ) {
+          return AREA_UNAVAILABLE_MSG;
+        }
+      } else {
+        // Check if customer pin lies inside ANY active service city polygon/pincode
+        const insideAnyActive = serviceCities.some((sc) => {
+          const isActive = sc.isActive ?? sc.isServiceActive;
+          if (!isActive) return false;
+          return isPointInServiceCity({
+            lat: deliveryLat,
+            lng: deliveryLng,
+            pincode: deliveryPincode,
+            serviceCity: sc,
+          });
+        });
+        if (!insideAnyActive) {
+          return AREA_UNAVAILABLE_MSG;
+        }
+      }
+    }
+    return serviceUnavailableReason;
+  }, [serviceCities, deliveryState, deliveryCity, deliveryLat, deliveryLng, deliveryPincode, serviceUnavailableReason]);
+
+  const handleUseCurrentLocation = () => {
+    if (!navigator.geolocation) {
+      notify('GPS not supported on this device. Opening map picker.', 'info');
+      setMapPickerOpen(true);
+      return;
+    }
+    setLocatingGps(true);
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        const nextLat = Number(pos.coords.latitude.toFixed(6));
+        const nextLng = Number(pos.coords.longitude.toFixed(6));
+        setDeliveryLat(nextLat);
+        setDeliveryLng(nextLng);
+        void reverseGeocodeWithRegion(nextLat, nextLng)
+          .then((geo) => {
+            if (geo.state) setDeliveryState(geo.state);
+            if (geo.district) setDeliveryDistrict(geo.district);
+            if (geo.city) setDeliveryCity(geo.city);
+            if (geo.pincode) setDeliveryPincode(geo.pincode);
+            if (geo.streetNumber) setDeliveryStreetNumber((prev) => prev || geo.streetNumber || '');
+            if (geo.address) setDeliveryAddress(geo.address);
+            notify('Delivery location & address auto-filled!', 'success');
+          })
+          .catch(() => {
+            notify('GPS pin updated. Please verify your address fields.', 'info');
+          })
+          .finally(() => setLocatingGps(false));
+      },
+      () => {
+        setLocatingGps(false);
+        notify('Could not detect GPS. Please adjust your pin on the map.', 'info');
+        setMapPickerOpen(true);
+      },
+      { enableHighAccuracy: true, timeout: 9000 }
+    );
+  };
 
   const split = calculateOrderSplit({
     itemSubtotal: cartSubtotal,
@@ -161,7 +262,7 @@ export const CustomerCheckout: React.FC<CustomerCheckoutProps> = ({
     !isPaymentBusy &&
     Boolean(cartShop?.isOpen) &&
     !split.minOrderBlocked &&
-    !serviceUnavailableReason;
+    !geofenceBlockedReason;
 
   if (cart.length === 0 || !cartShop) {
     return (
@@ -232,8 +333,8 @@ export const CustomerCheckout: React.FC<CustomerCheckoutProps> = ({
       return;
     }
     if (!canSubmit) return;
-    if (serviceUnavailableReason) {
-      notify(serviceUnavailableReason, 'error');
+    if (geofenceBlockedReason) {
+      notify(geofenceBlockedReason, 'error');
       return;
     }
     if (!cartShop.isOpen) {
@@ -263,9 +364,19 @@ export const CustomerCheckout: React.FC<CustomerCheckoutProps> = ({
         customerUid: profile.uid,
         customerName: customerName.trim() || profile.name,
         customerPhone: customerPhone.trim(),
-        deliveryAddress: deliveryAddress.trim() || profile.address,
-        customerLat: profile.lat,
-        customerLng: profile.lng,
+        deliveryAddress: [
+          deliveryStreetNumber.trim(),
+          deliveryAddress.trim() || profile.address,
+          deliveryLandmark.trim() ? `Near ${deliveryLandmark.trim()}` : '',
+          deliveryPincode ? `PIN ${deliveryPincode}` : '',
+        ]
+          .filter(Boolean)
+          .join(', '),
+        customerStreetNumber: deliveryStreetNumber.trim(),
+        customerLandmark: deliveryLandmark.trim(),
+        customerPincode: normalizePincode(deliveryPincode),
+        customerLat: deliveryLat,
+        customerLng: deliveryLng,
         items: cart.map((c) => ({
           productId: c.productId,
           name:
@@ -427,7 +538,38 @@ export const CustomerCheckout: React.FC<CustomerCheckoutProps> = ({
         </div>
 
         <div className="rounded-3xl border border-neutral-200 bg-white p-5 sm:p-6 dark:border-white/10 dark:bg-[#161b19]">
-          <h3 className="text-base font-bold text-neutral-950 dark:text-white">{t('checkout.deliveryDetails')}</h3>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-base font-bold text-neutral-950 dark:text-white">{t('checkout.deliveryDetails')}</h3>
+            <span className="font-mono text-[10px] font-semibold text-neutral-500 dark:text-zinc-400 tabular-nums">
+              {deliveryLat.toFixed(5)}, {deliveryLng.toFixed(5)}
+            </span>
+          </div>
+
+          <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2">
+            <button
+              type="button"
+              onClick={handleUseCurrentLocation}
+              disabled={locatingGps || submitting || isPaymentBusy}
+              className="flex min-h-[42px] w-full items-center justify-center gap-2 rounded-xl border border-neutral-300 bg-neutral-50 text-xs font-bold text-neutral-800 hover:bg-neutral-100 disabled:opacity-50 dark:border-white/15 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-white/10 cursor-pointer"
+            >
+              {locatingGps ? (
+                <Loader2 className="h-4 w-4 animate-spin text-orange-600" />
+              ) : (
+                <LocateFixed className="h-4 w-4 text-orange-600 dark:text-orange-400" />
+              )}
+              <span>{locatingGps ? 'Detecting Location...' : 'Use Current Location'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setMapPickerOpen(true)}
+              disabled={submitting || isPaymentBusy}
+              className="flex min-h-[42px] w-full items-center justify-center gap-2 rounded-xl border border-orange-300 bg-orange-50 text-xs font-bold text-orange-700 hover:bg-orange-100 disabled:opacity-50 dark:border-orange-500/40 dark:bg-orange-500/15 dark:text-orange-300 cursor-pointer"
+            >
+              <MapPin className="h-4 w-4" />
+              <span>Adjust Pin on Map</span>
+            </button>
+          </div>
+
           <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
             <label className="block">
               <span className="text-xs font-medium text-neutral-600 dark:text-zinc-400">{t('checkout.fullName')}</span>
@@ -452,9 +594,79 @@ export const CustomerCheckout: React.FC<CustomerCheckoutProps> = ({
                 className="mt-1 min-h-[44px] w-full rounded-xl border border-neutral-300 bg-white px-3.5 text-base sm:text-sm text-neutral-950 focus:border-neutral-950 focus:outline-none dark:border-white/15 dark:bg-zinc-900 dark:text-zinc-100 dark:focus:border-orange-500"
               />
             </label>
+            <label className="block">
+              <span className="text-xs font-medium text-neutral-600 dark:text-zinc-400">House No. / गली नंबर</span>
+              <input
+                type="text"
+                maxLength={120}
+                value={deliveryStreetNumber}
+                onChange={(e) => setDeliveryStreetNumber(e.target.value)}
+                placeholder="e.g. H.No. 14, Gali No. 2"
+                className="mt-1 min-h-[44px] w-full rounded-xl border border-neutral-300 bg-white px-3.5 text-base sm:text-sm text-neutral-950 focus:border-neutral-950 focus:outline-none dark:border-white/15 dark:bg-zinc-900 dark:text-zinc-100 dark:focus:border-orange-500"
+              />
+            </label>
+            <label className="block">
+              <span className="text-xs font-medium text-neutral-600 dark:text-zinc-400">Landmark</span>
+              <input
+                type="text"
+                maxLength={160}
+                value={deliveryLandmark}
+                onChange={(e) => setDeliveryLandmark(e.target.value)}
+                placeholder="Near temple / school / chowk"
+                className="mt-1 min-h-[44px] w-full rounded-xl border border-neutral-300 bg-white px-3.5 text-base sm:text-sm text-neutral-950 focus:border-neutral-950 focus:outline-none dark:border-white/15 dark:bg-zinc-900 dark:text-zinc-100 dark:focus:border-orange-500"
+              />
+            </label>
+            <label className="block">
+              <span className="text-xs font-medium text-neutral-600 dark:text-zinc-400">State</span>
+              <select
+                value={deliveryState}
+                onChange={(e) => setDeliveryState(e.target.value)}
+                className="mt-1 min-h-[44px] w-full rounded-xl border border-neutral-300 bg-white px-3 text-base sm:text-sm text-neutral-950 focus:border-neutral-950 focus:outline-none dark:border-white/15 dark:bg-zinc-900 dark:text-zinc-100"
+              >
+                {INDIAN_STATES.map((st) => (
+                  <option key={st} value={st}>
+                    {st}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="block">
+              <span className="text-xs font-medium text-neutral-600 dark:text-zinc-400">District</span>
+              <input
+                type="text"
+                maxLength={80}
+                value={deliveryDistrict}
+                onChange={(e) => setDeliveryDistrict(e.target.value)}
+                placeholder="e.g. Rewari"
+                className="mt-1 min-h-[44px] w-full rounded-xl border border-neutral-300 bg-white px-3.5 text-base sm:text-sm text-neutral-950 focus:border-neutral-950 focus:outline-none dark:border-white/15 dark:bg-zinc-900 dark:text-zinc-100"
+              />
+            </label>
+            <label className="block">
+              <span className="text-xs font-medium text-neutral-600 dark:text-zinc-400">City</span>
+              <input
+                type="text"
+                maxLength={80}
+                value={deliveryCity}
+                onChange={(e) => setDeliveryCity(e.target.value)}
+                placeholder="e.g. Rewari"
+                className="mt-1 min-h-[44px] w-full rounded-xl border border-neutral-300 bg-white px-3.5 text-base sm:text-sm text-neutral-950 focus:border-neutral-950 focus:outline-none dark:border-white/15 dark:bg-zinc-900 dark:text-zinc-100"
+              />
+            </label>
+            <label className="block">
+              <span className="text-xs font-medium text-neutral-600 dark:text-zinc-400">6-Digit Pincode</span>
+              <input
+                type="text"
+                inputMode="numeric"
+                maxLength={6}
+                value={deliveryPincode}
+                onChange={(e) => setDeliveryPincode(normalizePincode(e.target.value))}
+                placeholder="e.g. 123401"
+                className="mt-1 min-h-[44px] w-full rounded-xl border border-neutral-300 bg-white px-3.5 font-mono text-base sm:text-sm text-neutral-950 focus:border-neutral-950 focus:outline-none dark:border-white/15 dark:bg-zinc-900 dark:text-zinc-100"
+              />
+            </label>
             <label className="block sm:col-span-2">
               <span className="text-xs font-medium text-neutral-600 dark:text-zinc-400">
-                {t('checkout.deliveryAddress')} ({profile.city || 'Your City'}, {profile.state || 'India'})
+                {t('checkout.deliveryAddress')} ({[deliveryCity, deliveryDistrict, deliveryState, deliveryPincode].filter(Boolean).join(', ') || 'India'})
               </span>
               <textarea
                 rows={2}
@@ -749,15 +961,21 @@ export const CustomerCheckout: React.FC<CustomerCheckoutProps> = ({
             </div>
           </div>
 
+          {geofenceBlockedReason && (
+            <p className="mt-4 rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-xs font-bold text-amber-900 dark:border-amber-500/35 dark:bg-amber-500/15 dark:text-amber-200">
+              {geofenceBlockedReason}
+            </p>
+          )}
+
           <button
             type="submit"
             disabled={!canSubmit}
-            className="mt-5 flex min-h-[52px] w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-[#ff7a3d] to-[#ff5a1f] px-3 text-sm font-bold text-white shadow-lg shadow-[#ff5a1f]/25 transition-all hover:brightness-105 active:scale-[0.97] disabled:from-neutral-200 disabled:to-neutral-200 disabled:text-neutral-500 disabled:shadow-none disabled:cursor-not-allowed dark:disabled:from-white/10 dark:disabled:to-white/10 dark:disabled:text-zinc-500 cursor-pointer"
+            className="mt-4 flex min-h-[52px] w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-[#ff7a3d] to-[#ff5a1f] px-3 text-sm font-bold text-white shadow-lg shadow-[#ff5a1f]/25 transition-all hover:brightness-105 active:scale-[0.97] disabled:from-neutral-200 disabled:to-neutral-200 disabled:text-neutral-500 disabled:shadow-none disabled:cursor-not-allowed dark:disabled:from-white/10 dark:disabled:to-white/10 dark:disabled:text-zinc-500 cursor-pointer"
           >
             {(submitting || isPaymentBusy) && <Loader2 className="h-4 w-4 animate-spin shrink-0" />}
             <span>
-              {serviceUnavailableReason
-                ? t('service.comingSoonTitle')
+              {geofenceBlockedReason
+                ? AREA_UNAVAILABLE_MSG
                 : !cartShop.isOpen
                   ? t('common.closed')
                   : split.minOrderBlocked
@@ -778,6 +996,28 @@ export const CustomerCheckout: React.FC<CustomerCheckoutProps> = ({
           </p>
         </div>
       </div>
+
+      <LocationPickerModal
+        open={mapPickerOpen}
+        initialLat={deliveryLat}
+        initialLng={deliveryLng}
+        initialAddress={deliveryAddress}
+        title="Pin Exact Delivery Location"
+        subtitle="Drag the pin to your exact doorstep for accurate rider delivery."
+        onConfirm={(loc) => {
+          setDeliveryLat(Number(loc.lat.toFixed(6)));
+          setDeliveryLng(Number(loc.lng.toFixed(6)));
+          if (loc.address) setDeliveryAddress(loc.address);
+          if (loc.state) setDeliveryState(loc.state);
+          if (loc.district) setDeliveryDistrict(loc.district);
+          if (loc.city) setDeliveryCity(loc.city);
+          if (loc.pincode) setDeliveryPincode(loc.pincode);
+          if (loc.streetNumber) setDeliveryStreetNumber((prev) => prev || loc.streetNumber || '');
+          setMapPickerOpen(false);
+          notify('Exact delivery pin updated!', 'success');
+        }}
+        onClose={() => setMapPickerOpen(false)}
+      />
     </form>
   );
 };

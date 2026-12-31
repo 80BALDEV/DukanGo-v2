@@ -431,12 +431,24 @@ export function inferFullLocation(input: {
   };
 }
 
+export function normalizePincode(raw?: string | null): string {
+  return (raw || '').replace(/\D/g, '').slice(0, 6);
+}
+
+export function extractPincodeFromText(text?: string | null): string {
+  if (!text) return '';
+  const match = text.match(/\b([1-9]\d{5})\b/);
+  return match ? match[1] : '';
+}
+
 export interface ReverseGeocodedRegion {
   address: string;
   state: string;
   district?: string;
   city: string;
   village?: string;
+  pincode?: string;
+  streetNumber?: string;
 }
 
 export async function reverseGeocodeWithRegion(
@@ -448,10 +460,15 @@ export async function reverseGeocodeWithRegion(
       `https://nominatim.openstreetmap.org/reverse?format=json&lat=${lat}&lon=${lng}&zoom=18&addressdetails=1`,
       { headers: { Accept: 'application/json' } }
     );
-    if (!res.ok) return { address: '', state: '', district: '', city: '', village: '' };
+    if (!res.ok) {
+      return { address: '', state: '', district: '', city: '', village: '', pincode: '', streetNumber: '' };
+    }
     const data = (await res.json()) as {
       display_name?: string;
       address?: {
+        house_number?: string;
+        road?: string;
+        postcode?: string;
         city?: string;
         town?: string;
         village?: string;
@@ -470,6 +487,8 @@ export async function reverseGeocodeWithRegion(
       a.city || a.town || a.village || a.municipality || a.state_district || a.county || '';
     const rawDistrict = a.state_district || a.county || '';
     const rawVillage = a.village || a.hamlet || a.suburb || a.neighbourhood || a.locality || '';
+    const pincode = normalizePincode(a.postcode) || extractPincodeFromText(data.display_name);
+    const streetNumber = [a.house_number, a.road].filter(Boolean).join(', ').trim();
     const full = inferFullLocation({
       state: a.state,
       district: rawDistrict,
@@ -485,6 +504,8 @@ export async function reverseGeocodeWithRegion(
       district: full.district,
       city: full.city,
       village: full.village,
+      pincode,
+      streetNumber,
     };
   } catch {
     const full = inferFullLocation({ lat, lng });
@@ -494,8 +515,325 @@ export async function reverseGeocodeWithRegion(
       district: full.district,
       city: full.city,
       village: full.village,
+      pincode: '',
+      streetNumber: '',
     };
   }
+}
+
+export interface BoundaryPoint {
+  lat: number;
+  lng: number;
+}
+
+export interface BoundaryBBox {
+  minLat: number;
+  maxLat: number;
+  minLng: number;
+  maxLng: number;
+}
+
+export interface FetchedCityBoundary {
+  boundaryStatus: 'AUTO_BOUNDARY' | 'PINCODE_FALLBACK';
+  boundaryPoints: BoundaryPoint[];
+  bbox?: BoundaryBBox;
+}
+
+function simplifyRingCoords(ring: number[][], maxPoints = 96): BoundaryPoint[] {
+  const valid: BoundaryPoint[] = [];
+  for (const pt of ring) {
+    if (!Array.isArray(pt) || pt.length < 2) continue;
+    const lng = Number(pt[0]);
+    const lat = Number(pt[1]);
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) continue;
+    valid.push({
+      lat: Number(lat.toFixed(5)),
+      lng: Number(lng.toFixed(5)),
+    });
+  }
+  if (valid.length < 3) return [];
+  if (valid.length <= maxPoints) return valid;
+
+  const step = Math.ceil(valid.length / maxPoints);
+  const out: BoundaryPoint[] = [];
+  for (let i = 0; i < valid.length; i += step) {
+    out.push(valid[i]);
+  }
+  if (out.length > maxPoints) {
+    return out.slice(0, maxPoints);
+  }
+  return out;
+}
+
+function computeBBox(points: BoundaryPoint[]): BoundaryBBox | undefined {
+  if (points.length < 3) return undefined;
+  let minLat = Infinity;
+  let maxLat = -Infinity;
+  let minLng = Infinity;
+  let maxLng = -Infinity;
+  for (const p of points) {
+    if (p.lat < minLat) minLat = p.lat;
+    if (p.lat > maxLat) maxLat = p.lat;
+    if (p.lng < minLng) minLng = p.lng;
+    if (p.lng > maxLng) maxLng = p.lng;
+  }
+  return {
+    minLat: Number(minLat.toFixed(5)),
+    maxLat: Number(maxLat.toFixed(5)),
+    minLng: Number(minLng.toFixed(5)),
+    maxLng: Number(maxLng.toFixed(5)),
+  };
+}
+
+/**
+ * Fetches an official city administrative boundary polygon from OpenStreetMap Nominatim.
+ * Converts nested GeoJSON arrays into flat `{ lat, lng }[]` points safe for Firestore storage.
+ */
+export async function fetchCityBoundaryFromNominatim(params: {
+  city: string;
+  state: string;
+  district?: string;
+}): Promise<FetchedCityBoundary> {
+  const city = normalizeCityName(params.city);
+  const state = normalizeStateName(params.state);
+  const district = normalizeDistrictName(params.district);
+  if (!city) {
+    return { boundaryStatus: 'PINCODE_FALLBACK', boundaryPoints: [] };
+  }
+
+  const queries = [
+    [city, district && district.toLowerCase() !== city.toLowerCase() ? district : '', state, 'India']
+      .filter(Boolean)
+      .join(', '),
+    [city, state, 'India'].filter(Boolean).join(', '),
+  ];
+
+  for (const q of queries) {
+    try {
+      const url = `https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(q)}&format=json&polygon_geojson=1&limit=4&countrycodes=in`;
+      const res = await fetch(url, { headers: { Accept: 'application/json' } });
+      if (!res.ok) continue;
+      const results = (await res.json()) as Array<{
+        geojson?: { type?: string; coordinates?: unknown };
+      }>;
+      if (!Array.isArray(results)) continue;
+
+      for (const item of results) {
+        const gj = item.geojson;
+        if (!gj || !gj.type || !gj.coordinates) continue;
+
+        let chosenRing: number[][] | null = null;
+        if (gj.type === 'Polygon' && Array.isArray(gj.coordinates)) {
+          const outer = gj.coordinates[0];
+          if (Array.isArray(outer) && outer.length >= 4) {
+            chosenRing = outer as number[][];
+          }
+        } else if (gj.type === 'MultiPolygon' && Array.isArray(gj.coordinates)) {
+          let bestLen = 0;
+          for (const poly of gj.coordinates) {
+            if (Array.isArray(poly) && Array.isArray(poly[0]) && poly[0].length > bestLen) {
+              bestLen = poly[0].length;
+              chosenRing = poly[0] as number[][];
+            }
+          }
+        }
+
+        if (chosenRing) {
+          const simplified = simplifyRingCoords(chosenRing, 96);
+          if (simplified.length >= 3) {
+            return {
+              boundaryStatus: 'AUTO_BOUNDARY',
+              boundaryPoints: simplified,
+              bbox: computeBBox(simplified),
+            };
+          }
+        }
+      }
+    } catch {
+      // Try next query or fall back to pincode list
+    }
+  }
+
+  return { boundaryStatus: 'PINCODE_FALLBACK', boundaryPoints: [] };
+}
+
+export function isPointInPolygon(
+  lat: number,
+  lng: number,
+  ring: BoundaryPoint[],
+  bbox?: BoundaryBBox
+): boolean {
+  if (!Number.isFinite(lat) || !Number.isFinite(lng) || ring.length < 3) return false;
+  if (bbox) {
+    if (lat < bbox.minLat || lat > bbox.maxLat || lng < bbox.minLng || lng > bbox.maxLng) {
+      return false;
+    }
+  }
+  let inside = false;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    const xi = ring[i].lng;
+    const yi = ring[i].lat;
+    const xj = ring[j].lng;
+    const yj = ring[j].lat;
+    const intersect =
+      yi > lat !== yj > lat && lng < ((xj - xi) * (lat - yi)) / (yj - yi || 1e-12) + xi;
+    if (intersect) inside = !inside;
+  }
+  return inside;
+}
+
+export function isPointInServiceCity(params: {
+  lat: number;
+  lng: number;
+  pincode?: string | null;
+  serviceCity: {
+    boundaryStatus?: 'AUTO_BOUNDARY' | 'PINCODE_FALLBACK';
+    boundaryPoints?: BoundaryPoint[];
+    bbox?: BoundaryBBox;
+    pincodes?: string[];
+  };
+}): boolean {
+  const { lat, lng, serviceCity } = params;
+  const cleanPin = normalizePincode(params.pincode);
+  const pts = serviceCity.boundaryPoints;
+  if (pts && pts.length >= 3 && serviceCity.boundaryStatus !== 'PINCODE_FALLBACK') {
+    return isPointInPolygon(lat, lng, pts, serviceCity.bbox);
+  }
+  const pins = (serviceCity.pincodes || []).map((p) => normalizePincode(p)).filter(Boolean);
+  if (pins.length > 0) {
+    return Boolean(cleanPin && pins.includes(cleanPin));
+  }
+  return false;
+}
+
+export const RIDER_OUT_OF_ZONE_MESSAGE =
+  'Aap zone se bahar hain. Please come to zone — aap zone ke andar aayein tabhi ID ON hogi aur orders aayenge.';
+
+export interface RiderZoneCityRef {
+  key: string;
+  state: string;
+  city: string;
+  isActive?: boolean;
+  isServiceActive: boolean;
+  boundaryStatus?: 'AUTO_BOUNDARY' | 'PINCODE_FALLBACK';
+  boundaryPoints?: BoundaryPoint[];
+  bbox?: BoundaryBBox;
+  pincodes?: string[];
+}
+
+export interface RiderZoneCheckResult {
+  inZone: boolean;
+  status:
+    | 'IN_ZONE'
+    | 'OUT_OF_ZONE'
+    | 'CITY_INACTIVE'
+    | 'CITY_NOT_CONFIGURED'
+    | 'NO_BOUNDARY'
+    | 'LOADING_OR_EMPTY';
+  needsPincode: boolean;
+  assignedCity?: RiderZoneCityRef;
+}
+
+/**
+ * Evaluates whether a rider's GPS coordinates (or pincode fallback) fall inside
+ * their assigned city's active service boundary.
+ */
+export function evaluateRiderZoneStatus(params: {
+  rider: {
+    state?: string | null;
+    city?: string | null;
+    area?: string | null;
+    pincode?: string | null;
+    lat?: number | null;
+    lng?: number | null;
+  };
+  serviceCities: RiderZoneCityRef[];
+  lat: number;
+  lng: number;
+  pincode?: string | null;
+}): RiderZoneCheckResult {
+  const { rider, serviceCities, lat, lng } = params;
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
+    return { inZone: false, status: 'OUT_OF_ZONE', needsPincode: false };
+  }
+  if (!serviceCities || serviceCities.length === 0) {
+    return { inZone: true, status: 'LOADING_OR_EMPTY', needsPincode: false };
+  }
+
+  const inferred = inferStateCity({
+    state: rider.state,
+    city: rider.city,
+    address: rider.area,
+    lat: rider.lat,
+    lng: rider.lng,
+  });
+  const targetKey = buildServiceCityKey(inferred.state, inferred.city);
+  const assignedCity =
+    serviceCities.find((sc) => sc.key === targetKey) ||
+    serviceCities.find(
+      (sc) =>
+        normalizeCityName(sc.city).toLowerCase() === inferred.city.toLowerCase() &&
+        normalizeStateName(sc.state).toLowerCase() === inferred.state.toLowerCase()
+    );
+
+  if (!assignedCity) {
+    return { inZone: false, status: 'CITY_NOT_CONFIGURED', needsPincode: false };
+  }
+
+  const isActive = assignedCity.isActive ?? assignedCity.isServiceActive;
+  if (!isActive) {
+    return { inZone: false, status: 'CITY_INACTIVE', needsPincode: false, assignedCity };
+  }
+
+  const hasPolygon = Boolean(
+    assignedCity.boundaryPoints &&
+      assignedCity.boundaryPoints.length >= 3 &&
+      assignedCity.boundaryStatus !== 'PINCODE_FALLBACK'
+  );
+  const cleanPins = (assignedCity.pincodes || [])
+    .map((p) => normalizePincode(p))
+    .filter(Boolean);
+  const hasPincodes = cleanPins.length > 0;
+
+  if (hasPolygon) {
+    const inside = isPointInServiceCity({
+      lat,
+      lng,
+      serviceCity: assignedCity,
+    });
+    return {
+      inZone: inside,
+      status: inside ? 'IN_ZONE' : 'OUT_OF_ZONE',
+      needsPincode: false,
+      assignedCity,
+    };
+  }
+
+  if (hasPincodes) {
+    const cleanPin = normalizePincode(params.pincode ?? rider.pincode);
+    if (!cleanPin) {
+      return {
+        inZone: false,
+        status: 'OUT_OF_ZONE',
+        needsPincode: true,
+        assignedCity,
+      };
+    }
+    const inside = isPointInServiceCity({
+      lat,
+      lng,
+      pincode: cleanPin,
+      serviceCity: assignedCity,
+    });
+    return {
+      inZone: inside,
+      status: inside ? 'IN_ZONE' : 'OUT_OF_ZONE',
+      needsPincode: false,
+      assignedCity,
+    };
+  }
+
+  return { inZone: true, status: 'NO_BOUNDARY', needsPincode: false, assignedCity };
 }
 
 export interface CityAvailabilityResult {
@@ -504,7 +842,7 @@ export interface CityAvailabilityResult {
   city: string;
   approvedShops: number;
   approvedRiders: number;
-  isServiceActive: boolean; // Admin manual toggle (defaults to true)
+  isServiceActive: boolean; // Admin manual toggle (defaults to false for newly discovered cities)
   isLive: boolean;
   reason: 'LIVE' | 'PAUSED_BY_ADMIN' | 'MISSING_BOTH' | 'MISSING_SHOPS' | 'MISSING_RIDERS';
 }

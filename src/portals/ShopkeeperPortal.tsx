@@ -46,6 +46,7 @@ import {
   submitShopRegistration,
   subscribeApprovedRiders,
   subscribeMyShop,
+  subscribeServiceCities,
   subscribeShopOrders,
   subscribeShopProducts,
   toggleProductStock,
@@ -55,7 +56,7 @@ import {
   updateShopStoreSale,
 } from '../firebase/firestoreService';
 import { MainShopCategory, ShopCategory } from '../types/domain';
-import { OrderDoc, ProductDoc, RiderDoc, ShopDoc, ShopKycDoc } from '../types/firebase';
+import { OrderDoc, ProductDoc, RiderDoc, ServiceCityDoc, ShopDoc, ShopKycDoc } from '../types/firebase';
 import { formatINR, formatTime, sanitizeUrl, sendLocalNotification } from '../utils/format';
 import { PhoneOtpLoginCard } from '../components/auth/PhoneOtpLoginCard';
 import { CameraPhotoCapture } from '../components/media/CameraPhotoCapture';
@@ -76,6 +77,8 @@ import {
   INDIAN_STATES,
   inferStateCity,
   normalizeCityName,
+  normalizeDistrictName,
+  normalizePincode,
   normalizeStateName,
   reverseGeocodeWithRegion,
 } from '../utils/location';
@@ -111,8 +114,11 @@ export const ShopkeeperPortal: React.FC = () => {
   const category: ShopCategory = getCommissionCategoryForMain(shopCategory);
   const activeCatConfig = getMainCategoryConfig(shopCategory);
   const [address, setAddress] = useState('');
+  const [streetNumber, setStreetNumber] = useState('');
   const [formState, setFormState] = useState(DEFAULT_STATE);
+  const [formDistrict, setFormDistrict] = useState('');
   const [formCity, setFormCity] = useState(DEFAULT_CITY);
+  const [formPincode, setFormPincode] = useState('');
   const [landmark, setLandmark] = useState('');
   const [lat, setLat] = useState(REWARI_DEFAULT_COORDS.lat);
   const [lng, setLng] = useState(REWARI_DEFAULT_COORDS.lng);
@@ -146,6 +152,7 @@ export const ShopkeeperPortal: React.FC = () => {
   const [orders, setOrders] = useState<OrderDoc[]>([]);
   const [products, setProducts] = useState<ProductDoc[]>([]);
   const [approvedRiders, setApprovedRiders] = useState<RiderDoc[]>([]);
+  const [serviceCities, setServiceCities] = useState<ServiceCityDoc[]>([]);
   const [tab, setTab] = useState<ShopTab>('incoming');
   const [showShopIdCard, setShowShopIdCard] = useState(false);
 
@@ -321,10 +328,12 @@ export const ShopkeeperPortal: React.FC = () => {
     });
     const u2 = subscribeShopProducts(authUid, setProducts);
     const u3 = subscribeApprovedRiders(setApprovedRiders);
+    const u4 = subscribeServiceCities(setServiceCities);
     return () => {
       u1();
       u2();
       u3();
+      u4();
     };
   }, [authReady, authUid, shopId, shopApprovalStatus]);
 
@@ -346,7 +355,10 @@ export const ShopkeeperPortal: React.FC = () => {
         void reverseGeocodeWithRegion(nextLat, nextLng)
           .then((geo) => {
             if (geo.state) setFormState(geo.state);
+            if (geo.district) setFormDistrict(geo.district);
             if (geo.city) setFormCity(geo.city);
+            if (geo.pincode) setFormPincode(geo.pincode);
+            if (geo.streetNumber) setStreetNumber((prev) => prev || geo.streetNumber || '');
             if (geo.address) setAddress((prev) => prev || geo.address);
           })
           .catch(() => {
@@ -379,7 +391,10 @@ export const ShopkeeperPortal: React.FC = () => {
         void reverseGeocodeWithRegion(nextLat, nextLng)
           .then((geo) => {
             if (geo.state) setFormState(geo.state);
+            if (geo.district) setFormDistrict(geo.district);
             if (geo.city) setFormCity(geo.city);
+            if (geo.pincode) setFormPincode(geo.pincode);
+            if (geo.streetNumber) setStreetNumber((prev) => prev || geo.streetNumber || '');
             if (geo.address) setAddress((prev) => prev || geo.address);
           })
           .catch(() => {
@@ -388,7 +403,7 @@ export const ShopkeeperPortal: React.FC = () => {
       },
       () => {
         setLocating(false);
-        notify('Auto-location off. Tap "Pick Shop on Map" to set exact location.', 'info');
+        notify('Auto-location off. Tap "Select on Map" to set exact location.', 'info');
       },
       { enableHighAccuracy: true, timeout: 7000 }
     );
@@ -447,7 +462,10 @@ export const ShopkeeperPortal: React.FC = () => {
           category,
           shopCategory,
           address,
+          streetNumber: streetNumber.trim() || shopNumber.trim(),
+          pincode: normalizePincode(formPincode),
           state: normalizeStateName(formState),
+          district: normalizeDistrictName(formDistrict),
           city: normalizeCityName(formCity),
           landmark,
           lat,
@@ -616,7 +634,12 @@ export const ShopkeeperPortal: React.FC = () => {
     busyOrdersRef.current.add(order.id);
     setBusyOrders((prev) => ({ ...prev, [order.id]: 'accept' }));
     try {
-      const match = await acceptOrderWithPrepTime(order, selectedPrepTime, approvedRiders);
+      const match = await acceptOrderWithPrepTime(
+        order,
+        selectedPrepTime,
+        approvedRiders,
+        serviceCities
+      );
       setAcceptingOrderId(null);
       notify(
         match.matchedName
@@ -888,6 +911,25 @@ export const ShopkeeperPortal: React.FC = () => {
                 </div>
               )}
             </label>
+            <div className="sm:col-span-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
+              <button
+                type="button"
+                onClick={handleCaptureLocation}
+                disabled={locating}
+                className="flex min-h-[42px] w-full items-center justify-center gap-2 rounded-xl border border-neutral-300 dark:border-white/15 bg-neutral-50 dark:bg-white/5 text-xs font-bold text-neutral-800 dark:text-zinc-200 hover:bg-neutral-100 dark:hover:bg-white/10 cursor-pointer"
+              >
+                <LocateFixed className="h-4 w-4 text-orange-600" />
+                <span>{locating ? 'Detecting Location...' : 'Use Current Location'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setMapPickerOpen(true)}
+                className="flex min-h-[42px] w-full items-center justify-center gap-2 rounded-xl border border-orange-300 dark:border-orange-700 bg-orange-50 dark:bg-orange-950/40 text-xs font-bold text-orange-700 dark:text-orange-300 hover:bg-orange-100 dark:hover:bg-orange-950/60 cursor-pointer"
+              >
+                <MapPin className="h-4 w-4" />
+                <span>Select on Map</span>
+              </button>
+            </div>
             <label className="block">
               <span className="text-xs font-semibold text-neutral-700 dark:text-zinc-300">{t('partner.stateLabel')} *</span>
               <select
@@ -904,6 +946,19 @@ export const ShopkeeperPortal: React.FC = () => {
               </select>
             </label>
             <label className="block">
+              <span className="text-xs font-semibold text-neutral-700 dark:text-zinc-300">District *</span>
+              <input
+                type="text"
+                required
+                minLength={2}
+                maxLength={80}
+                value={formDistrict}
+                onChange={(e) => setFormDistrict(e.target.value)}
+                placeholder="e.g. Rewari, Gurugram, Alwar"
+                className="mt-1 min-h-[44px] w-full rounded-xl border border-neutral-300 dark:border-white/15 bg-white dark:bg-[#0f1412] text-neutral-950 dark:text-zinc-100 px-3.5 text-base sm:text-sm focus:border-neutral-950 dark:focus:border-orange-500 focus:outline-none"
+              />
+            </label>
+            <label className="block">
               <span className="text-xs font-semibold text-neutral-700 dark:text-zinc-300">{t('partner.cityLabel')} *</span>
               <input
                 type="text"
@@ -916,9 +971,45 @@ export const ShopkeeperPortal: React.FC = () => {
                 className="mt-1 min-h-[44px] w-full rounded-xl border border-neutral-300 dark:border-white/15 bg-white dark:bg-[#0f1412] text-neutral-950 dark:text-zinc-100 px-3.5 text-base sm:text-sm focus:border-neutral-950 dark:focus:border-orange-500 focus:outline-none"
               />
             </label>
+            <label className="block">
+              <span className="text-xs font-semibold text-neutral-700 dark:text-zinc-300">6-Digit Pincode *</span>
+              <input
+                type="text"
+                required
+                inputMode="numeric"
+                pattern="[0-9]{6}"
+                maxLength={6}
+                value={formPincode}
+                onChange={(e) => setFormPincode(normalizePincode(e.target.value))}
+                placeholder="e.g. 123401"
+                className="mt-1 min-h-[44px] w-full rounded-xl border border-neutral-300 dark:border-white/15 bg-white dark:bg-[#0f1412] text-neutral-950 dark:text-zinc-100 px-3.5 font-mono text-sm focus:border-neutral-950 dark:focus:border-orange-500 focus:outline-none"
+              />
+            </label>
+            <label className="block">
+              <span className="text-xs font-semibold text-neutral-700 dark:text-zinc-300">Street Number / गली नंबर / Shop No.</span>
+              <input
+                type="text"
+                maxLength={120}
+                value={streetNumber}
+                onChange={(e) => setStreetNumber(e.target.value)}
+                placeholder="e.g. Gali No. 4, Shop 12"
+                className="mt-1 min-h-[44px] w-full rounded-xl border border-neutral-300 dark:border-white/15 bg-white dark:bg-[#0f1412] text-neutral-950 dark:text-zinc-100 px-3.5 text-base sm:text-sm focus:border-neutral-950 dark:focus:border-orange-500 focus:outline-none"
+              />
+            </label>
+            <label className="block">
+              <span className="text-xs font-semibold text-neutral-700 dark:text-zinc-300">Landmark</span>
+              <input
+                type="text"
+                maxLength={160}
+                value={landmark}
+                onChange={(e) => setLandmark(e.target.value)}
+                placeholder="Near Main Chowk"
+                className="mt-1 min-h-[44px] w-full rounded-xl border border-neutral-300 dark:border-white/15 bg-white dark:bg-[#0f1412] text-neutral-950 dark:text-zinc-100 px-3.5 text-base sm:text-sm focus:border-neutral-950 dark:focus:border-orange-500 focus:outline-none"
+              />
+            </label>
             <label className="block sm:col-span-2">
               <span className="text-xs font-semibold text-neutral-700 dark:text-zinc-300">
-                Shop Full Address ({formCity || 'Your City'}, {formState || 'India'}) *
+                Shop Full Address ({[formCity, formDistrict, formState, formPincode].filter(Boolean).join(', ') || 'India'}) *
               </span>
               <textarea
                 rows={2}
@@ -930,38 +1021,10 @@ export const ShopkeeperPortal: React.FC = () => {
                 placeholder={`Market, Road, ${formCity || 'City'}, ${formState || 'State'}`}
                 className="mt-1 w-full rounded-xl border border-neutral-300 dark:border-white/15 bg-white dark:bg-[#0f1412] text-neutral-950 dark:text-zinc-100 px-3.5 py-2.5 text-sm focus:border-neutral-950 dark:focus:border-orange-500 focus:outline-none"
               />
+              <span className="mt-1 block font-mono text-[10px] text-neutral-500 dark:text-zinc-400 tabular-nums">
+                Pinned GPS: {lat.toFixed(5)}, {lng.toFixed(5)}
+              </span>
             </label>
-            <label className="block sm:col-span-2">
-              <span className="text-xs font-semibold text-neutral-700 dark:text-zinc-300">Landmark</span>
-              <input
-                type="text"
-                maxLength={160}
-                value={landmark}
-                onChange={(e) => setLandmark(e.target.value)}
-                placeholder="Near Main Chowk"
-                className="mt-1 min-h-[44px] w-full rounded-xl border border-neutral-300 dark:border-white/15 bg-white dark:bg-[#0f1412] text-neutral-950 dark:text-zinc-100 px-3.5 text-base sm:text-sm focus:border-neutral-950 dark:focus:border-orange-500 focus:outline-none"
-              />
-            </label>
-
-            <div className="sm:col-span-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
-              <button
-                type="button"
-                onClick={handleCaptureLocation}
-                disabled={locating}
-                className="flex min-h-[42px] w-full items-center justify-center gap-2 rounded-xl border border-neutral-300 dark:border-white/15 bg-neutral-50 dark:bg-white/5 text-xs font-bold text-neutral-800 dark:text-zinc-200 hover:bg-neutral-100 dark:hover:bg-white/10 cursor-pointer"
-              >
-                <LocateFixed className="h-4 w-4 text-orange-600" />
-                <span>{locating ? 'Detecting GPS...' : 'Auto-Detect Shop GPS'}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setMapPickerOpen(true)}
-                className="flex min-h-[42px] w-full items-center justify-center gap-2 rounded-xl border border-orange-300 dark:border-orange-700 bg-orange-50 dark:bg-orange-950/40 text-xs font-bold text-orange-700 dark:text-orange-300 hover:bg-orange-100 dark:hover:bg-orange-950/60 cursor-pointer"
-              >
-                <MapPin className="h-4 w-4" />
-                <span>Pick Shop on Map</span>
-              </button>
-            </div>
 
             <div className="sm:col-span-2 border-t border-neutral-100 dark:border-white/10 pt-3">
               <p className="text-xs font-bold text-neutral-950 dark:text-zinc-100">
@@ -1147,7 +1210,10 @@ export const ShopkeeperPortal: React.FC = () => {
             setLng(Number(loc.lng.toFixed(6)));
             if (loc.address) setAddress(loc.address);
             if (loc.state) setFormState(loc.state);
+            if (loc.district) setFormDistrict(loc.district);
             if (loc.city) setFormCity(loc.city);
+            if (loc.pincode) setFormPincode(loc.pincode);
+            if (loc.streetNumber) setStreetNumber((prev) => prev || loc.streetNumber || '');
             setMapPickerOpen(false);
             notify('Exact shop location pinned!', 'success');
           }}
@@ -2286,7 +2352,10 @@ export const ShopkeeperPortal: React.FC = () => {
           setLng(Number(loc.lng.toFixed(6)));
           if (loc.address) setAddress(loc.address);
           if (loc.state) setFormState(loc.state);
+          if (loc.district) setFormDistrict(loc.district);
           if (loc.city) setFormCity(loc.city);
+          if (loc.pincode) setFormPincode(loc.pincode);
+          if (loc.streetNumber) setStreetNumber((prev) => prev || loc.streetNumber || '');
           setMapPickerOpen(false);
           notify('Exact shop location pinned!', 'success');
         }}

@@ -3,8 +3,7 @@ import {
   ChevronDown,
   ChevronRight,
   Globe,
-  PauseCircle,
-  PlayCircle,
+  MapPin,
   RefreshCw,
   Search,
   Sparkles,
@@ -22,11 +21,18 @@ import {
   ShopDoc,
 } from '../../types/firebase';
 import {
+  adminFetchAndSaveCityBoundary,
   adminUpdateShopPromotion,
   syncAllServiceCities,
   upsertServiceCityOverride,
 } from '../../firebase/firestoreService';
-import { buildServiceCityKey, evaluateCityAvailability, inferStateCity } from '../../utils/location';
+import {
+  buildServiceCityKey,
+  evaluateCityAvailability,
+  extractPincodeFromText,
+  inferFullLocation,
+  normalizePincode,
+} from '../../utils/location';
 
 interface AdminLocationsViewProps {
   customers: CustomerProfileDoc[];
@@ -40,7 +46,11 @@ interface AdminLocationsViewProps {
 interface CityRowData {
   key: string;
   state: string;
+  district: string;
   city: string;
+  pincodes: string[];
+  boundaryStatus: 'AUTO_BOUNDARY' | 'PINCODE_FALLBACK';
+  boundaryPointsCount: number;
   totalCustomers: number;
   approvedShops: number;
   pendingShops: number;
@@ -74,6 +84,7 @@ export const AdminLocationsView: React.FC<AdminLocationsViewProps> = ({
   const [expandedStates, setExpandedStates] = useState<Record<string, boolean>>({});
   const [expandedCities, setExpandedCities] = useState<Record<string, boolean>>({});
   const [togglingCityKey, setTogglingCityKey] = useState<string | null>(null);
+  const [fetchingBoundaryKey, setFetchingBoundaryKey] = useState<string | null>(null);
   const [togglingShopId, setTogglingShopId] = useState<string | null>(null);
   const [syncingAll, setSyncingAll] = useState(false);
 
@@ -88,46 +99,79 @@ export const AdminLocationsView: React.FC<AdminLocationsViewProps> = ({
   const { stateGroups, allCityRows, totalLiveCities, totalStates } = useMemo(() => {
     const cityMap = new Map<string, CityRowData>();
 
-    const ensureCity = (rawState?: string, rawCity?: string, address?: string, lat?: number, lng?: number) => {
-      const region = inferStateCity({ state: rawState, city: rawCity, address, lat, lng });
+    const pincodeSets = new Map<string, Set<string>>();
+
+    const ensureCity = (
+      rawState?: string,
+      rawDistrict?: string,
+      rawCity?: string,
+      address?: string,
+      rawPincode?: string,
+      lat?: number,
+      lng?: number
+    ) => {
+      const region = inferFullLocation({
+        state: rawState,
+        district: rawDistrict,
+        city: rawCity,
+        address,
+        lat,
+        lng,
+      });
       const key = buildServiceCityKey(region.state, region.city);
       let row = cityMap.get(key);
       if (!row) {
         const override = overrideMap.get(key);
+        const existingPins = (override?.pincodes || [])
+          .map((p) => normalizePincode(p))
+          .filter((p) => p.length === 6);
+        pincodeSets.set(key, new Set(existingPins));
+        const hasAutoPolygon =
+          override?.boundaryStatus === 'AUTO_BOUNDARY' &&
+          Array.isArray(override.boundaryPoints) &&
+          override.boundaryPoints.length >= 3;
         row = {
           key,
           state: region.state,
+          district: override?.district || region.district,
           city: region.city,
+          pincodes: existingPins,
+          boundaryStatus: hasAutoPolygon ? 'AUTO_BOUNDARY' : 'PINCODE_FALLBACK',
+          boundaryPointsCount: override?.boundaryPoints?.length || 0,
           totalCustomers: 0,
           approvedShops: 0,
           pendingShops: 0,
           approvedRiders: 0,
           pendingRiders: 0,
           onlineRiders: 0,
-          isServiceActive: override ? override.isServiceActive !== false : true,
+          isServiceActive: override ? (override.isActive ?? override.isServiceActive) === true : false,
           isLive: false,
-          reasonLabel: 'Coming Soon',
+          reasonLabel: 'OFF',
           shopsList: [],
         };
         cityMap.set(key, row);
+      }
+      const pin = normalizePincode(rawPincode) || extractPincodeFromText(address);
+      if (pin.length === 6) {
+        pincodeSets.get(key)?.add(pin);
       }
       return row;
     };
 
     for (const c of customers) {
-      const row = ensureCity(c.state, c.city, c.address, c.lat, c.lng);
+      const row = ensureCity(c.state, c.district, c.city, c.address, c.pincode, c.lat, c.lng);
       row.totalCustomers += 1;
     }
 
     for (const s of shops) {
-      const row = ensureCity(s.state, s.city, s.address, s.lat, s.lng);
+      const row = ensureCity(s.state, s.district, s.city, s.address, s.pincode, s.lat, s.lng);
       row.shopsList.push(s);
       if (s.approvalStatus === 'APPROVED') row.approvedShops += 1;
       else if (s.approvalStatus === 'PENDING_KYC') row.pendingShops += 1;
     }
 
     for (const r of riders) {
-      const row = ensureCity(r.state, r.city, r.area, r.lat, r.lng);
+      const row = ensureCity(r.state, r.district, r.city, r.area, r.pincode, r.lat, r.lng);
       if (r.approvalStatus === 'APPROVED') {
         row.approvedRiders += 1;
         if (r.isOnline) row.onlineRiders += 1;
@@ -136,28 +180,41 @@ export const AdminLocationsView: React.FC<AdminLocationsViewProps> = ({
       }
     }
 
-    // Include any manually overridden serviceCities that may not yet have live docs
+    // Include any discovered serviceCities from Firestore that may not yet have live docs
     for (const sc of serviceCities) {
       if (!cityMap.has(sc.key)) {
-        const hasAny =
-          (sc.totalCustomers || 0) > 0 || (sc.approvedShops || 0) > 0 || (sc.approvedRiders || 0) > 0;
-        if (!hasAny) continue;
+        const pins = (sc.pincodes || [])
+          .map((p) => normalizePincode(p))
+          .filter((p) => p.length === 6);
+        pincodeSets.set(sc.key, new Set(pins));
+        const hasAutoPolygon =
+          sc.boundaryStatus === 'AUTO_BOUNDARY' &&
+          Array.isArray(sc.boundaryPoints) &&
+          sc.boundaryPoints.length >= 3;
         cityMap.set(sc.key, {
           key: sc.key,
           state: sc.state,
+          district: sc.district || sc.city,
           city: sc.city,
-          totalCustomers: 0,
-          approvedShops: 0,
+          pincodes: pins,
+          boundaryStatus: hasAutoPolygon ? 'AUTO_BOUNDARY' : 'PINCODE_FALLBACK',
+          boundaryPointsCount: sc.boundaryPoints?.length || 0,
+          totalCustomers: sc.totalCustomers || 0,
+          approvedShops: sc.approvedShops || 0,
           pendingShops: 0,
-          approvedRiders: 0,
+          approvedRiders: sc.approvedRiders || 0,
           pendingRiders: 0,
-          onlineRiders: 0,
-          isServiceActive: sc.isServiceActive !== false,
+          onlineRiders: sc.onlineRiders || 0,
+          isServiceActive: (sc.isActive ?? sc.isServiceActive) === true,
           isLive: false,
-          reasonLabel: 'Coming Soon',
+          reasonLabel: 'OFF',
           shopsList: [],
         });
       }
+    }
+
+    for (const [k, row] of cityMap.entries()) {
+      row.pincodes = Array.from(pincodeSets.get(k) || []).sort();
     }
 
     const rows: CityRowData[] = [];
@@ -247,20 +304,48 @@ export const AdminLocationsView: React.FC<AdminLocationsViewProps> = ({
     try {
       await upsertServiceCityOverride({
         state: row.state,
+        district: row.district,
         city: row.city,
         isServiceActive: !row.isServiceActive,
+        pincodes: row.pincodes,
         totalCustomers: row.totalCustomers,
         approvedShops: row.approvedShops,
         approvedRiders: row.approvedRiders,
         onlineRiders: row.onlineRiders,
       });
       onToast(
-        `${row.city}, ${row.state} ${!row.isServiceActive ? 'resumed' : 'paused'} successfully.`
+        `${row.city}, ${row.state} turned ${!row.isServiceActive ? 'ON' : 'OFF'}.`
       );
     } catch (err) {
       onToast(err instanceof Error ? err.message : 'Failed to update city status', 'err');
     } finally {
       setTogglingCityKey(null);
+    }
+  };
+
+  const handleFetchCityBoundary = async (row: CityRowData) => {
+    setFetchingBoundaryKey(row.key);
+    try {
+      const status = await adminFetchAndSaveCityBoundary({
+        state: row.state,
+        district: row.district,
+        city: row.city,
+        isServiceActive: row.isServiceActive,
+        pincodes: row.pincodes,
+        totalCustomers: row.totalCustomers,
+        approvedShops: row.approvedShops,
+        approvedRiders: row.approvedRiders,
+        onlineRiders: row.onlineRiders,
+      });
+      onToast(
+        status === 'AUTO_BOUNDARY'
+          ? `Auto boundary saved for ${row.city}!`
+          : `No OSM polygon found for ${row.city} — using pincode fallback.`
+      );
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Failed to fetch boundary', 'err');
+    } finally {
+      setFetchingBoundaryKey(null);
     }
   };
 
@@ -271,8 +356,10 @@ export const AdminLocationsView: React.FC<AdminLocationsViewProps> = ({
       const count = await syncAllServiceCities(
         allCityRows.map((row) => ({
           state: row.state,
+          district: row.district,
           city: row.city,
           isServiceActive: row.isServiceActive,
+          pincodes: row.pincodes,
           totalCustomers: row.totalCustomers,
           approvedShops: row.approvedShops,
           approvedRiders: row.approvedRiders,
@@ -315,7 +402,7 @@ export const AdminLocationsView: React.FC<AdminLocationsViewProps> = ({
             </h2>
           </div>
           <p className="mt-1 text-xs text-neutral-500 dark:text-zinc-400">
-            A city goes LIVE automatically when it has at least 1 approved shop and 1 approved rider (unless paused below).
+            Newly discovered cities default to OFF with auto-fetched OpenStreetMap boundaries (or pincode fallback). Flip the toggle switch to enable or pause deliveries.
           </p>
         </div>
 
@@ -450,13 +537,27 @@ export const AdminLocationsView: React.FC<AdminLocationsViewProps> = ({
                                 <span className="text-sm font-extrabold text-neutral-900 dark:text-white">
                                   {row.city}
                                 </span>
+                                <span className="text-[11px] font-semibold text-neutral-500 dark:text-zinc-400">
+                                  Dist: {row.district} · {row.state}
+                                </span>
+                                {row.boundaryStatus === 'AUTO_BOUNDARY' ? (
+                                  <span className="inline-flex items-center gap-1 rounded-md bg-emerald-50 px-2 py-0.5 text-[11px] font-bold text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300">
+                                    <MapPin className="h-3 w-3" />
+                                    Auto Boundary Ready
+                                  </span>
+                                ) : (
+                                  <span className="inline-flex items-center gap-1 rounded-md bg-amber-50 px-2 py-0.5 text-[11px] font-bold text-amber-700 dark:bg-amber-500/15 dark:text-amber-300">
+                                    <MapPin className="h-3 w-3" />
+                                    Pincode Fallback{row.pincodes.length > 0 ? ` (${row.pincodes.length})` : ''}
+                                  </span>
+                                )}
                                 {row.isLive ? (
                                   <span className="inline-flex items-center gap-1 rounded-md bg-emerald-50 px-2 py-0.5 text-[11px] font-bold text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300">
                                     <CheckCircle2 className="h-3 w-3" />
                                     LIVE
                                   </span>
                                 ) : (
-                                  <span className="inline-flex items-center gap-1 rounded-md bg-amber-50 px-2 py-0.5 text-[11px] font-bold text-amber-700 dark:bg-amber-500/15 dark:text-amber-300">
+                                  <span className="inline-flex items-center gap-1 rounded-md bg-neutral-100 px-2 py-0.5 text-[11px] font-bold text-neutral-600 dark:bg-white/10 dark:text-zinc-300">
                                     <Clock className="h-3 w-3" />
                                     {row.reasonLabel}
                                   </span>
@@ -481,7 +582,19 @@ export const AdminLocationsView: React.FC<AdminLocationsViewProps> = ({
                               </div>
                             </div>
 
-                            <div className="flex flex-wrap items-center gap-2 shrink-0">
+                            <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+                              {row.boundaryStatus !== 'AUTO_BOUNDARY' && (
+                                <button
+                                  type="button"
+                                  disabled={fetchingBoundaryKey === row.key}
+                                  onClick={() => void handleFetchCityBoundary(row)}
+                                  className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-sky-300/70 bg-sky-50 px-3 text-xs font-bold text-sky-800 hover:bg-sky-100 disabled:opacity-50 dark:border-sky-500/30 dark:bg-sky-500/15 dark:text-sky-300 cursor-pointer"
+                                >
+                                  <RefreshCw className={`h-3.5 w-3.5 ${fetchingBoundaryKey === row.key ? 'animate-spin' : ''}`} />
+                                  <span>{fetchingBoundaryKey === row.key ? 'Fetching...' : 'Fetch Boundary'}</span>
+                                </button>
+                              )}
+
                               {row.shopsList.length > 0 && (
                                 <button
                                   type="button"
@@ -497,25 +610,27 @@ export const AdminLocationsView: React.FC<AdminLocationsViewProps> = ({
 
                               <button
                                 type="button"
+                                role="switch"
+                                aria-checked={row.isServiceActive}
+                                aria-label={`Toggle delivery service for ${row.city}`}
                                 disabled={togglingCityKey === row.key || dataSyncing}
                                 onClick={() => void handleToggleCityService(row)}
-                                className={`inline-flex min-h-[34px] items-center gap-1.5 rounded-lg px-3 text-xs font-bold transition disabled:opacity-50 cursor-pointer ${
-                                  row.isServiceActive
-                                    ? 'border border-amber-300/70 bg-amber-50 text-amber-800 hover:bg-amber-100 dark:border-amber-500/30 dark:bg-amber-500/15 dark:text-amber-300 dark:hover:bg-amber-500/25'
-                                    : 'border border-emerald-300/70 bg-emerald-50 text-emerald-800 hover:bg-emerald-100 dark:border-emerald-500/30 dark:bg-emerald-500/15 dark:text-emerald-300 dark:hover:bg-emerald-500/25'
-                                }`}
+                                className="inline-flex items-center gap-2 rounded-full border border-neutral-200 bg-white px-2.5 py-1.5 text-xs font-extrabold transition hover:bg-neutral-50 disabled:opacity-50 dark:border-white/15 dark:bg-white/[0.04] dark:hover:bg-white/10 cursor-pointer"
                               >
-                                {row.isServiceActive ? (
-                                  <>
-                                    <PauseCircle className="h-3.5 w-3.5" />
-                                    <span>Pause City</span>
-                                  </>
-                                ) : (
-                                  <>
-                                    <PlayCircle className="h-3.5 w-3.5" />
-                                    <span>Resume City</span>
-                                  </>
-                                )}
+                                <span
+                                  className={`relative inline-flex h-5 w-9 shrink-0 rounded-full transition-colors ${
+                                    row.isServiceActive ? 'bg-emerald-600' : 'bg-neutral-300 dark:bg-zinc-700'
+                                  }`}
+                                >
+                                  <span
+                                    className={`inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform mt-0.5 ${
+                                      row.isServiceActive ? 'translate-x-[18px]' : 'translate-x-0.5'
+                                    }`}
+                                  />
+                                </span>
+                                <span className={row.isServiceActive ? 'text-emerald-700 dark:text-emerald-300' : 'text-neutral-500 dark:text-zinc-400'}>
+                                  {row.isServiceActive ? 'ON' : 'OFF'}
+                                </span>
                               </button>
                             </div>
                           </div>

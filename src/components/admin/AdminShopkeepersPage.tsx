@@ -3,6 +3,7 @@ import { motion } from 'framer-motion';
 import {
   Check,
   Copy,
+  ExternalLink,
   MapPin,
   PauseCircle,
   Phone,
@@ -16,7 +17,7 @@ import { OrderDoc, ShopDoc, ShopKycDoc } from '../../types/firebase';
 import { useToast } from '../../context/ToastContext';
 import { formatINR, sanitizeUrl } from '../../utils/format';
 import { getDisplayIdCode, isValidIdCode } from '../../utils/idCode';
-import { FullLocation, inferFullLocation } from '../../utils/location';
+import { extractPincodeFromText, FullLocation, inferFullLocation, normalizePincode } from '../../utils/location';
 import { getAvatarTone, getInitials, ProfileDrawerTarget } from './adminTypes';
 import {
   DrilldownMetric,
@@ -47,6 +48,7 @@ interface EnrichedShop {
   doc: ShopDoc;
   kyc?: ShopKycDoc;
   loc: FullLocation;
+  pincode: string;
   idCode: string;
   hasValidId: boolean;
   orderCount: number;
@@ -67,6 +69,7 @@ export const AdminShopkeepersPage: React.FC<AdminShopkeepersPageProps> = ({
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<ShopStatusFilter>('ALL');
   const [categoryFilter, setCategoryFilter] = useState<string>('ALL');
+  const [pincodeFilter, setPincodeFilter] = useState<string>('');
   const [locSel, setLocSel] = useState<LocationSelection>({
     state: '',
     district: '',
@@ -101,10 +104,12 @@ export const AdminShopkeepersPage: React.FC<AdminShopkeepersPageProps> = ({
         lng: s.lng,
       });
       const stats = revMap.get(s.id);
+      const pincode = normalizePincode(s.pincode) || extractPincodeFromText(s.address);
       return {
         doc: s,
         kyc,
         loc,
+        pincode,
         idCode: getDisplayIdCode(s.idCode, 'shop'),
         hasValidId: isValidIdCode(s.idCode),
         orderCount: stats?.count || 0,
@@ -195,6 +200,7 @@ export const AdminShopkeepersPage: React.FC<AdminShopkeepersPageProps> = ({
     const districtSet = new Set<string>();
     const citySet = new Set<string>();
     const villageSet = new Set<string>();
+    const pincodeSet = new Set<string>();
     const categorySet = new Set<string>();
 
     for (const item of enriched) {
@@ -215,6 +221,7 @@ export const AdminShopkeepersPage: React.FC<AdminShopkeepersPageProps> = ({
         (!locSel.city || item.loc.city === locSel.city)
       ) {
         villageSet.add(item.loc.village);
+        if (item.pincode) pincodeSet.add(item.pincode);
       }
     }
 
@@ -223,6 +230,7 @@ export const AdminShopkeepersPage: React.FC<AdminShopkeepersPageProps> = ({
       districts: Array.from(districtSet).sort(),
       cities: Array.from(citySet).sort(),
       villages: Array.from(villageSet).sort(),
+      pincodes: Array.from(pincodeSet).sort(),
       categories: Array.from(categorySet).sort(),
     };
   }, [enriched, locSel]);
@@ -236,6 +244,7 @@ export const AdminShopkeepersPage: React.FC<AdminShopkeepersPageProps> = ({
       if (locSel.district && item.loc.district !== locSel.district) return false;
       if (locSel.city && item.loc.city !== locSel.city) return false;
       if (locSel.village && item.loc.village !== locSel.village) return false;
+      if (pincodeFilter && item.pincode !== pincodeFilter) return false;
       if (categoryFilter !== 'ALL' && s.category !== categoryFilter) return false;
 
       if (statusFilter === 'APPROVED_OPEN' && !(s.approvalStatus === 'APPROVED' && s.isOpen)) {
@@ -250,7 +259,7 @@ export const AdminShopkeepersPage: React.FC<AdminShopkeepersPageProps> = ({
       if (statusFilter === 'MISSING_ID' && item.hasValidId) return false;
 
       if (q) {
-        const hay = `${item.idCode} ${s.name} ${item.kyc?.ownerName || ''} ${item.phone} ${s.category} ${s.shopCategory || ''} ${s.upiId || ''} ${item.loc.state} ${item.loc.district} ${item.loc.city} ${item.loc.village} ${s.address}`.toLowerCase();
+        const hay = `${item.idCode} ${s.name} ${item.kyc?.ownerName || ''} ${item.phone} ${s.category} ${s.shopCategory || ''} ${s.upiId || ''} ${item.loc.state} ${item.loc.district} ${item.loc.city} ${item.loc.village} ${item.pincode} ${s.streetNumber || ''} ${s.address}`.toLowerCase();
         const phoneDigits = item.phone.replace(/\D/g, '');
         if (!hay.includes(q) && !(digitsOnly.length >= 3 && phoneDigits.includes(digitsOnly))) {
           return false;
@@ -258,7 +267,7 @@ export const AdminShopkeepersPage: React.FC<AdminShopkeepersPageProps> = ({
       }
       return true;
     });
-  }, [enriched, locSel, statusFilter, categoryFilter, searchQuery]);
+  }, [enriched, locSel, pincodeFilter, statusFilter, categoryFilter, searchQuery]);
 
   const copyIdCode = async (e: React.MouseEvent, code: string) => {
     e.stopPropagation();
@@ -276,6 +285,7 @@ export const AdminShopkeepersPage: React.FC<AdminShopkeepersPageProps> = ({
     searchQuery.trim() ||
       statusFilter !== 'ALL' ||
       categoryFilter !== 'ALL' ||
+      pincodeFilter ||
       locSel.state ||
       locSel.district ||
       locSel.city ||
@@ -451,9 +461,10 @@ export const AdminShopkeepersPage: React.FC<AdminShopkeepersPageProps> = ({
           <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:flex lg:flex-wrap">
             <select
               value={locSel.state}
-              onChange={(e) =>
-                setLocSel({ state: e.target.value, district: '', city: '', village: '' })
-              }
+              onChange={(e) => {
+                setLocSel({ state: e.target.value, district: '', city: '', village: '' });
+                setPincodeFilter('');
+              }}
               className="min-h-[40px] rounded-xl border border-slate-200 bg-white px-2.5 text-xs font-semibold text-slate-700 dark:border-white/10 dark:bg-[#131c18] dark:text-slate-200"
             >
               <option value="">All States</option>
@@ -466,9 +477,10 @@ export const AdminShopkeepersPage: React.FC<AdminShopkeepersPageProps> = ({
 
             <select
               value={locSel.district}
-              onChange={(e) =>
-                setLocSel({ ...locSel, district: e.target.value, city: '', village: '' })
-              }
+              onChange={(e) => {
+                setLocSel({ ...locSel, district: e.target.value, city: '', village: '' });
+                setPincodeFilter('');
+              }}
               className="min-h-[40px] rounded-xl border border-slate-200 bg-white px-2.5 text-xs font-semibold text-slate-700 dark:border-white/10 dark:bg-[#131c18] dark:text-slate-200"
             >
               <option value="">All Districts</option>
@@ -481,7 +493,10 @@ export const AdminShopkeepersPage: React.FC<AdminShopkeepersPageProps> = ({
 
             <select
               value={locSel.city}
-              onChange={(e) => setLocSel({ ...locSel, city: e.target.value, village: '' })}
+              onChange={(e) => {
+                setLocSel({ ...locSel, city: e.target.value, village: '' });
+                setPincodeFilter('');
+              }}
               className="min-h-[40px] rounded-xl border border-slate-200 bg-white px-2.5 text-xs font-semibold text-slate-700 dark:border-white/10 dark:bg-[#131c18] dark:text-slate-200"
             >
               <option value="">All Cities</option>
@@ -493,14 +508,14 @@ export const AdminShopkeepersPage: React.FC<AdminShopkeepersPageProps> = ({
             </select>
 
             <select
-              value={locSel.village}
-              onChange={(e) => setLocSel({ ...locSel, village: e.target.value })}
-              className="min-h-[40px] rounded-xl border border-slate-200 bg-white px-2.5 text-xs font-semibold text-slate-700 dark:border-white/10 dark:bg-[#131c18] dark:text-slate-200"
+              value={pincodeFilter}
+              onChange={(e) => setPincodeFilter(e.target.value)}
+              className="min-h-[40px] rounded-xl border border-slate-200 bg-white px-2.5 font-mono text-xs font-semibold text-slate-700 dark:border-white/10 dark:bg-[#131c18] dark:text-slate-200"
             >
-              <option value="">All Villages / Areas</option>
-              {options.villages.map((v) => (
-                <option key={v} value={v}>
-                  {v}
+              <option value="">All Pincodes</option>
+              {options.pincodes.map((p) => (
+                <option key={p} value={p}>
+                  {p}
                 </option>
               ))}
             </select>
@@ -539,6 +554,7 @@ export const AdminShopkeepersPage: React.FC<AdminShopkeepersPageProps> = ({
                   setSearchQuery('');
                   setStatusFilter('ALL');
                   setCategoryFilter('ALL');
+                  setPincodeFilter('');
                   setLocSel({ state: '', district: '', city: '', village: '' });
                 }}
                 className="min-h-[40px] rounded-xl border border-rose-200 bg-rose-50 px-3 text-xs font-bold text-rose-700 hover:bg-rose-100 dark:border-rose-500/30 dark:bg-rose-950/40 dark:text-rose-300 cursor-pointer"
@@ -577,7 +593,7 @@ export const AdminShopkeepersPage: React.FC<AdminShopkeepersPageProps> = ({
                   <th className="py-2.5 pr-3">Shop ID</th>
                   <th className="py-2.5 px-3">Shop &amp; Owner</th>
                   <th className="py-2.5 px-3">Phone</th>
-                  <th className="py-2.5 px-3">Location (Village · City · Dist · State)</th>
+                  <th className="py-2.5 px-3">Location (City · Dist · State · PIN)</th>
                   <th className="py-2.5 px-3">Category</th>
                   <th className="py-2.5 px-3 text-right">Orders / Rev</th>
                   <th className="py-2.5 px-3">Status</th>
@@ -658,12 +674,22 @@ export const AdminShopkeepersPage: React.FC<AdminShopkeepersPageProps> = ({
                         <p className="inline-flex items-center gap-1 font-semibold text-slate-800 dark:text-slate-200">
                           <MapPin className="h-3 w-3 shrink-0 text-slate-400" />
                           <span>
-                            {item.loc.village}, {item.loc.city}
+                            {item.loc.city}, {item.loc.district}
                           </span>
                         </p>
-                        <p className="text-[11px] text-slate-400">
-                          {item.loc.district} · {item.loc.state}
-                        </p>
+                        <div className="mt-1 flex flex-wrap items-center gap-1">
+                          <span className="text-[11px] text-slate-400">{item.loc.state}</span>
+                          {item.pincode && (
+                            <span className="rounded-md bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] font-bold text-slate-700 dark:bg-white/10 dark:text-slate-200">
+                              {item.pincode}
+                            </span>
+                          )}
+                          {s.streetNumber && (
+                            <span className="truncate max-w-[140px] rounded-md bg-sky-50 px-1.5 py-0.5 text-[10px] font-semibold text-sky-700 dark:bg-sky-950/60 dark:text-sky-300">
+                              {s.streetNumber}
+                            </span>
+                          )}
+                        </div>
                       </td>
 
                       <td className="py-3 px-3">
@@ -699,6 +725,19 @@ export const AdminShopkeepersPage: React.FC<AdminShopkeepersPageProps> = ({
 
                       <td className="py-3 pl-3 text-right">
                         <div className="inline-flex items-center gap-1.5">
+                          {Number.isFinite(s.lat) && Number.isFinite(s.lng) && (s.lat !== 0 || s.lng !== 0) && (
+                            <a
+                              href={`https://www.google.com/maps?q=${s.lat},${s.lng}`}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              onClick={(e) => e.stopPropagation()}
+                              title={`View on Map (${s.lat.toFixed(5)}, ${s.lng.toFixed(5)})`}
+                              className="inline-flex h-8 items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2 text-[11px] font-bold text-emerald-700 hover:bg-emerald-100 dark:border-emerald-500/30 dark:bg-emerald-950/40 dark:text-emerald-300"
+                            >
+                              <ExternalLink className="h-3 w-3" />
+                              <span className="hidden xl:inline">View on Map</span>
+                            </a>
+                          )}
                           {item.phone && (
                             <a
                               href={`tel:${item.phone}`}
