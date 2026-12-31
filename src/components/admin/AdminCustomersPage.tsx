@@ -297,19 +297,23 @@ export const AdminCustomersPage: React.FC<AdminCustomersPageProps> = ({
           </p>
         </div>
 
-        {kpis.missingIdCount > 0 && (
-          <button
-            type="button"
-            disabled={backfillingIds}
-            onClick={onBackfillIds}
-            className="dg-admin-btn-primary inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl px-4 text-xs font-bold disabled:opacity-60 cursor-pointer"
-          >
-            <Sparkles className="h-3.5 w-3.5" />
-            {backfillingIds
-              ? 'Assigning IDs...'
-              : `Assign Missing IDs (${kpis.missingIdCount})`}
-          </button>
-        )}
+        <button
+          type="button"
+          disabled={backfillingIds}
+          onClick={onBackfillIds}
+          className={`inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl px-4 text-xs font-bold disabled:opacity-60 cursor-pointer ${
+            kpis.missingIdCount > 0
+              ? 'dg-admin-btn-primary'
+              : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-white/10 dark:bg-white/5 dark:text-slate-200'
+          }`}
+        >
+          <Sparkles className="h-3.5 w-3.5" />
+          {backfillingIds
+            ? 'Assigning IDs...'
+            : kpis.missingIdCount > 0
+              ? `Assign Missing IDs (${kpis.missingIdCount})`
+              : 'Assign Missing IDs'}
+        </button>
       </div>
 
       {/* Dedicated Customer KPIs */}

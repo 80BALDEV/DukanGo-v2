@@ -7,6 +7,7 @@ import {
   Check,
   Clock,
   Copy,
+  IdCard,
   Mail,
   MapPin,
   PauseCircle,
@@ -35,6 +36,7 @@ import {
   getInitials,
   ProfileDrawerTarget,
 } from './adminTypes';
+import { DigitalIdCardModal, DigitalIdCardTarget } from '../DigitalIdCardModal';
 
 interface AdminProfileDrawerProps {
   target: ProfileDrawerTarget | null;
@@ -59,6 +61,7 @@ export const AdminProfileDrawer: React.FC<AdminProfileDrawerProps> = ({
 }) => {
   const { notify } = useToast();
   const [copiedCode, setCopiedCode] = useState<string | null>(null);
+  const [idCardTarget, setIdCardTarget] = useState<DigitalIdCardTarget | null>(null);
 
   const renderIdBadge = (rawCode: string | undefined, role: EntityRole) => {
     const display = getDisplayIdCode(rawCode, role);
@@ -101,13 +104,16 @@ export const AdminProfileDrawer: React.FC<AdminProfileDrawerProps> = ({
   };
 
   useEffect(() => {
-    if (!target) return;
+    if (!target) {
+      setIdCardTarget(null);
+      return;
+    }
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape' && !idCardTarget) onClose();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [target, onClose]);
+  }, [target, onClose, idCardTarget]);
 
   const content = (() => {
     if (!target) return null;
@@ -200,6 +206,20 @@ export const AdminProfileDrawer: React.FC<AdminProfileDrawerProps> = ({
             >
               {statusLabel}
             </span>
+            <button
+              type="button"
+              onClick={() =>
+                setIdCardTarget({
+                  kind: 'rider',
+                  rider,
+                  kyc,
+                  isDeliveringActiveOrder: isOnWay,
+                })
+              }
+              className="mt-3 inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-xl bg-gradient-to-r from-[#047857] to-[#059669] px-4 text-xs font-extrabold text-white shadow-sm hover:brightness-105 active:scale-[0.98] transition cursor-pointer"
+            >
+              <IdCard className="h-4 w-4" /> View ID Card
+            </button>
           </div>
 
           <div className="grid grid-cols-3 gap-2 rounded-2xl border border-slate-100 bg-slate-50/70 p-3 text-center dark:border-white/5 dark:bg-white/[0.03]">
@@ -519,6 +539,19 @@ export const AdminProfileDrawer: React.FC<AdminProfileDrawerProps> = ({
                   ? 'Pending KYC'
                   : shop.approvalStatus}
             </span>
+            <button
+              type="button"
+              onClick={() =>
+                setIdCardTarget({
+                  kind: 'shop',
+                  shop,
+                  kyc,
+                })
+              }
+              className="mt-3 inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-xl bg-gradient-to-r from-[#0f172a] to-[#334155] px-4 text-xs font-extrabold text-white shadow-sm hover:brightness-110 active:scale-[0.98] transition cursor-pointer"
+            >
+              <IdCard className="h-4 w-4 text-orange-300" /> View ID Card
+            </button>
           </div>
 
           <div className="grid grid-cols-3 gap-2 rounded-2xl border border-slate-100 bg-slate-50/70 p-3 text-center dark:border-white/5 dark:bg-white/[0.03]">
@@ -948,47 +981,54 @@ export const AdminProfileDrawer: React.FC<AdminProfileDrawerProps> = ({
   if (typeof document === 'undefined') return null;
 
   return createPortal(
-    <AnimatePresence>
-      {target && (
-        <div
-          key="admin-profile-drawer-root"
-          className="fixed inset-0 z-[120] flex justify-end"
-          role="dialog"
-          aria-modal="true"
-        >
-          <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            transition={{ duration: 0.18 }}
-            onClick={onClose}
-            className="absolute inset-0 bg-slate-950/35 backdrop-blur-[2px]"
-          />
-          <motion.aside
-            initial={{ x: '100%' }}
-            animate={{ x: 0 }}
-            exit={{ x: '100%' }}
-            transition={{ type: 'spring', stiffness: 360, damping: 34 }}
-            className="relative z-10 flex h-full w-full max-w-[390px] flex-col bg-white p-5 sm:p-6 shadow-2xl dark:bg-[#131c18] overflow-y-auto pt-safe pb-safe"
+    <>
+      <AnimatePresence>
+        {target && (
+          <div
+            key="admin-profile-drawer-root"
+            className="fixed inset-0 z-[120] flex justify-end"
+            role="dialog"
+            aria-modal="true"
           >
-            <div className="flex items-center justify-between pb-2">
-              <span className="text-xs font-bold text-slate-400 dark:text-slate-500">
-                Profile Details
-              </span>
-              <button
-                type="button"
-                onClick={onClose}
-                aria-label="Close profile drawer"
-                className="flex h-8 w-8 items-center justify-center rounded-full border border-slate-200 text-slate-600 hover:bg-slate-100 dark:border-white/10 dark:text-slate-300 dark:hover:bg-white/10 cursor-pointer"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-            {content}
-          </motion.aside>
-        </div>
-      )}
-    </AnimatePresence>,
+            <motion.div
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              transition={{ duration: 0.18 }}
+              onClick={onClose}
+              className="absolute inset-0 bg-slate-950/35 backdrop-blur-[2px]"
+            />
+            <motion.aside
+              initial={{ x: '100%' }}
+              animate={{ x: 0 }}
+              exit={{ x: '100%' }}
+              transition={{ type: 'spring', stiffness: 360, damping: 34 }}
+              className="relative z-10 flex h-full w-full max-w-[390px] flex-col bg-white p-5 sm:p-6 shadow-2xl dark:bg-[#131c18] overflow-y-auto pt-safe pb-safe"
+            >
+              <div className="flex items-center justify-between pb-2">
+                <span className="text-xs font-bold text-slate-400 dark:text-slate-500">
+                  Profile Details
+                </span>
+                <button
+                  type="button"
+                  onClick={onClose}
+                  aria-label="Close profile drawer"
+                  className="flex h-8 w-8 items-center justify-center rounded-full border border-slate-200 text-slate-600 hover:bg-slate-100 dark:border-white/10 dark:text-slate-300 dark:hover:bg-white/10 cursor-pointer"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+              {content}
+            </motion.aside>
+          </div>
+        )}
+      </AnimatePresence>
+      <DigitalIdCardModal
+        open={Boolean(idCardTarget)}
+        target={idCardTarget}
+        onClose={() => setIdCardTarget(null)}
+      />
+    </>,
     document.body
   );
 };

@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   ClipboardList,
   Clock,
+  IdCard,
   KeyRound,
   LocateFixed,
   LogOut,
@@ -67,6 +68,8 @@ import { PWAInstallButton } from '../components/PWAInstallButton';
 import { SimulatedQR } from '../components/SimulatedQR';
 import { useLanguage } from '../i18n/LanguageContext';
 import { LanguageSelector } from '../components/LanguageSelector';
+import { DigitalIdCardModal } from '../components/DigitalIdCardModal';
+import { getDisplayIdCode } from '../utils/idCode';
 import {
   DEFAULT_CITY,
   DEFAULT_STATE,
@@ -144,6 +147,7 @@ export const ShopkeeperPortal: React.FC = () => {
   const [products, setProducts] = useState<ProductDoc[]>([]);
   const [approvedRiders, setApprovedRiders] = useState<RiderDoc[]>([]);
   const [tab, setTab] = useState<ShopTab>('incoming');
+  const [showShopIdCard, setShowShopIdCard] = useState(false);
 
   // Prep time selection state
   const [acceptingOrderId, setAcceptingOrderId] = useState<string | null>(null);
@@ -2147,6 +2151,9 @@ export const ShopkeeperPortal: React.FC = () => {
                       <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
                       {shop.shopCategory || shop.category} · Approved Partner
                     </p>
+                    <p className="mt-1 inline-flex items-center gap-1 rounded-md border border-sky-200 dark:border-sky-500/30 bg-sky-50/80 dark:bg-sky-950/50 px-2 py-0.5 font-mono text-[11px] font-extrabold text-slate-900 dark:text-sky-300">
+                      {getDisplayIdCode(shop.idCode, 'shop')}
+                    </p>
                   </div>
                 </div>
                 <button
@@ -2158,6 +2165,14 @@ export const ShopkeeperPortal: React.FC = () => {
                   <span>{t('common.signOut')}</span>
                 </button>
               </div>
+              <button
+                type="button"
+                onClick={() => setShowShopIdCard(true)}
+                className="flex w-full min-h-[46px] items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-[#0f172a] to-[#334155] dark:from-[#1e293b] dark:to-[#0f172a] px-4 text-sm font-extrabold text-white shadow-sm ring-1 ring-black/5 dark:ring-white/10 hover:brightness-110 active:scale-[0.98] transition cursor-pointer"
+              >
+                <IdCard className="h-4.5 w-4.5 text-orange-300" />
+                <span>Shop ID Card</span>
+              </button>
               <LanguageSelector variant="card" />
               <div className="divide-y divide-neutral-100 dark:divide-white/10 text-sm">
                 {(shop.city || shop.state) && (
@@ -2276,6 +2291,21 @@ export const ShopkeeperPortal: React.FC = () => {
           notify('Exact shop location pinned!', 'success');
         }}
         onClose={() => setMapPickerOpen(false)}
+      />
+
+      <DigitalIdCardModal
+        open={showShopIdCard}
+        target={
+          shop
+            ? {
+                kind: 'shop',
+                shop,
+                kyc,
+                fallbackPhotoUrl: user.photoURL,
+              }
+            : null
+        }
+        onClose={() => setShowShopIdCard(false)}
       />
     </div>
   );

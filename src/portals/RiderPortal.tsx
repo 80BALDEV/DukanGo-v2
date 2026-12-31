@@ -5,6 +5,7 @@ import {
   CheckCircle2,
   Clock,
   ExternalLink,
+  IdCard,
   IndianRupee,
   KeyRound,
   ListChecks,
@@ -66,6 +67,8 @@ import { TripSummaryModal } from '../components/rider/TripSummaryModal';
 import { RiderPocketTab } from '../components/rider/RiderPocketTab';
 import { useLanguage } from '../i18n/LanguageContext';
 import { LanguageSelector } from '../components/LanguageSelector';
+import { DigitalIdCardModal } from '../components/DigitalIdCardModal';
+import { getDisplayIdCode } from '../utils/idCode';
 import {
   DEFAULT_CITY,
   DEFAULT_STATE,
@@ -139,6 +142,7 @@ export const RiderPortal: React.FC = () => {
   const lastGpsPushRef = useRef<number>(0);
   const [removedByAdmin, setRemovedByAdmin] = useState(false);
   const [mapPickerOpen, setMapPickerOpen] = useState(false);
+  const [showIdCard, setShowIdCard] = useState(false);
   const hadRiderRef = useRef(false);
   const prevStatusRef = useRef<string | null>(null);
   const prevOnlineRef = useRef<boolean | null>(null);
@@ -1963,6 +1967,9 @@ export const RiderPortal: React.FC = () => {
                     <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
                     Approved Delivery Partner
                   </p>
+                  <p className="mt-1 inline-flex items-center gap-1 rounded-md border border-emerald-200 dark:border-emerald-500/30 bg-emerald-50/80 dark:bg-emerald-950/50 px-2 py-0.5 font-mono text-[11px] font-extrabold text-emerald-900 dark:text-emerald-300">
+                    {getDisplayIdCode(rider.idCode, 'rider')}
+                  </p>
                 </div>
               </div>
               <button
@@ -1974,6 +1981,14 @@ export const RiderPortal: React.FC = () => {
                 <span>{t('common.signOut')}</span>
               </button>
             </div>
+            <button
+              type="button"
+              onClick={() => setShowIdCard(true)}
+              className="flex w-full min-h-[46px] items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-[#047857] to-[#059669] px-4 text-sm font-extrabold text-white shadow-sm hover:brightness-105 active:scale-[0.98] transition cursor-pointer"
+            >
+              <IdCard className="h-4.5 w-4.5" />
+              <span>ID Card</span>
+            </button>
             <LanguageSelector variant="card" />
             <div className="divide-y divide-neutral-100 dark:divide-white/10 text-sm">
               <div className="py-2.5 flex justify-between gap-3">
@@ -2089,6 +2104,22 @@ export const RiderPortal: React.FC = () => {
           setMapPickerOpen(false);
         }}
         onClose={() => setMapPickerOpen(false)}
+      />
+
+      <DigitalIdCardModal
+        open={showIdCard}
+        target={
+          rider
+            ? {
+                kind: 'rider',
+                rider,
+                kyc,
+                fallbackPhotoUrl: user.photoURL,
+                isDeliveringActiveOrder: activeTrips.length > 0,
+              }
+            : null
+        }
+        onClose={() => setShowIdCard(false)}
       />
     </div>
   );

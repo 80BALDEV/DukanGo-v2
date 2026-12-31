@@ -2483,6 +2483,18 @@ function counterFieldForRole(role: EntityRole): 'customerSeq' | 'shopSeq' | 'rid
   return 'riderSeq';
 }
 
+function readCounterVal(
+  data: Record<string, unknown>,
+  primaryKey: 'customerSeq' | 'shopSeq' | 'riderSeq',
+  altKey: 'customer' | 'shopkeeper' | 'rider'
+): number {
+  const primary = data[primaryKey];
+  const alt = data[altKey];
+  const pNum = typeof primary === 'number' && Number.isFinite(primary) ? Math.floor(primary) : 0;
+  const aNum = typeof alt === 'number' && Number.isFinite(alt) ? Math.floor(alt) : 0;
+  return Math.max(ID_CODE_START_SEQ, pNum, aNum);
+}
+
 export async function allocateIdCode(role: EntityRole): Promise<string | null> {
   const field = counterFieldForRole(role);
   try {
@@ -2490,27 +2502,29 @@ export async function allocateIdCode(role: EntityRole): Promise<string | null> {
       const ref = ID_COUNTERS_REF();
       const snap = await tx.get(ref);
       const data = snap.exists() ? (snap.data() as Record<string, unknown>) : {};
-      const customerSeq =
-        typeof data.customerSeq === 'number' && data.customerSeq >= ID_CODE_START_SEQ
-          ? Math.floor(data.customerSeq)
-          : ID_CODE_START_SEQ;
-      const shopSeq =
-        typeof data.shopSeq === 'number' && data.shopSeq >= ID_CODE_START_SEQ
-          ? Math.floor(data.shopSeq)
-          : ID_CODE_START_SEQ;
-      const riderSeq =
-        typeof data.riderSeq === 'number' && data.riderSeq >= ID_CODE_START_SEQ
-          ? Math.floor(data.riderSeq)
-          : ID_CODE_START_SEQ;
+      const customerSeq = readCounterVal(data, 'customerSeq', 'customer');
+      const shopSeq = readCounterVal(data, 'shopSeq', 'shopkeeper');
+      const riderSeq = readCounterVal(data, 'riderSeq', 'rider');
 
       const nextCounts = { customerSeq, shopSeq, riderSeq };
       nextCounts[field] += 1;
 
       if (snap.exists()) {
-        tx.update(ref, {
-          [field]: nextCounts[field],
-          updatedAt: serverTimestamp(),
-        });
+        const hasCanonicalKeys =
+          typeof data.customerSeq === 'number' &&
+          typeof data.shopSeq === 'number' &&
+          typeof data.riderSeq === 'number';
+        if (hasCanonicalKeys) {
+          tx.update(ref, {
+            [field]: nextCounts[field],
+            updatedAt: serverTimestamp(),
+          });
+        } else {
+          tx.set(ref, {
+            ...nextCounts,
+            updatedAt: serverTimestamp(),
+          });
+        }
       } else {
         tx.set(ref, {
           ...nextCounts,
@@ -2558,18 +2572,12 @@ export async function backfillMissingIdCodes(input: {
     const snap = await getDoc(ID_COUNTERS_REF());
     if (snap.exists()) {
       const data = snap.data() as Record<string, unknown>;
-      if (typeof data.customerSeq === 'number') {
-        customerSeq = Math.max(customerSeq, Math.floor(data.customerSeq));
-      }
-      if (typeof data.shopSeq === 'number') {
-        shopSeq = Math.max(shopSeq, Math.floor(data.shopSeq));
-      }
-      if (typeof data.riderSeq === 'number') {
-        riderSeq = Math.max(riderSeq, Math.floor(data.riderSeq));
-      }
+      customerSeq = Math.max(customerSeq, readCounterVal(data, 'customerSeq', 'customer'));
+      shopSeq = Math.max(shopSeq, readCounterVal(data, 'shopSeq', 'shopkeeper'));
+      riderSeq = Math.max(riderSeq, readCounterVal(data, 'riderSeq', 'rider'));
     }
   } catch (err) {
-    handleFirestoreError(err, OperationType.GET, 'app_settings/id_counters');
+    console.warn('Could not read id_counters before backfill, using live max sequence:', err);
   }
 
   const ops: Array<{ col: 'customers' | 'shops' | 'riders'; id: string; idCode: string }> = [];
@@ -2611,7 +2619,7 @@ export async function backfillMissingIdCodes(input: {
       updatedAt: serverTimestamp(),
     });
   } catch (err) {
-    handleFirestoreError(err, OperationType.WRITE, 'app_settings/id_counters');
+    console.warn('Assigned idCodes but could not persist id_counters:', err);
   }
 
   return {
@@ -2638,18 +2646,9 @@ export async function adminAssignSingleIdCode(
       if (isValidIdCode(existingCode)) return existingCode;
     }
     const cData = cSnap.exists() ? (cSnap.data() as Record<string, unknown>) : {};
-    const customerSeq = Math.max(
-      ID_CODE_START_SEQ,
-      typeof cData.customerSeq === 'number' ? Math.floor(cData.customerSeq) : ID_CODE_START_SEQ
-    );
-    const shopSeq = Math.max(
-      ID_CODE_START_SEQ,
-      typeof cData.shopSeq === 'number' ? Math.floor(cData.shopSeq) : ID_CODE_START_SEQ
-    );
-    const riderSeq = Math.max(
-      ID_CODE_START_SEQ,
-      typeof cData.riderSeq === 'number' ? Math.floor(cData.riderSeq) : ID_CODE_START_SEQ
-    );
+    const customerSeq = readCounterVal(cData, 'customerSeq', 'customer');
+    const shopSeq = readCounterVal(cData, 'shopSeq', 'shopkeeper');
+    const riderSeq = readCounterVal(cData, 'riderSeq', 'rider');
     const nextCounts = { customerSeq, shopSeq, riderSeq };
     nextCounts[field] = Math.max(nextCounts[field], maxLocal) + 1;
     const code = formatIdCode(role, nextCounts[field]);
