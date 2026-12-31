@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Clock,
@@ -70,7 +70,7 @@ export const POLICY_META: Record<
 
 export const POLICY_LIST: PolicySlug[] = ['about', 'contact', 'privacy', 'terms', 'refund'];
 
-export const SUPPORT_EMAIL = 'gamingdev80@gmail.com';
+export const SUPPORT_EMAIL = 'support.dukango@gmail.com';
 export const EFFECTIVE_DATE = '30 December 2026';
 
 export function resolvePolicySlug(pathname: string): PolicySlug | null {
@@ -98,9 +98,11 @@ interface PoliciesPageProps {
 
 export const PoliciesPage: React.FC<PoliciesPageProps> = ({ initialSlug, onClose }) => {
   const [active, setActive] = useState<PolicySlug>(initialSlug);
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     setActive(initialSlug);
+    scrollContainerRef.current?.scrollTo({ top: 0 });
   }, [initialSlug]);
 
   const selectTab = (slug: PolicySlug) => {
@@ -110,15 +112,15 @@ export const PoliciesPage: React.FC<PoliciesPageProps> = ({ initialSlug, onClose
     } catch {
       // Ignore history restrictions in sandboxed webviews
     }
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+    scrollContainerRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
   const current = POLICY_META[active];
 
   return (
-    <div className="min-h-[100dvh] bg-neutral-50 text-neutral-900 dark:bg-[#0b1210] dark:text-slate-100">
-      {/* Top Sticky Header */}
-      <header className="sticky top-0 z-30 border-b border-neutral-200/80 bg-white/90 backdrop-blur-md dark:border-white/10 dark:bg-[#0f1714]/90 pt-safe">
+    <div className="h-[100dvh] flex flex-col overflow-hidden bg-neutral-50 text-neutral-900 dark:bg-[#0b1210] dark:text-slate-100">
+      {/* Top Fixed Header */}
+      <header className="shrink-0 z-30 border-b border-neutral-200/80 bg-white/90 backdrop-blur-md dark:border-white/10 dark:bg-[#0f1714]/90 pt-safe">
         <div className="mx-auto flex h-16 max-w-4xl items-center justify-between gap-3 px-4">
           <div className="flex min-w-0 items-center gap-3">
             <button
@@ -170,9 +172,13 @@ export const PoliciesPage: React.FC<PoliciesPageProps> = ({ initialSlug, onClose
         </nav>
       </header>
 
-      {/* Content Container */}
-      <main className="mx-auto max-w-4xl px-4 py-6 sm:py-10 pb-16">
-        <article className="rounded-3xl border border-neutral-200/80 bg-white p-6 sm:p-10 shadow-sm dark:border-white/10 dark:bg-[#111b17] space-y-6">
+      {/* Scrollable Content Container */}
+      <div
+        ref={scrollContainerRef}
+        className="flex-1 min-h-0 overflow-y-auto overscroll-y-contain pb-24 px-4 [-webkit-overflow-scrolling:touch]"
+      >
+        <main className="mx-auto max-w-4xl py-6 sm:py-10">
+          <article className="rounded-3xl border border-neutral-200/80 bg-white p-6 sm:p-10 shadow-sm dark:border-white/10 dark:bg-[#111b17] space-y-6">
           <div className="border-b border-neutral-100 pb-5 dark:border-white/10">
             <p className="text-[11px] font-extrabold uppercase tracking-wider text-[#ff5a1f]">
               DukanGo · Rewari, Haryana
@@ -210,7 +216,8 @@ export const PoliciesPage: React.FC<PoliciesPageProps> = ({ initialSlug, onClose
             © {new Date().getFullYear()} DukanGo · Hyperlocal Delivery Platform, Rewari, Haryana, India
           </p>
         </footer>
-      </main>
+        </main>
+      </div>
     </div>
   );
 };
