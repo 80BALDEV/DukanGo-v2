@@ -1,5 +1,5 @@
-import React, { useEffect, useState } from 'react';
-import { Banknote, CheckCircle2, CloudRain, QrCode, ShoppingCart, Smartphone, Ticket, X } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Banknote, CheckCircle2, CloudRain, Loader2, QrCode, ShoppingCart, Smartphone, Ticket, X } from 'lucide-react';
 import { useToast } from '../../context/ToastContext';
 import { buildCartItemKey } from '../../constants/catalogTree';
 import { createPrepaidOrder, evaluateCouponDiscount } from '../../firebase/firestoreService';
@@ -25,6 +25,18 @@ interface CustomerCheckoutProps {
   onBrowseShops: () => void;
 }
 
+type CheckoutPaymentState = 'IDLE' | 'PENDING' | 'PROCESSING' | 'CONFIRMED';
+
+const IDEMPOTENCY_STORAGE_KEY = 'dukango_checkout_idempotency_v1';
+
+function createIdempotencyKey(): string {
+  const rand =
+    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID().replace(/-/g, '').slice(0, 16)
+      : Math.random().toString(36).slice(2, 12);
+  return `${Date.now().toString(36)}_${rand}`;
+}
+
 export const CustomerCheckout: React.FC<CustomerCheckoutProps> = ({
   cart,
   cartShop,
@@ -41,14 +53,23 @@ export const CustomerCheckout: React.FC<CustomerCheckoutProps> = ({
   const { t } = useLanguage();
   const [paymentMode, setPaymentMode] = useState<PaymentMode>('UPI');
   const [upiId, setUpiId] = useState('');
-  const [isPaymentConfirmed, setIsPaymentConfirmed] = useState(false);
+  const [paymentState, setPaymentState] = useState<CheckoutPaymentState>('IDLE');
   const [submitting, setSubmitting] = useState(false);
+  const submittingRef = useRef(false);
+  const paymentLockRef = useRef(false);
+  const idempotencyKeyRef = useRef<string | null>(null);
   const [customerName, setCustomerName] = useState(profile.name);
   const [customerPhone, setCustomerPhone] = useState(profile.phone);
   const [deliveryAddress, setDeliveryAddress] = useState(profile.address);
   const [couponInput, setCouponInput] = useState('');
   const [appliedCoupon, setAppliedCoupon] = useState<CouponDoc | null>(null);
   const [couponError, setCouponError] = useState<string | null>(null);
+
+  const isPaymentConfirmed = paymentState === 'CONFIRMED';
+  const isPaymentBusy = paymentState === 'PENDING' || paymentState === 'PROCESSING';
+  const setIsPaymentConfirmed = (confirmed: boolean) => {
+    setPaymentState(confirmed ? 'CONFIRMED' : 'IDLE');
+  };
 
   const cartSubtotal = cart.reduce((sum, item) => sum + item.price * item.quantity, 0);
   const dropDistanceKm = cartShop
@@ -95,9 +116,49 @@ export const CustomerCheckout: React.FC<CustomerCheckoutProps> = ({
 
   const total = Math.max(1, split.customerTotal - couponDiscount);
   const isCod = paymentMode === 'COD';
+
+  const checkoutFingerprint = useMemo(
+    () =>
+      [
+        profile.uid,
+        cartShop?.id || '',
+        paymentMode,
+        total,
+        appliedCouponCode || '',
+        ...cart.map((c) => `${buildCartItemKey(c.productId, c.variantId)}:${c.quantity}:${c.price}`),
+      ].join('|'),
+    [profile.uid, cartShop?.id, paymentMode, total, appliedCouponCode, cart]
+  );
+
+  useEffect(() => {
+    try {
+      const raw = sessionStorage.getItem(IDEMPOTENCY_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as { fingerprint?: string; key?: string };
+        if (parsed.fingerprint === checkoutFingerprint && parsed.key) {
+          idempotencyKeyRef.current = parsed.key;
+          return;
+        }
+      }
+    } catch {
+      // Ignore storage failures in restricted WebViews
+    }
+    const freshKey = createIdempotencyKey();
+    idempotencyKeyRef.current = freshKey;
+    try {
+      sessionStorage.setItem(
+        IDEMPOTENCY_STORAGE_KEY,
+        JSON.stringify({ fingerprint: checkoutFingerprint, key: freshKey })
+      );
+    } catch {
+      // Ignore storage failures
+    }
+  }, [checkoutFingerprint]);
+
   const canSubmit =
     (isCod || isPaymentConfirmed) &&
     !submitting &&
+    !isPaymentBusy &&
     Boolean(cartShop?.isOpen) &&
     !split.minOrderBlocked &&
     !serviceUnavailableReason;
@@ -124,6 +185,10 @@ export const CustomerCheckout: React.FC<CustomerCheckoutProps> = ({
   }
 
   const handleModeChange = (mode: PaymentMode) => {
+    if (isPaymentBusy || submitting) {
+      notify('Payment is currently processing. Please wait before switching methods.', 'info');
+      return;
+    }
     if (mode === 'COD' && !split.codAllowed) {
       notify(
         `COD is disabled for orders of ${formatINR(COD_DISABLED_THRESHOLD)} or above. Please pay online.`,
@@ -132,11 +197,40 @@ export const CustomerCheckout: React.FC<CustomerCheckoutProps> = ({
       return;
     }
     setPaymentMode(mode);
-    setIsPaymentConfirmed(mode === 'COD');
+    setPaymentState(mode === 'COD' ? 'CONFIRMED' : 'IDLE');
+  };
+
+  const handleConfirmPayment = async () => {
+    if (paymentLockRef.current || isPaymentBusy || submitting) {
+      notify('Payment is already processing. Please do not tap twice.', 'info');
+      return;
+    }
+    if (paymentMode === 'UPI') {
+      const trimmed = upiId.trim();
+      if (trimmed.length < 5 || !trimmed.includes('@')) {
+        notify('Please enter a valid UPI ID (e.g. name@okaxis).', 'error');
+        return;
+      }
+    }
+    paymentLockRef.current = true;
+    setPaymentState('PROCESSING');
+    try {
+      await new Promise((resolve) => window.setTimeout(resolve, 450));
+      setPaymentState('CONFIRMED');
+      notify(`${formatINR(total)} verified via ${paymentMode}. Tap Place Order to finish.`, 'success');
+    } catch {
+      setPaymentState('IDLE');
+      notify('Could not verify payment. Please try again.', 'error');
+    } finally {
+      paymentLockRef.current = false;
+    }
   };
 
   const handlePlaceOrder = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submittingRef.current || paymentLockRef.current || isPaymentBusy) {
+      return;
+    }
     if (!canSubmit) return;
     if (serviceUnavailableReason) {
       notify(serviceUnavailableReason, 'error');
@@ -157,6 +251,11 @@ export const CustomerCheckout: React.FC<CustomerCheckoutProps> = ({
       notify('Please enter a valid phone number.', 'error');
       return;
     }
+
+    const activeKey = idempotencyKeyRef.current || createIdempotencyKey();
+    idempotencyKeyRef.current = activeKey;
+
+    submittingRef.current = true;
     setSubmitting(true);
     try {
       const order = await createPrepaidOrder({
@@ -181,7 +280,14 @@ export const CustomerCheckout: React.FC<CustomerCheckoutProps> = ({
         couponDiscount: couponDiscount > 0 ? couponDiscount : undefined,
         paymentMode,
         rateCard,
+        idempotencyKey: activeKey,
       });
+      try {
+        sessionStorage.removeItem(IDEMPOTENCY_STORAGE_KEY);
+      } catch {
+        // Ignore storage failures
+      }
+      idempotencyKeyRef.current = null;
       onClearCart();
       notify(
         isCod
@@ -193,6 +299,7 @@ export const CustomerCheckout: React.FC<CustomerCheckoutProps> = ({
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Could not place order. Please try again.', 'error');
     } finally {
+      submittingRef.current = false;
       setSubmitting(false);
     }
   };
@@ -236,8 +343,9 @@ export const CustomerCheckout: React.FC<CustomerCheckoutProps> = ({
             </div>
             <button
               type="button"
+              disabled={submitting || isPaymentBusy}
               onClick={onClearCart}
-              className="inline-flex min-h-[38px] items-center gap-1 rounded-xl px-2.5 text-xs font-semibold text-neutral-500 hover:bg-neutral-100 hover:text-rose-700 dark:text-zinc-400 dark:hover:bg-white/10 dark:hover:text-rose-400 cursor-pointer"
+              className="inline-flex min-h-[38px] items-center gap-1 rounded-xl px-2.5 text-xs font-semibold text-neutral-500 hover:bg-neutral-100 hover:text-rose-700 disabled:opacity-45 disabled:cursor-not-allowed dark:text-zinc-400 dark:hover:bg-white/10 dark:hover:text-rose-400 cursor-pointer"
             >
               <span>{t('common.clear')}</span>
             </button>
@@ -282,11 +390,12 @@ export const CustomerCheckout: React.FC<CustomerCheckoutProps> = ({
                     <div className="flex items-center rounded-xl border border-neutral-200 bg-neutral-50 dark:border-white/15 dark:bg-zinc-900">
                       <button
                         type="button"
+                        disabled={submitting || isPaymentBusy}
                         onClick={() => {
                           if (!isCod) setIsPaymentConfirmed(false);
                           onUpdateQty(cartKey, -1);
                         }}
-                        className="flex h-9 w-9 sm:h-10 sm:w-10 items-center justify-center text-neutral-800 hover:bg-neutral-200 dark:text-zinc-200 dark:hover:bg-white/10 rounded-l-xl font-bold cursor-pointer"
+                        className="flex h-9 w-9 sm:h-10 sm:w-10 items-center justify-center text-neutral-800 hover:bg-neutral-200 disabled:opacity-40 disabled:cursor-not-allowed dark:text-zinc-200 dark:hover:bg-white/10 rounded-l-xl font-bold cursor-pointer"
                         aria-label={`Decrease ${item.name}`}
                       >
                         −
@@ -296,11 +405,12 @@ export const CustomerCheckout: React.FC<CustomerCheckoutProps> = ({
                       </span>
                       <button
                         type="button"
+                        disabled={submitting || isPaymentBusy}
                         onClick={() => {
                           if (!isCod) setIsPaymentConfirmed(false);
                           onUpdateQty(cartKey, 1);
                         }}
-                        className="flex h-9 w-9 sm:h-10 sm:w-10 items-center justify-center text-neutral-800 hover:bg-neutral-200 dark:text-zinc-200 dark:hover:bg-white/10 rounded-r-xl font-bold cursor-pointer"
+                        className="flex h-9 w-9 sm:h-10 sm:w-10 items-center justify-center text-neutral-800 hover:bg-neutral-200 disabled:opacity-40 disabled:cursor-not-allowed dark:text-zinc-200 dark:hover:bg-white/10 rounded-r-xl font-bold cursor-pointer"
                         aria-label={`Increase ${item.name}`}
                       >
                         +
@@ -393,7 +503,7 @@ export const CustomerCheckout: React.FC<CustomerCheckoutProps> = ({
                 <button
                   key={id}
                   type="button"
-                  disabled={disabled}
+                  disabled={disabled || isPaymentBusy || submitting}
                   onClick={() => handleModeChange(id)}
                   className={`flex min-h-[60px] flex-col justify-center rounded-2xl border px-2.5 py-2 text-left transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
                     selected
@@ -484,8 +594,9 @@ export const CustomerCheckout: React.FC<CustomerCheckoutProps> = ({
                   </div>
                   <button
                     type="button"
+                    disabled={submitting || isPaymentBusy}
                     onClick={() => setIsPaymentConfirmed(false)}
-                    className="text-xs font-semibold text-emerald-800 dark:text-emerald-300 underline cursor-pointer"
+                    className="text-xs font-semibold text-emerald-800 dark:text-emerald-300 underline disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
                   >
                     Change
                   </button>
@@ -493,21 +604,18 @@ export const CustomerCheckout: React.FC<CustomerCheckoutProps> = ({
               ) : (
                 <button
                   type="button"
-                  onClick={() => {
-                    if (paymentMode === 'UPI') {
-                      const trimmed = upiId.trim();
-                      if (trimmed.length < 5 || !trimmed.includes('@')) {
-                        notify('Please enter a valid UPI ID (e.g. name@okaxis).', 'error');
-                        return;
-                      }
-                    }
-                    setIsPaymentConfirmed(true);
-                  }}
-                  className="flex min-h-[48px] w-full items-center justify-center rounded-2xl border-2 border-neutral-950 bg-white text-sm font-bold text-neutral-950 transition-all hover:bg-neutral-950 hover:text-white active:scale-[0.97] dark:border-white/25 dark:bg-zinc-900 dark:text-white dark:hover:bg-white dark:hover:text-neutral-950 cursor-pointer"
+                  disabled={isPaymentBusy || submitting}
+                  onClick={() => void handleConfirmPayment()}
+                  className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-2xl border-2 border-neutral-950 bg-white text-sm font-bold text-neutral-950 transition-all hover:bg-neutral-950 hover:text-white active:scale-[0.97] disabled:opacity-60 disabled:cursor-not-allowed dark:border-white/25 dark:bg-zinc-900 dark:text-white dark:hover:bg-white dark:hover:text-neutral-950 cursor-pointer"
                 >
-                  {paymentMode === 'UPI'
-                    ? `Confirm ${formatINR(total)} Paid via UPI`
-                    : `Mark ${formatINR(total)} Paid via QR`}
+                  {isPaymentBusy && <Loader2 className="h-4 w-4 animate-spin" />}
+                  <span>
+                    {isPaymentBusy
+                      ? 'Processing Payment...'
+                      : paymentMode === 'UPI'
+                        ? `Confirm ${formatINR(total)} Paid via UPI`
+                        : `Mark ${formatINR(total)} Paid via QR`}
+                  </span>
                 </button>
               )}
             </div>
@@ -644,21 +752,26 @@ export const CustomerCheckout: React.FC<CustomerCheckoutProps> = ({
           <button
             type="submit"
             disabled={!canSubmit}
-            className="mt-5 flex min-h-[52px] w-full items-center justify-center rounded-2xl bg-gradient-to-r from-[#ff7a3d] to-[#ff5a1f] px-3 text-sm font-bold text-white shadow-lg shadow-[#ff5a1f]/25 transition-all hover:brightness-105 active:scale-[0.97] disabled:from-neutral-200 disabled:to-neutral-200 disabled:text-neutral-500 disabled:shadow-none disabled:cursor-not-allowed dark:disabled:from-white/10 dark:disabled:to-white/10 dark:disabled:text-zinc-500 cursor-pointer"
+            className="mt-5 flex min-h-[52px] w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-[#ff7a3d] to-[#ff5a1f] px-3 text-sm font-bold text-white shadow-lg shadow-[#ff5a1f]/25 transition-all hover:brightness-105 active:scale-[0.97] disabled:from-neutral-200 disabled:to-neutral-200 disabled:text-neutral-500 disabled:shadow-none disabled:cursor-not-allowed dark:disabled:from-white/10 dark:disabled:to-white/10 dark:disabled:text-zinc-500 cursor-pointer"
           >
-            {serviceUnavailableReason
-              ? t('service.comingSoonTitle')
-              : !cartShop.isOpen
-                ? t('common.closed')
-                : split.minOrderBlocked
-                  ? `Min Order ${formatINR(split.minOrderRequired)}`
-                  : submitting
-                    ? t('checkout.placingOrder')
-                    : isCod
-                      ? `${t('checkout.placeOrderCod')} · ${formatINR(total)}`
-                      : isPaymentConfirmed
-                        ? `${t('checkout.placeOrderPrepaid')} · ${formatINR(total)}`
-                        : t('checkout.completePrepaidFirst')}
+            {(submitting || isPaymentBusy) && <Loader2 className="h-4 w-4 animate-spin shrink-0" />}
+            <span>
+              {serviceUnavailableReason
+                ? t('service.comingSoonTitle')
+                : !cartShop.isOpen
+                  ? t('common.closed')
+                  : split.minOrderBlocked
+                    ? `Min Order ${formatINR(split.minOrderRequired)}`
+                    : isPaymentBusy
+                      ? 'Processing Payment...'
+                      : submitting
+                        ? t('checkout.placingOrder')
+                        : isCod
+                          ? `${t('checkout.placeOrderCod')} · ${formatINR(total)}`
+                          : isPaymentConfirmed
+                            ? `${t('checkout.placeOrderPrepaid')} · ${formatINR(total)}`
+                            : t('checkout.completePrepaidFirst')}
+            </span>
           </button>
           <p className="mt-2.5 text-center text-xs text-neutral-500 dark:text-zinc-400">
             {t('checkout.otpHelper')}

@@ -202,6 +202,7 @@ export interface OrderDoc {
   pickupDistanceKm?: number;
   paymentMode: PaymentMode;
   paymentStatus: 'PAID' | 'COD_PENDING';
+  idempotencyKey?: string;
   status: OrderStatus;
   prepTimeMinutes?: number;
   pickupOtp: string;

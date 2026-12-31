@@ -1380,6 +1380,8 @@ export function subscribeAllOrdersAdmin(
   );
 }
 
+const inFlightOrderKeys = new Set<string>();
+
 export async function createPrepaidOrder(input: {
   shop: ShopDoc;
   customerUid: string;
@@ -1394,9 +1396,19 @@ export async function createPrepaidOrder(input: {
   couponDiscount?: number;
   paymentMode: PaymentMode;
   rateCard: RateCardConfig;
+  idempotencyKey?: string;
 }): Promise<OrderDoc> {
-  const id = generateDocId('ord');
+  const sanitizedKey = (input.idempotencyKey || '')
+    .trim()
+    .replace(/[^a-zA-Z0-9_-]/g, '')
+    .slice(0, 80);
+  const id = sanitizedKey ? `ord_${sanitizedKey}` : generateDocId('ord');
   const path = `orders/${id}`;
+
+  if (sanitizedKey && inFlightOrderKeys.has(sanitizedKey)) {
+    throw new Error('Your order is already being processed. Please wait a moment.');
+  }
+
   const cleanItems = input.items.slice(0, 30).map((it) => ({
     productId: clampStr(it.productId, 128),
     name: clampStr(it.name, 120),
@@ -1463,6 +1475,7 @@ export async function createPrepaidOrder(input: {
 
   const payload = {
     id,
+    ...(sanitizedKey ? { idempotencyKey: sanitizedKey } : {}),
     orderNumber,
     shopId: input.shop.id,
     shopOwnerUid: input.shop.ownerUid,
@@ -1515,8 +1528,24 @@ export async function createPrepaidOrder(input: {
     updatedAt: serverTimestamp(),
   };
 
+  if (sanitizedKey) inFlightOrderKeys.add(sanitizedKey);
   try {
-    await setDoc(doc(db, 'orders', id), payload);
+    const orderRef = doc(db, 'orders', id);
+    if (sanitizedKey) {
+      const existingOrder = await runTransaction(db, async (tx) => {
+        const snap = await tx.get(orderRef);
+        if (snap.exists()) {
+          return snap.data() as OrderDoc;
+        }
+        tx.set(orderRef, payload);
+        return null;
+      });
+      if (existingOrder) {
+        return existingOrder;
+      }
+    } else {
+      await setDoc(orderRef, payload);
+    }
     return {
       ...payload,
       createdAt: null,
@@ -1524,6 +1553,8 @@ export async function createPrepaidOrder(input: {
     };
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
+  } finally {
+    if (sanitizedKey) inFlightOrderKeys.delete(sanitizedKey);
   }
 }
 
