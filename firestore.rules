@@ -3,13 +3,12 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
 
-    // Global Safety Net (Default Deny)
     match /{document=**} {
       allow read, write: if false;
     }
 
     // ------------------------------------------------------------------
-    // Shared Security Primitives
+    // Auth & Utility Helpers
     // ------------------------------------------------------------------
     function isSignedIn() {
       return request.auth != null;
@@ -36,1003 +35,345 @@ service cloud.firestore {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
-    function incoming() {
-      return request.resource.data;
-    }
-
-    function existing() {
-      return resource.data;
-    }
-
-    function isOptString(data, key, maxLen) {
-      return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
-    }
-
-    function isOptNumber(data, key, minVal, maxVal) {
-      return !(key in data) || (data[key] is number && data[key] >= minVal && data[key] <= maxVal);
-    }
-
-    function isOptBool(data, key) {
-      return !(key in data) || data[key] is bool;
-    }
-
-    function isValidCoord(lat, lng) {
-      return lat is number && lat >= -90 && lat <= 90 &&
-        lng is number && lng >= -180 && lng <= 180;
-    }
-
-    function isOptImage(data, key, maxLen) {
-      return !(key in data) || (
-        data[key] is string &&
-        data[key].size() <= maxLen && (
-          data[key] == '' ||
-          data[key].matches('^/src/assets/.*') ||
-          data[key].matches('^https?://.*') ||
-          data[key].matches('^data:image/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$')
-        )
-      );
-    }
-
-    function isValidCategory(cat) {
-      return cat in ['Kirana', 'Garments', 'Handloom', 'General Store', 'Food', 'Medical'];
-    }
-
-    function isValidMainShopCategory(cat) {
-      return cat in [
-        'Kirana & Daily Needs',
-        'Vegetables & Fruits',
-        'Snacks & Drinks',
-        'Bakery & Sweets',
-        'Garments & Handloom',
-        'Medical & Pharmacy',
-        'Beauty & Personal Care',
-        'Household Essentials',
-      ];
-    }
-
     function isApprovedRider(uid) {
       return exists(/databases/$(database)/documents/riders/$(uid)) &&
         get(/databases/$(database)/documents/riders/$(uid)).data.approvalStatus == 'APPROVED';
     }
 
-    function isAssignedRider(data, uid) {
-      return 'riderId' in data && data.riderId == uid;
+    function isAssignedRider() {
+      return resource.data.get('riderId', '') == request.auth.uid;
     }
 
-    // ------------------------------------------------------------------
-    // Entity Validation Blueprints (Anti-Update-Gap)
-    // ------------------------------------------------------------------
-    function isValidRateCard(data) {
-      return data.keys().hasAll(['BASE_PAY', 'BASE_DISTANCE_KM', 'PER_KM_RATE', 'RETURN_PER_KM_RATE', 'updatedAt']) &&
-        data.keys().hasOnly(['BASE_PAY', 'BASE_DISTANCE_KM', 'PER_KM_RATE', 'RETURN_PER_KM_RATE', 'updatedAt']) &&
-        data.BASE_PAY is number && data.BASE_PAY >= 0 && data.BASE_PAY <= 1000 &&
-        data.BASE_DISTANCE_KM is number && data.BASE_DISTANCE_KM >= 0 && data.BASE_DISTANCE_KM <= 50 &&
-        data.PER_KM_RATE is number && data.PER_KM_RATE >= 0 && data.PER_KM_RATE <= 500 &&
-        data.RETURN_PER_KM_RATE is number && data.RETURN_PER_KM_RATE >= 0 && data.RETURN_PER_KM_RATE <= 500 &&
-        data.updatedAt is timestamp;
+    function isOptCustomerIdCode(d) {
+      return !('idCode' in d) || (d.idCode is string && d.idCode.matches('^DG-C-[0-9]{4,10}$'));
     }
 
-    function isValidCommissionEntry(entry) {
-      return entry is map &&
-        entry.keys().hasAll(['pct', 'cap']) &&
-        entry.keys().hasOnly(['pct', 'cap']) &&
-        entry.pct is number && entry.pct >= 0 && entry.pct <= 50 &&
-        entry.cap is number && entry.cap >= 0 && entry.cap <= 5000;
+    function isOptShopIdCode(d) {
+      return !('idCode' in d) || (d.idCode is string && d.idCode.matches('^DG-S-[0-9]{4,10}$'));
     }
 
-    function isValidMasterRateCard(data) {
-      return data.keys().hasAll([
-          'deliveryTier1MaxKm', 'deliveryTier1Fee', 'deliveryTier2MaxKm', 'deliveryTier2Fee',
-          'deliveryExtraPerKm', 'minOrderAbove5Km', 'riderTier1Pay', 'riderTier2Pay',
-          'riderExtraPerKm', 'returnPerKmRate', 'pickupBonusFreeKm', 'pickupBonusPerKm',
-          'pickupBonusMax', 'pickupMaxAssignKm', 'rainSurgeEnabled', 'rainSurgeAmount',
-          'commissions', 'BASE_PAY', 'BASE_DISTANCE_KM', 'PER_KM_RATE', 'RETURN_PER_KM_RATE', 'updatedAt'
-        ]) &&
-        data.keys().hasOnly([
-          'deliveryTier1MaxKm', 'deliveryTier1Fee', 'deliveryTier2MaxKm', 'deliveryTier2Fee',
-          'deliveryExtraPerKm', 'minOrderAbove5Km', 'riderTier1Pay', 'riderTier2Pay',
-          'riderExtraPerKm', 'returnPerKmRate', 'pickupBonusFreeKm', 'pickupBonusPerKm',
-          'pickupBonusMax', 'pickupMaxAssignKm', 'rainSurgeEnabled', 'rainSurgeAmount',
-          'commissions', 'BASE_PAY', 'BASE_DISTANCE_KM', 'PER_KM_RATE', 'RETURN_PER_KM_RATE', 'updatedAt'
-        ]) &&
-        data.deliveryTier1MaxKm is number && data.deliveryTier1MaxKm >= 0.5 && data.deliveryTier1MaxKm <= 25 &&
-        data.deliveryTier1Fee is number && data.deliveryTier1Fee >= 0 && data.deliveryTier1Fee <= 1000 &&
-        data.deliveryTier2MaxKm is number && data.deliveryTier2MaxKm >= data.deliveryTier1MaxKm && data.deliveryTier2MaxKm <= 50 &&
-        data.deliveryTier2Fee is number && data.deliveryTier2Fee >= 0 && data.deliveryTier2Fee <= 1000 &&
-        data.deliveryExtraPerKm is number && data.deliveryExtraPerKm >= 0 && data.deliveryExtraPerKm <= 500 &&
-        data.minOrderAbove5Km is number && data.minOrderAbove5Km >= 0 && data.minOrderAbove5Km <= 50000 &&
-        data.riderTier1Pay is number && data.riderTier1Pay >= 0 && data.riderTier1Pay <= 1000 &&
-        data.riderTier2Pay is number && data.riderTier2Pay >= 0 && data.riderTier2Pay <= 1000 &&
-        data.riderExtraPerKm is number && data.riderExtraPerKm >= 0 && data.riderExtraPerKm <= 500 &&
-        data.returnPerKmRate is number && data.returnPerKmRate >= 0 && data.returnPerKmRate <= 500 &&
-        data.pickupBonusFreeKm is number && data.pickupBonusFreeKm >= 0 && data.pickupBonusFreeKm <= 10 &&
-        data.pickupBonusPerKm is number && data.pickupBonusPerKm >= 0 && data.pickupBonusPerKm <= 100 &&
-        data.pickupBonusMax is number && data.pickupBonusMax >= 0 && data.pickupBonusMax <= 200 &&
-        data.pickupMaxAssignKm is number && data.pickupMaxAssignKm >= 0.5 && data.pickupMaxAssignKm <= 25 &&
-        data.rainSurgeEnabled is bool &&
-        data.rainSurgeAmount is number && data.rainSurgeAmount >= 0 && data.rainSurgeAmount <= 200 &&
-        data.commissions is map &&
-        data.commissions.keys().hasAll(['Kirana', 'Medical', 'Food', 'Garments', 'Handloom', 'General Store']) &&
-        data.commissions.keys().hasOnly(['Kirana', 'Medical', 'Food', 'Garments', 'Handloom', 'General Store']) &&
-        isValidCommissionEntry(data.commissions.Kirana) &&
-        isValidCommissionEntry(data.commissions.Medical) &&
-        isValidCommissionEntry(data.commissions.Food) &&
-        isValidCommissionEntry(data.commissions.Garments) &&
-        isValidCommissionEntry(data.commissions.Handloom) &&
-        isValidCommissionEntry(data.commissions['General Store']) &&
-        data.BASE_PAY is number && data.BASE_PAY >= 0 && data.BASE_PAY <= 1000 &&
-        data.BASE_DISTANCE_KM is number && data.BASE_DISTANCE_KM >= 0 && data.BASE_DISTANCE_KM <= 50 &&
-        data.PER_KM_RATE is number && data.PER_KM_RATE >= 0 && data.PER_KM_RATE <= 500 &&
-        data.RETURN_PER_KM_RATE is number && data.RETURN_PER_KM_RATE >= 0 && data.RETURN_PER_KM_RATE <= 500 &&
-        data.updatedAt is timestamp;
+    function isOptRiderIdCode(d) {
+      return !('idCode' in d) || (d.idCode is string && d.idCode.matches('^DG-R-[0-9]{4,10}$'));
     }
 
-    function isValidCashDeposit(data, depositId) {
-      return data.keys().hasAll(['id', 'riderId', 'riderName', 'amount', 'utr', 'upiId', 'status', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['id', 'riderId', 'riderName', 'amount', 'utr', 'upiId', 'status', 'note', 'createdAt', 'updatedAt']) &&
-        isValidId(data.id) && data.id == depositId &&
-        isValidId(data.riderId) &&
-        data.riderName is string && data.riderName.size() >= 1 && data.riderName.size() <= 100 &&
-        data.amount is number && data.amount >= 1 && data.amount <= 100000 &&
-        data.utr is string && data.utr.matches('^[0-9]{12}$') &&
-        data.upiId is string && data.upiId.size() >= 3 && data.upiId.size() <= 100 &&
-        data.status in ['PENDING', 'APPROVED', 'REJECTED'] &&
-        isOptString(data, 'note', 200) &&
-        data.createdAt is timestamp &&
-        data.updatedAt is timestamp;
+    function validLoc(d) {
+      return (!('state' in d) || (d.state is string && d.state.size() <= 80)) &&
+        (!('district' in d) || (d.district is string && d.district.size() <= 80)) &&
+        (!('city' in d) || (d.city is string && d.city.size() <= 80)) &&
+        (!('village' in d) || (d.village is string && d.village.size() <= 80));
     }
 
-    function isValidAppReleaseEntry(entry) {
-      return entry is map &&
-        entry.keys().hasAll(['versionName', 'versionCode', 'apkUrl', 'notes', 'forceUpdate']) &&
-        entry.keys().hasOnly(['versionName', 'versionCode', 'apkUrl', 'notes', 'forceUpdate']) &&
-        entry.versionName is string && entry.versionName.size() >= 1 && entry.versionName.size() <= 32 &&
-        entry.versionCode is number && entry.versionCode >= 1 && entry.versionCode <= 100000 &&
-        entry.apkUrl is string && entry.apkUrl.size() <= 500 &&
-          (entry.apkUrl == '' || entry.apkUrl.matches('^https://.*')) &&
-        entry.notes is string && entry.notes.size() <= 600 &&
-        entry.forceUpdate is bool;
-    }
-
-    function isValidAppReleases(data) {
-      return data.keys().hasAll(['customer', 'shopkeeper', 'rider', 'admin', 'updatedAt']) &&
-        data.keys().hasOnly(['customer', 'shopkeeper', 'rider', 'admin', 'updatedAt']) &&
-        isValidAppReleaseEntry(data.customer) &&
-        isValidAppReleaseEntry(data.shopkeeper) &&
-        isValidAppReleaseEntry(data.rider) &&
-        isValidAppReleaseEntry(data.admin) &&
-        data.updatedAt is timestamp;
-    }
-
-    function isValidCustomer(data, docUid) {
-      return data.keys().hasAll(['uid', 'name', 'phone', 'address', 'lat', 'lng', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['uid', 'name', 'email', 'phone', 'photoUrl', 'address', 'landmark', 'state', 'city', 'lat', 'lng', 'createdAt', 'updatedAt']) &&
-        isValidId(data.uid) && data.uid == docUid &&
-        data.name is string && data.name.size() >= 1 && data.name.size() <= 100 &&
-        isOptString(data, 'email', 160) &&
-        data.phone is string && data.phone.size() >= 6 && data.phone.size() <= 24 &&
-        isOptImage(data, 'photoUrl', 100000) &&
-        data.address is string && data.address.size() >= 3 && data.address.size() <= 300 &&
-        isOptString(data, 'landmark', 160) &&
-        isOptString(data, 'state', 80) &&
-        isOptString(data, 'city', 80) &&
-        isValidCoord(data.lat, data.lng) &&
-        data.createdAt is timestamp &&
-        data.updatedAt is timestamp;
-    }
-
-    function isValidShop(data, shopId) {
-      return data.keys().hasAll(['id', 'ownerUid', 'name', 'category', 'address', 'lat', 'lng', 'upiId', 'isOpen', 'approvalStatus', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly([
-          'id', 'ownerUid', 'name', 'category', 'shopCategory', 'address', 'landmark', 'state', 'city', 'lat', 'lng', 'image',
-          'upiId', 'etaMinutes', 'rating', 'reviewCount', 'isOpen', 'isPromoted', 'isFeatured', 'subscriptionActive', 'approvalStatus',
-          'storeSalePercent', 'storeSaleActive', 'offersDisabledByAdmin',
-          'createdAt', 'updatedAt'
-        ]) &&
-        isValidId(data.id) && data.id == shopId &&
-        isValidId(data.ownerUid) &&
-        data.name is string && data.name.size() >= 2 && data.name.size() <= 120 &&
-        isValidCategory(data.category) &&
-        (!('shopCategory' in data) || isValidMainShopCategory(data.shopCategory)) &&
-        data.address is string && data.address.size() >= 3 && data.address.size() <= 260 &&
-        isOptString(data, 'landmark', 160) &&
-        isOptString(data, 'state', 80) &&
-        isOptString(data, 'city', 80) &&
-        isValidCoord(data.lat, data.lng) &&
-        isOptImage(data, 'image', 100000) &&
-        data.upiId is string && data.upiId.size() >= 3 && data.upiId.size() <= 100 &&
-        isOptString(data, 'etaMinutes', 40) &&
-        isOptNumber(data, 'rating', 0, 5) &&
-        isOptNumber(data, 'reviewCount', 0, 1000000) &&
-        data.isOpen is bool &&
-        isOptBool(data, 'isPromoted') &&
-        isOptBool(data, 'isFeatured') &&
-        isOptBool(data, 'subscriptionActive') &&
-        data.approvalStatus in ['PENDING_KYC', 'APPROVED', 'PAUSED', 'REJECTED'] &&
-        isOptNumber(data, 'storeSalePercent', 0, 100) &&
-        isOptBool(data, 'storeSaleActive') &&
-        isOptBool(data, 'offersDisabledByAdmin') &&
-        data.createdAt is timestamp &&
-        data.updatedAt is timestamp;
-    }
-
-    function isValidShopKyc(data, shopId) {
-      return data.keys().hasAll(['ownerUid', 'ownerName', 'phone', 'shopNumber', 'cardType', 'cardNumber', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly([
-          'ownerUid', 'ownerName', 'email', 'phone', 'shopNumber', 'cardType', 'cardNumber',
-          'cardImageUrl', 'profilePhotoUrl', 'bannerPhotoUrl',
-          'aadhaarNumber', 'aadhaarPhotoUrl', 'panNumber', 'panPhotoUrl',
-          'shopLicenseNumber', 'shopLicensePhotoUrl',
-          'drugLicenseNumber', 'drugLicensePhotoUrl',
-          'fssaiNumber', 'fssaiPhotoUrl',
-          'createdAt', 'updatedAt'
-        ]) &&
-        isValidId(data.ownerUid) && data.ownerUid == shopId &&
-        data.ownerName is string && data.ownerName.size() >= 2 && data.ownerName.size() <= 100 &&
-        isOptString(data, 'email', 160) &&
-        data.phone is string && data.phone.size() >= 6 && data.phone.size() <= 24 &&
-        data.shopNumber is string && data.shopNumber.size() >= 1 && data.shopNumber.size() <= 40 &&
-        data.cardType is string && data.cardType.size() >= 2 && data.cardType.size() <= 60 &&
-        data.cardNumber is string && data.cardNumber.size() >= 4 && data.cardNumber.size() <= 60 &&
-        isOptImage(data, 'cardImageUrl', 90000) &&
-        isOptImage(data, 'profilePhotoUrl', 90000) &&
-        isOptImage(data, 'bannerPhotoUrl', 100000) &&
-        isOptString(data, 'aadhaarNumber', 32) &&
-        isOptImage(data, 'aadhaarPhotoUrl', 90000) &&
-        isOptString(data, 'panNumber', 24) &&
-        isOptImage(data, 'panPhotoUrl', 90000) &&
-        isOptString(data, 'shopLicenseNumber', 60) &&
-        isOptImage(data, 'shopLicensePhotoUrl', 90000) &&
-        isOptString(data, 'drugLicenseNumber', 60) &&
-        isOptImage(data, 'drugLicensePhotoUrl', 90000) &&
-        isOptString(data, 'fssaiNumber', 60) &&
-        isOptImage(data, 'fssaiPhotoUrl', 90000) &&
-        data.createdAt is timestamp &&
-        data.updatedAt is timestamp;
-    }
-
-    function isValidProduct(data, productId) {
-      return data.keys().hasAll(['id', 'shopId', 'ownerUid', 'name', 'price', 'unit', 'inStock', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly([
-          'id', 'shopId', 'ownerUid', 'name', 'description', 'price', 'mrp', 'offerDisabledByAdmin',
-          'unit', 'inStock', 'isPopular', 'veg',
-          'shopCategory', 'subCategory', 'childCategory', 'color', 'requiresRx', 'isEggless', 'imageUrl', 'variants',
-          'createdAt', 'updatedAt'
-        ]) &&
-        isValidId(data.id) && data.id == productId &&
-        isValidId(data.shopId) &&
-        isValidId(data.ownerUid) &&
-        data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
-        isOptString(data, 'description', 300) &&
-        data.price is number && data.price > 0 && data.price <= 500000 &&
-        isOptNumber(data, 'mrp', 0, 500000) &&
-        isOptBool(data, 'offerDisabledByAdmin') &&
-        data.unit is string && data.unit.size() >= 1 && data.unit.size() <= 40 &&
-        data.inStock is bool &&
-        isOptBool(data, 'isPopular') &&
-        isOptBool(data, 'veg') &&
-        (!('shopCategory' in data) || isValidMainShopCategory(data.shopCategory)) &&
-        isOptString(data, 'subCategory', 80) &&
-        isOptString(data, 'childCategory', 80) &&
-        isOptString(data, 'color', 32) &&
-        isOptBool(data, 'requiresRx') &&
-        isOptBool(data, 'isEggless') &&
-        isOptImage(data, 'imageUrl', 90000) &&
-        (!('variants' in data) || (data.variants is list && data.variants.size() <= 15)) &&
-        data.createdAt is timestamp &&
-        data.updatedAt is timestamp;
-    }
-
-    function isValidSupportTicket(data, ticketId) {
-      return data.keys().hasAll([
-          'id', 'orderId', 'orderNumber', 'customerId', 'customerName',
-          'category', 'message', 'status', 'createdAt', 'updatedAt'
-        ]) &&
-        data.keys().hasOnly([
-          'id', 'orderId', 'orderNumber', 'customerId', 'customerName',
-          'customerPhone', 'shopId', 'shopName', 'category', 'message',
-          'status', 'resolutionNote', 'createdAt', 'updatedAt'
-        ]) &&
-        isValidId(data.id) && data.id == ticketId &&
-        isValidId(data.orderId) &&
-        data.orderNumber is string && data.orderNumber.size() >= 3 && data.orderNumber.size() <= 40 &&
-        isValidId(data.customerId) &&
-        data.customerName is string && data.customerName.size() >= 1 && data.customerName.size() <= 100 &&
-        isOptString(data, 'customerPhone', 24) &&
-        (!('shopId' in data) || isValidId(data.shopId)) &&
-        isOptString(data, 'shopName', 140) &&
-        data.category in ['Late Delivery', 'Missing / Wrong Item', 'Payment / Refund', 'OTP / Handover', 'Other'] &&
-        data.message is string && data.message.size() >= 5 && data.message.size() <= 600 &&
-        data.status in ['OPEN', 'IN_PROGRESS', 'RESOLVED'] &&
-        isOptString(data, 'resolutionNote', 400) &&
-        data.createdAt is timestamp &&
-        data.updatedAt is timestamp;
-    }
-
-    function isValidCoupon(data, couponId) {
-      return data.keys().hasAll([
-          'id', 'code', 'title', 'discountType', 'discountValue',
-          'minOrder', 'maxDiscount', 'active', 'createdAt', 'updatedAt'
-        ]) &&
-        data.keys().hasOnly([
-          'id', 'code', 'title', 'discountType', 'discountValue',
-          'minOrder', 'maxDiscount', 'active', 'category',
-          'usageLimit', 'usedCount', 'expiresAt', 'createdAt', 'updatedAt'
-        ]) &&
-        isValidId(data.id) && data.id == couponId &&
-        data.code is string && data.code.matches('^[A-Z0-9_\\-]{3,32}$') &&
-        data.title is string && data.title.size() >= 1 && data.title.size() <= 100 &&
-        data.discountType in ['FLAT', 'PERCENT'] &&
-        data.discountValue is number && data.discountValue >= 1 && data.discountValue <= 5000 &&
-        data.minOrder is number && data.minOrder >= 0 && data.minOrder <= 50000 &&
-        data.maxDiscount is number && data.maxDiscount >= 0 && data.maxDiscount <= 5000 &&
-        data.active is bool &&
-        (!('category' in data) || data.category == 'All' || isValidCategory(data.category)) &&
-        isOptNumber(data, 'usageLimit', 0, 100000) &&
-        isOptNumber(data, 'usedCount', 0, 100000) &&
-        isOptString(data, 'expiresAt', 32) &&
-        data.createdAt is timestamp &&
-        data.updatedAt is timestamp;
-    }
-
-    function isValidRider(data, riderId) {
-      return data.keys().hasAll(['uid', 'name', 'area', 'vehicle', 'isOnline', 'approvalStatus', 'lat', 'lng', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly([
-          'uid', 'name', 'area', 'state', 'city', 'vehicle', 'photoUrl', 'isOnline', 'approvalStatus', 'rating', 'lat', 'lng',
-          'completedOrdersCount', 'disputesCount', 'pocketBalance', 'maxCashLimit', 'availableCashLimit',
-          'lastPocketOrderId', 'lastDepositWarning', 'createdAt', 'updatedAt'
-        ]) &&
-        isValidId(data.uid) && data.uid == riderId &&
-        data.name is string && data.name.size() >= 2 && data.name.size() <= 100 &&
-        data.area is string && data.area.size() >= 2 && data.area.size() <= 160 &&
-        isOptString(data, 'state', 80) &&
-        isOptString(data, 'city', 80) &&
-        data.vehicle is string && data.vehicle.size() >= 2 && data.vehicle.size() <= 120 &&
-        isOptImage(data, 'photoUrl', 90000) &&
-        data.isOnline is bool &&
-        data.approvalStatus in ['PENDING_KYC', 'APPROVED', 'BLOCKED', 'REJECTED'] &&
-        isOptNumber(data, 'rating', 0, 5) &&
-        isValidCoord(data.lat, data.lng) &&
-        isOptNumber(data, 'completedOrdersCount', 0, 1000000) &&
-        isOptNumber(data, 'disputesCount', 0, 100000) &&
-        isOptNumber(data, 'pocketBalance', -100000, 500000) &&
-        isOptNumber(data, 'maxCashLimit', 0, 5000) &&
-        isOptNumber(data, 'availableCashLimit', -100000, 505000) &&
-        (!('lastPocketOrderId' in data) || isValidId(data.lastPocketOrderId)) &&
-        isOptBool(data, 'lastDepositWarning') &&
-        data.createdAt is timestamp &&
-        data.updatedAt is timestamp;
-    }
-
-    function isValidServiceCity(data, cityKey) {
-      return data.keys().hasAll([
-          'key', 'state', 'city', 'isServiceActive',
-          'totalCustomers', 'approvedShops', 'approvedRiders', 'onlineRiders', 'updatedAt'
-        ]) &&
-        data.keys().hasOnly([
-          'key', 'state', 'city', 'isServiceActive',
-          'totalCustomers', 'approvedShops', 'approvedRiders', 'onlineRiders', 'updatedAt'
-        ]) &&
-        isValidId(data.key) && data.key == cityKey &&
-        data.state is string && data.state.size() >= 1 && data.state.size() <= 80 &&
-        data.city is string && data.city.size() >= 1 && data.city.size() <= 80 &&
-        data.isServiceActive is bool &&
-        data.totalCustomers is number && data.totalCustomers >= 0 && data.totalCustomers <= 10000000 &&
-        data.approvedShops is number && data.approvedShops >= 0 && data.approvedShops <= 1000000 &&
-        data.approvedRiders is number && data.approvedRiders >= 0 && data.approvedRiders <= 1000000 &&
-        data.onlineRiders is number && data.onlineRiders >= 0 && data.onlineRiders <= 1000000 &&
-        data.updatedAt is timestamp;
-    }
-
-    function isValidRiderKyc(data, riderId) {
-      return data.keys().hasAll(['uid', 'fullName', 'phone', 'vehicleNumber', 'licenseNumber', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly([
-          'uid', 'fullName', 'email', 'phone', 'vehicleNumber', 'licenseNumber',
-          'idCardUrl', 'profilePhotoUrl',
-          'aadhaarNumber', 'aadhaarPhotoUrl', 'panNumber', 'panPhotoUrl',
-          'licensePhotoUrl', 'rcNumber', 'rcPhotoUrl',
-          'createdAt', 'updatedAt'
-        ]) &&
-        isValidId(data.uid) && data.uid == riderId &&
-        data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 100 &&
-        isOptString(data, 'email', 160) &&
-        data.phone is string && data.phone.size() >= 6 && data.phone.size() <= 24 &&
-        data.vehicleNumber is string && data.vehicleNumber.size() >= 4 && data.vehicleNumber.size() <= 40 &&
-        data.licenseNumber is string && data.licenseNumber.size() >= 4 && data.licenseNumber.size() <= 60 &&
-        isOptImage(data, 'idCardUrl', 90000) &&
-        isOptImage(data, 'profilePhotoUrl', 90000) &&
-        isOptString(data, 'aadhaarNumber', 32) &&
-        isOptImage(data, 'aadhaarPhotoUrl', 90000) &&
-        isOptString(data, 'panNumber', 24) &&
-        isOptImage(data, 'panPhotoUrl', 90000) &&
-        isOptImage(data, 'licensePhotoUrl', 90000) &&
-        isOptString(data, 'rcNumber', 40) &&
-        isOptImage(data, 'rcPhotoUrl', 90000) &&
-        data.createdAt is timestamp &&
-        data.updatedAt is timestamp;
-    }
-
-    function isValidEarningsBreakdown(data) {
-      return data is map &&
-        data.keys().hasAll(['basePay', 'extraDistanceKm', 'distancePay', 'returnDistanceKm', 'returnPay', 'totalDistanceKm', 'totalEarning', 'durationMinutes']) &&
-        data.keys().hasOnly(['basePay', 'extraDistanceKm', 'distancePay', 'pickupBonus', 'rainSurge', 'returnDistanceKm', 'returnPay', 'totalDistanceKm', 'totalEarning', 'durationMinutes']) &&
-        data.basePay is number && data.basePay >= 0 && data.basePay <= 10000 &&
-        data.extraDistanceKm is number && data.extraDistanceKm >= 0 && data.extraDistanceKm <= 200 &&
-        data.distancePay is number && data.distancePay >= 0 && data.distancePay <= 20000 &&
-        isOptNumber(data, 'pickupBonus', 0, 200) &&
-        isOptNumber(data, 'rainSurge', 0, 200) &&
-        data.returnDistanceKm is number && data.returnDistanceKm >= 0 && data.returnDistanceKm <= 200 &&
-        data.returnPay is number && data.returnPay >= 0 && data.returnPay <= 20000 &&
-        data.totalDistanceKm is number && data.totalDistanceKm >= 0 && data.totalDistanceKm <= 400 &&
-        data.totalEarning is number && data.totalEarning >= 0 && data.totalEarning <= 50000 &&
-        data.durationMinutes is number && data.durationMinutes >= 0 && data.durationMinutes <= 1440;
-    }
-
-    function isValidOrder(data, orderId) {
-      return data.keys().hasAll([
-          'id', 'orderNumber', 'shopId', 'shopOwnerUid', 'shopName', 'shopCategory',
-          'shopAddress', 'shopLat', 'shopLng', 'customerId', 'customerName',
-          'deliveryAddress', 'customerLat', 'customerLng', 'items', 'subtotal',
-          'deliveryFee', 'totalAmount', 'riderEarning', 'distanceKm',
-          'paymentMode', 'paymentStatus', 'status', 'pickupOtp', 'deliveryOtp',
-          'pickupVerified', 'deliveryVerified', 'riderLat', 'riderLng',
-          'routeProgress', 'isLiveTrackingActive', 'timeline', 'createdAt', 'updatedAt'
-        ]) &&
-        data.keys().hasOnly([
-          'id', 'orderNumber', 'shopId', 'shopOwnerUid', 'shopName', 'shopCategory',
-          'shopAddress', 'shopLat', 'shopLng', 'customerId', 'customerName',
-          'customerPhone', 'deliveryAddress', 'customerLat', 'customerLng',
-          'items', 'subtotal', 'shopDiscount', 'platformCommission', 'commissionRatePct',
-          'commissionCap', 'shopPayableAmount', 'deliveryFee', 'riderBaseDeliveryPay',
-          'pickupBonus', 'rainSurge', 'platformFee', 'handlingFee', 'couponCode', 'couponDiscount',
-          'totalAmount', 'riderEarning', 'riderEarningAmount', 'distanceKm', 'pickupDistanceKm',
-          'paymentMode', 'paymentStatus', 'status', 'prepTimeMinutes',
-          'pickupOtp', 'deliveryOtp', 'returnOtp', 'pickupVerified', 'deliveryVerified',
-          'returnVerified', 'riderId', 'riderName', 'riderPhone', 'riderVehicle',
-          'matchedRiderId', 'matchedRiderName', 'matchedRiderDistanceKm',
-          'riderLat', 'riderLng', 'cancelPointLat', 'cancelPointLng', 'cancelProgressPct',
-          'routeProgress', 'isLiveTrackingActive', 'acceptedByRiderAt', 'cancelledAt',
-          'completedAt', 'rejectedReason', 'earningsBreakdown', 'shopPayoutSettled',
-          'riderPayoutSettled', 'timeline', 'createdAt', 'updatedAt'
-        ]) &&
-        isValidId(data.id) && data.id == orderId &&
-        data.orderNumber is string && data.orderNumber.size() >= 3 && data.orderNumber.size() <= 40 &&
-        isValidId(data.shopId) &&
-        isValidId(data.shopOwnerUid) &&
-        data.shopName is string && data.shopName.size() >= 1 && data.shopName.size() <= 140 &&
-        isValidCategory(data.shopCategory) &&
-        data.shopAddress is string && data.shopAddress.size() <= 260 &&
-        isValidCoord(data.shopLat, data.shopLng) &&
-        isValidId(data.customerId) &&
-        data.customerName is string && data.customerName.size() >= 1 && data.customerName.size() <= 100 &&
-        isOptString(data, 'customerPhone', 24) &&
-        data.deliveryAddress is string && data.deliveryAddress.size() >= 3 && data.deliveryAddress.size() <= 300 &&
-        isValidCoord(data.customerLat, data.customerLng) &&
-        data.items is list && data.items.size() >= 1 && data.items.size() <= 30 && data.items[0] is map &&
-        data.subtotal is number && data.subtotal > 0 && data.subtotal <= 500000 &&
-        isOptNumber(data, 'shopDiscount', 0, 500000) &&
-        isOptNumber(data, 'platformCommission', 0, 50000) &&
-        isOptNumber(data, 'commissionRatePct', 0, 50) &&
-        isOptNumber(data, 'commissionCap', 0, 5000) &&
-        isOptNumber(data, 'shopPayableAmount', 0, 500000) &&
-        data.deliveryFee is number && data.deliveryFee >= 0 && data.deliveryFee <= 10000 &&
-        isOptNumber(data, 'riderBaseDeliveryPay', 0, 10000) &&
-        isOptNumber(data, 'pickupBonus', 0, 200) &&
-        isOptNumber(data, 'rainSurge', 0, 200) &&
-        isOptNumber(data, 'platformFee', 0, 500) &&
-        isOptNumber(data, 'handlingFee', 0, 500) &&
-        isOptString(data, 'couponCode', 32) &&
-        isOptNumber(data, 'couponDiscount', 0, 500000) &&
-        data.totalAmount is number && data.totalAmount > 0 && data.totalAmount <= 520000 &&
-        data.riderEarning is number && data.riderEarning >= 0 && data.riderEarning <= 50000 &&
-        isOptNumber(data, 'riderEarningAmount', 0, 50000) &&
-        data.distanceKm is number && data.distanceKm >= 0 && data.distanceKm <= 200 &&
-        isOptNumber(data, 'pickupDistanceKm', 0, 50) &&
-        data.paymentMode in ['UPI', 'QR', 'COD'] &&
-        data.paymentStatus in ['PAID', 'COD_PENDING'] &&
-        data.status in ['PLACED', 'ACCEPTED', 'RIDER_ASSIGNED', 'PICKED_UP', 'DELIVERED', 'REJECTED', 'CANCELLED_BY_CUSTOMER', 'RETURNING_TO_SHOP', 'RETURNED_TO_SHOP'] &&
-        isOptNumber(data, 'prepTimeMinutes', 5, 180) &&
-        data.pickupOtp is string && data.pickupOtp.matches('^[0-9]{4}$') &&
-        data.deliveryOtp is string && data.deliveryOtp.matches('^[0-9]{4}$') &&
-        (!('returnOtp' in data) || (data.returnOtp is string && data.returnOtp.matches('^[0-9]{4}$'))) &&
-        data.pickupVerified is bool &&
-        data.deliveryVerified is bool &&
-        isOptBool(data, 'returnVerified') &&
-        (!('riderId' in data) || isValidId(data.riderId)) &&
-        isOptString(data, 'riderName', 100) &&
-        isOptString(data, 'riderPhone', 24) &&
-        isOptString(data, 'riderVehicle', 120) &&
-        (!('matchedRiderId' in data) || isValidId(data.matchedRiderId)) &&
-        isOptString(data, 'matchedRiderName', 100) &&
-        isOptNumber(data, 'matchedRiderDistanceKm', 0, 200) &&
-        isValidCoord(data.riderLat, data.riderLng) &&
-        isOptNumber(data, 'cancelPointLat', -90, 90) &&
-        isOptNumber(data, 'cancelPointLng', -180, 180) &&
-        isOptNumber(data, 'cancelProgressPct', 0, 100) &&
-        data.routeProgress is number && data.routeProgress >= 0 && data.routeProgress <= 100 &&
-        data.isLiveTrackingActive is bool &&
-        isOptString(data, 'acceptedByRiderAt', 64) &&
-        isOptString(data, 'cancelledAt', 64) &&
-        isOptString(data, 'completedAt', 64) &&
-        isOptString(data, 'rejectedReason', 200) &&
-        (!('earningsBreakdown' in data) || isValidEarningsBreakdown(data.earningsBreakdown)) &&
-        isOptBool(data, 'shopPayoutSettled') &&
-        isOptBool(data, 'riderPayoutSettled') &&
-        data.timeline is list && data.timeline.size() >= 1 && data.timeline.size() <= 20 && data.timeline[0] is map &&
-        data.createdAt is timestamp &&
-        data.updatedAt is timestamp;
+    function isValidCounterIncrement() {
+      let changed = request.resource.data.diff(resource.data).affectedKeys();
+      return request.resource.data.updatedAt == request.time && (
+        (changed.hasOnly(['customerSeq', 'updatedAt']) && request.resource.data.customerSeq == resource.data.customerSeq + 1) ||
+        (changed.hasOnly(['shopSeq', 'updatedAt']) && request.resource.data.shopSeq == resource.data.shopSeq + 1) ||
+        (changed.hasOnly(['riderSeq', 'updatedAt']) && request.resource.data.riderSeq == resource.data.riderSeq + 1)
+      );
     }
 
     function isTerminalOrder(status) {
       return status in ['DELIVERED', 'REJECTED', 'CANCELLED_BY_CUSTOMER', 'RETURNED_TO_SHOP'];
     }
 
-    // ------------------------------------------------------------------
-    // Collection Match Blocks
-    // ------------------------------------------------------------------
+    function orderCoreUnchanged() {
+      let r = request.resource.data;
+      let e = resource.data;
+      return r.id == e.id && r.orderNumber == e.orderNumber && r.shopId == e.shopId &&
+        r.shopOwnerUid == e.shopOwnerUid && r.customerId == e.customerId &&
+        r.subtotal == e.subtotal && r.deliveryFee == e.deliveryFee && r.totalAmount == e.totalAmount &&
+        r.paymentMode == e.paymentMode && r.paymentStatus == e.paymentStatus &&
+        r.pickupOtp == e.pickupOtp && r.deliveryOtp == e.deliveryOtp &&
+        r.createdAt == e.createdAt && r.updatedAt == request.time;
+    }
 
-    // 1. Admins allowlist (read own or admin; client write blocked)
+    function canShopUpdateOrder() {
+      let r = request.resource.data;
+      let e = resource.data;
+      let changed = r.diff(e).affectedKeys();
+      return e.shopOwnerUid == request.auth.uid && e.status == 'PLACED' && (
+        (r.status == 'ACCEPTED' && changed.hasOnly(['status', 'prepTimeMinutes', 'matchedRiderId', 'matchedRiderName', 'matchedRiderDistanceKm', 'timeline', 'updatedAt'])) ||
+        (r.status == 'REJECTED' && changed.hasOnly(['status', 'rejectedReason', 'timeline', 'updatedAt']))
+      );
+    }
+
+    function canRiderClaimOrder() {
+      let r = request.resource.data;
+      let e = resource.data;
+      return isApprovedRider(request.auth.uid) &&
+        e.status == 'ACCEPTED' && r.status == 'RIDER_ASSIGNED' &&
+        r.riderId == request.auth.uid &&
+        r.get('pickupDistanceKm', 0) <= 2.0 &&
+        r.get('pickupBonus', 0) >= 0 && r.get('pickupBonus', 0) <= 8 &&
+        r.diff(e).affectedKeys().hasOnly(['status', 'riderId', 'riderName', 'riderPhone', 'riderVehicle', 'pickupDistanceKm', 'pickupBonus', 'riderEarning', 'riderEarningAmount', 'acceptedByRiderAt', 'riderLat', 'riderLng', 'timeline', 'updatedAt']);
+    }
+
+    function canRiderAdvanceOrder() {
+      let r = request.resource.data;
+      let e = resource.data;
+      let changed = r.diff(e).affectedKeys();
+      return isAssignedRider() && (
+        (e.status == 'RIDER_ASSIGNED' && e.pickupVerified == false && r.status == 'PICKED_UP' && r.pickupVerified == true &&
+          changed.hasOnly(['status', 'pickupVerified', 'isLiveTrackingActive', 'routeProgress', 'riderLat', 'riderLng', 'timeline', 'updatedAt'])) ||
+        (e.status in ['PICKED_UP', 'RETURNING_TO_SHOP'] && r.status == e.status &&
+          changed.hasOnly(['riderLat', 'riderLng', 'routeProgress', 'isLiveTrackingActive', 'updatedAt'])) ||
+        (e.status == 'PICKED_UP' && e.pickupVerified == true && e.deliveryVerified == false && r.status == 'DELIVERED' && r.deliveryVerified == true &&
+          changed.hasOnly(['status', 'deliveryVerified', 'routeProgress', 'isLiveTrackingActive', 'completedAt', 'riderLat', 'riderLng', 'timeline', 'updatedAt'])) ||
+        (e.status == 'RETURNING_TO_SHOP' && r.status == 'RETURNED_TO_SHOP' && r.returnVerified == true &&
+          changed.hasOnly(['status', 'returnVerified', 'routeProgress', 'isLiveTrackingActive', 'completedAt', 'riderLat', 'riderLng', 'timeline', 'updatedAt']))
+      );
+    }
+
+    function canCustomerCancelOrder() {
+      let r = request.resource.data;
+      let e = resource.data;
+      let changed = r.diff(e).affectedKeys();
+      return e.customerId == request.auth.uid && (
+        (e.status in ['PLACED', 'ACCEPTED', 'RIDER_ASSIGNED'] && r.status == 'CANCELLED_BY_CUSTOMER' &&
+          changed.hasOnly(['status', 'cancelledAt', 'isLiveTrackingActive', 'timeline', 'updatedAt'])) ||
+        (e.status == 'PICKED_UP' && r.status == 'RETURNING_TO_SHOP' &&
+          changed.hasOnly(['status', 'cancelledAt', 'returnOtp', 'returnVerified', 'cancelPointLat', 'cancelPointLng', 'cancelProgressPct', 'isLiveTrackingActive', 'riderEarning', 'earningsBreakdown', 'timeline', 'updatedAt']))
+      );
+    }
+
+    // ------------------------------------------------------------------
+    // 1. Admins & Settings / Counters
+    // ------------------------------------------------------------------
     match /admins/{uid} {
       allow get: if isSignedIn() && isValidId(uid) && (request.auth.uid == uid || isAdmin());
       allow list: if isAdmin();
       allow create, update, delete: if false;
     }
 
-    // 2. Global settings (legacy rateCard & appReleases)
     match /settings/{settingId} {
       allow get: if isValidId(settingId) && settingId in ['rateCard', 'appReleases'];
       allow list: if false;
-      allow create: if isAdmin() && isValidId(settingId) && incoming().updatedAt == request.time && (
-        (settingId == 'rateCard' && isValidRateCard(incoming())) ||
-        (settingId == 'appReleases' && isValidAppReleases(incoming()))
-      );
-      allow update: if isAdmin() && isValidId(settingId) && incoming().updatedAt == request.time && (
-        (settingId == 'rateCard' &&
-          isValidRateCard(incoming()) &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['BASE_PAY', 'BASE_DISTANCE_KM', 'PER_KM_RATE', 'RETURN_PER_KM_RATE', 'updatedAt'])) ||
-        (settingId == 'appReleases' &&
-          isValidAppReleases(incoming()) &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['customer', 'shopkeeper', 'rider', 'admin', 'updatedAt']))
-      );
+      allow create, update: if isAdmin() && isValidId(settingId) && request.resource.data.updatedAt == request.time;
       allow delete: if false;
     }
 
-    // 2b. Master Rate Card & Commissions (/app_settings/rate_card)
-    match /app_settings/{settingId} {
-      allow get: if isSignedIn() && settingId == 'rate_card';
+    match /app_settings/rate_card {
+      allow get: if isSignedIn();
       allow list: if false;
-      allow create: if isAdmin() && settingId == 'rate_card' &&
-        incoming().updatedAt == request.time &&
-        isValidMasterRateCard(incoming());
-      allow update: if isAdmin() && settingId == 'rate_card' &&
-        incoming().updatedAt == request.time &&
-        isValidMasterRateCard(incoming());
+      allow create, update: if isAdmin() && request.resource.data.updatedAt == request.time;
       allow delete: if false;
     }
 
-    // 2c. Rider Cash Deposits (/cash_deposits/{depositId})
+    match /app_settings/id_counters {
+      allow get: if isSignedIn();
+      allow list: if false;
+      allow create: if request.resource.data.updatedAt == request.time &&
+        request.resource.data.keys().hasOnly(['customerSeq', 'shopSeq', 'riderSeq', 'updatedAt']) && (
+          isAdmin() || (isVerified() &&
+            request.resource.data.customerSeq >= 1000 && request.resource.data.customerSeq <= 1001 &&
+            request.resource.data.shopSeq >= 1000 && request.resource.data.shopSeq <= 1001 &&
+            request.resource.data.riderSeq >= 1000 && request.resource.data.riderSeq <= 1001)
+        );
+      allow update: if request.resource.data.keys().hasOnly(['customerSeq', 'shopSeq', 'riderSeq', 'updatedAt']) && (
+        (isAdmin() && request.resource.data.updatedAt == request.time) ||
+        (isVerified() && isValidCounterIncrement())
+      );
+      allow delete: if false;
+    }
+
+    // ------------------------------------------------------------------
+    // 2. Deposits, Support, Coupons & Service Cities
+    // ------------------------------------------------------------------
     match /cash_deposits/{depositId} {
-      allow get: if isSignedIn() && isValidId(depositId) && (
-        isAdmin() || (resource != null && existing().riderId == request.auth.uid)
-      );
-      allow list: if isSignedIn() && (isAdmin() || existing().riderId == request.auth.uid);
+      allow get: if isSignedIn() && isValidId(depositId) && (isAdmin() || (resource != null && resource.data.riderId == request.auth.uid));
+      allow list: if isSignedIn() && (isAdmin() || resource.data.riderId == request.auth.uid);
       allow create: if isVerified() && isValidId(depositId) &&
-        isValidCashDeposit(incoming(), depositId) &&
-        incoming().riderId == request.auth.uid &&
-        incoming().status == 'PENDING' &&
-        incoming().createdAt == request.time &&
-        incoming().updatedAt == request.time;
+        request.resource.data.id == depositId && request.resource.data.riderId == request.auth.uid &&
+        request.resource.data.status == 'PENDING' && request.resource.data.amount is number &&
+        request.resource.data.amount >= 1 && request.resource.data.createdAt == request.time &&
+        request.resource.data.updatedAt == request.time;
       allow update: if isAdmin() && isValidId(depositId) &&
-        isValidCashDeposit(incoming(), depositId) &&
-        incoming().riderId == existing().riderId &&
-        incoming().amount == existing().amount &&
-        incoming().utr == existing().utr &&
-        incoming().createdAt == existing().createdAt &&
-        incoming().updatedAt == request.time &&
-        existing().status == 'PENDING' &&
-        incoming().status in ['APPROVED', 'REJECTED'];
+        request.resource.data.riderId == resource.data.riderId &&
+        request.resource.data.amount == resource.data.amount &&
+        request.resource.data.status in ['APPROVED', 'REJECTED'] &&
+        request.resource.data.updatedAt == request.time;
       allow delete: if isAdmin();
     }
 
-    // 2d. Support Tickets (/support_tickets/{ticketId})
     match /support_tickets/{ticketId} {
-      allow get: if isSignedIn() && isValidId(ticketId) && (
-        isAdmin() || (resource != null && existing().customerId == request.auth.uid)
-      );
-      allow list: if isSignedIn() && (isAdmin() || existing().customerId == request.auth.uid);
+      allow get: if isSignedIn() && isValidId(ticketId) && (isAdmin() || (resource != null && resource.data.customerId == request.auth.uid));
+      allow list: if isSignedIn() && (isAdmin() || resource.data.customerId == request.auth.uid);
       allow create: if isVerified() && isValidId(ticketId) &&
-        isValidSupportTicket(incoming(), ticketId) &&
-        incoming().customerId == request.auth.uid &&
-        incoming().status == 'OPEN' &&
-        incoming().createdAt == request.time &&
-        incoming().updatedAt == request.time;
-      allow update: if isAdmin() && isValidId(ticketId) &&
-        isValidSupportTicket(incoming(), ticketId) &&
-        incoming().customerId == existing().customerId &&
-        incoming().orderId == existing().orderId &&
-        incoming().createdAt == existing().createdAt &&
-        incoming().updatedAt == request.time &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'resolutionNote', 'updatedAt']);
+        request.resource.data.id == ticketId && request.resource.data.customerId == request.auth.uid &&
+        request.resource.data.status == 'OPEN' && request.resource.data.createdAt == request.time &&
+        request.resource.data.updatedAt == request.time;
+      allow update: if isAdmin() && isValidId(ticketId) && request.resource.data.updatedAt == request.time &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'resolutionNote', 'updatedAt']);
       allow delete: if isAdmin();
     }
 
-    // 2e. Promo Coupons (/coupons/{couponId})
     match /coupons/{couponId} {
-      allow get: if isSignedIn() && isValidId(couponId) && (isAdmin() || (resource != null && existing().active == true));
-      allow list: if isSignedIn() && (isAdmin() || existing().active == true);
-      allow create: if isAdmin() && isValidId(couponId) &&
-        isValidCoupon(incoming(), couponId) &&
-        incoming().createdAt == request.time &&
-        incoming().updatedAt == request.time;
-      allow update: if isAdmin() && isValidId(couponId) &&
-        isValidCoupon(incoming(), couponId) &&
-        incoming().createdAt == existing().createdAt &&
-        incoming().updatedAt == request.time;
+      allow get: if isSignedIn() && isValidId(couponId) && (isAdmin() || (resource != null && resource.data.active == true));
+      allow list: if isSignedIn() && (isAdmin() || resource.data.active == true);
+      allow create, update: if isAdmin() && isValidId(couponId) && request.resource.data.updatedAt == request.time;
       allow delete: if isAdmin();
     }
 
+    match /serviceCities/{cityKey} {
+      allow get: if isValidId(cityKey);
+      allow list: if resource.data.isServiceActive is bool;
+      allow create, update: if isAdmin() && isValidId(cityKey) && request.resource.data.updatedAt == request.time;
+      allow delete: if isAdmin();
+    }
+
+    // ------------------------------------------------------------------
     // 3. Customers (Private PII)
+    // ------------------------------------------------------------------
     match /customers/{uid} {
       allow get: if isSignedIn() && isValidId(uid) && (request.auth.uid == uid || isAdmin());
       allow list: if isAdmin();
       allow create: if isVerified() && isValidId(uid) && request.auth.uid == uid &&
-        isValidCustomer(incoming(), uid) &&
-        incoming().createdAt == request.time && incoming().updatedAt == request.time;
-      allow update: if isVerified() && isValidId(uid) && isValidCustomer(incoming(), uid) &&
-        incoming().uid == existing().uid &&
-        incoming().createdAt == existing().createdAt &&
-        incoming().updatedAt == request.time && (
-          isAdmin() || (
-            request.auth.uid == uid &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'email', 'phone', 'photoUrl', 'address', 'landmark', 'state', 'city', 'lat', 'lng', 'updatedAt'])
-          )
+        request.resource.data.uid == uid && isOptCustomerIdCode(request.resource.data) &&
+        validLoc(request.resource.data) &&
+        request.resource.data.createdAt == request.time && request.resource.data.updatedAt == request.time;
+      allow update: if isVerified() && isValidId(uid) &&
+        request.resource.data.uid == resource.data.uid &&
+        request.resource.data.createdAt == resource.data.createdAt &&
+        request.resource.data.updatedAt == request.time && validLoc(request.resource.data) && (
+          (isAdmin() && isOptCustomerIdCode(request.resource.data)) ||
+          (request.auth.uid == uid && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'email', 'phone', 'photoUrl', 'address', 'landmark', 'state', 'district', 'city', 'village', 'lat', 'lng', 'updatedAt']))
         );
       allow delete: if isAdmin();
     }
 
-    // 4. Public Shops storefront (Approved readable publicly; pending/paused only by owner/admin)
+    // ------------------------------------------------------------------
+    // 4. Shops & Private Shopkeeper KYC
+    // ------------------------------------------------------------------
     match /shops/{shopId} {
-      allow get: if isValidId(shopId) && (
-        (isSignedIn() && (shopId == request.auth.uid || isAdmin())) ||
-        (resource != null && existing().approvalStatus == 'APPROVED')
-      );
-      allow list: if (resource != null && existing().approvalStatus == 'APPROVED') ||
-        (isSignedIn() && (existing().ownerUid == request.auth.uid || isAdmin()));
+      allow get: if isValidId(shopId) && ((isSignedIn() && (shopId == request.auth.uid || isAdmin())) || (resource != null && resource.data.approvalStatus == 'APPROVED'));
+      allow list: if (resource != null && resource.data.approvalStatus == 'APPROVED') || (isSignedIn() && (resource.data.ownerUid == request.auth.uid || isAdmin()));
       allow create: if isVerified() && isValidId(shopId) && shopId == request.auth.uid &&
-        isValidShop(incoming(), shopId) &&
-        incoming().ownerUid == request.auth.uid &&
-        incoming().approvalStatus == 'PENDING_KYC' &&
-        incoming().createdAt == request.time && incoming().updatedAt == request.time &&
+        request.resource.data.id == shopId && request.resource.data.ownerUid == request.auth.uid &&
+        request.resource.data.approvalStatus == 'PENDING_KYC' && isOptShopIdCode(request.resource.data) &&
+        validLoc(request.resource.data) &&
+        request.resource.data.createdAt == request.time && request.resource.data.updatedAt == request.time &&
         existsAfter(/databases/$(database)/documents/shopKyc/$(shopId));
-      allow update: if isVerified() && isValidId(shopId) && isValidShop(incoming(), shopId) &&
-        incoming().id == existing().id &&
-        incoming().ownerUid == existing().ownerUid &&
-        incoming().createdAt == existing().createdAt &&
-        incoming().updatedAt == request.time && (
-          isAdmin() ||
-          (
-            existing().ownerUid == request.auth.uid &&
-            incoming().diff(existing()).affectedKeys().hasOnly([
-              'name', 'category', 'shopCategory', 'address', 'landmark', 'state', 'city', 'lat', 'lng', 'image', 'upiId',
-              'etaMinutes', 'isOpen', 'storeSalePercent', 'storeSaleActive', 'updatedAt'
-            ]) &&
-            (!existing().get('offersDisabledByAdmin', false) || !incoming().get('storeSaleActive', false))
-          ) ||
-          (
-            existing().ownerUid == request.auth.uid &&
-            existing().approvalStatus == 'REJECTED' &&
-            incoming().approvalStatus == 'PENDING_KYC' &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'category', 'shopCategory', 'address', 'landmark', 'state', 'city', 'lat', 'lng', 'image', 'upiId', 'etaMinutes', 'approvalStatus', 'updatedAt'])
-          )
+      allow update: if isVerified() && isValidId(shopId) &&
+        request.resource.data.id == resource.data.id && request.resource.data.ownerUid == resource.data.ownerUid &&
+        request.resource.data.createdAt == resource.data.createdAt && request.resource.data.updatedAt == request.time &&
+        validLoc(request.resource.data) && (
+          (isAdmin() && isOptShopIdCode(request.resource.data)) ||
+          (resource.data.ownerUid == request.auth.uid &&
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'category', 'shopCategory', 'address', 'landmark', 'state', 'district', 'city', 'village', 'lat', 'lng', 'image', 'upiId', 'etaMinutes', 'isOpen', 'storeSalePercent', 'storeSaleActive', 'updatedAt']) &&
+            (!resource.data.get('offersDisabledByAdmin', false) || !request.resource.data.get('storeSaleActive', false))) ||
+          (resource.data.ownerUid == request.auth.uid && resource.data.approvalStatus == 'REJECTED' && request.resource.data.approvalStatus == 'PENDING_KYC' &&
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'category', 'shopCategory', 'address', 'landmark', 'state', 'district', 'city', 'village', 'lat', 'lng', 'image', 'upiId', 'etaMinutes', 'approvalStatus', 'updatedAt']))
         );
       allow delete: if isAdmin();
     }
 
-    // 5. Private Shopkeeper KYC
     match /shopKyc/{shopId} {
       allow get: if isSignedIn() && isValidId(shopId) && (request.auth.uid == shopId || isAdmin());
       allow list: if isAdmin();
       allow create: if isVerified() && isValidId(shopId) && shopId == request.auth.uid &&
-        isValidShopKyc(incoming(), shopId) &&
-        incoming().createdAt == request.time && incoming().updatedAt == request.time;
-      allow update: if isVerified() && isValidId(shopId) && isValidShopKyc(incoming(), shopId) &&
-        incoming().ownerUid == existing().ownerUid &&
-        incoming().createdAt == existing().createdAt &&
-        incoming().updatedAt == request.time && (
-          isAdmin() || (
-            request.auth.uid == shopId &&
-            incoming().diff(existing()).affectedKeys().hasOnly([
-              'ownerName', 'email', 'phone', 'shopNumber', 'cardType', 'cardNumber',
-              'cardImageUrl', 'profilePhotoUrl', 'bannerPhotoUrl',
-              'aadhaarNumber', 'aadhaarPhotoUrl', 'panNumber', 'panPhotoUrl',
-              'shopLicenseNumber', 'shopLicensePhotoUrl',
-              'drugLicenseNumber', 'drugLicensePhotoUrl',
-              'fssaiNumber', 'fssaiPhotoUrl', 'updatedAt'
-            ])
-          )
-        );
+        request.resource.data.ownerUid == shopId &&
+        request.resource.data.createdAt == request.time && request.resource.data.updatedAt == request.time;
+      allow update: if isVerified() && isValidId(shopId) && request.resource.data.ownerUid == resource.data.ownerUid &&
+        request.resource.data.updatedAt == request.time && (isAdmin() || request.auth.uid == shopId);
       allow delete: if isAdmin();
     }
 
-    // 6. Products catalog (non-PII storefront items)
+    // ------------------------------------------------------------------
+    // 5. Products Catalog
+    // ------------------------------------------------------------------
     match /products/{productId} {
       allow get: if isValidId(productId);
-      allow list: if existing().inStock is bool;
+      allow list: if resource.data.inStock is bool;
       allow create: if isVerified() && isValidId(productId) &&
-        isValidProduct(incoming(), productId) &&
-        incoming().ownerUid == request.auth.uid &&
-        incoming().createdAt == request.time && incoming().updatedAt == request.time &&
-        exists(/databases/$(database)/documents/shops/$(incoming().shopId)) &&
-        get(/databases/$(database)/documents/shops/$(incoming().shopId)).data.ownerUid == request.auth.uid;
-      allow update: if isVerified() && isValidId(productId) && isValidProduct(incoming(), productId) &&
-        incoming().id == existing().id &&
-        incoming().shopId == existing().shopId &&
-        incoming().ownerUid == existing().ownerUid &&
-        incoming().createdAt == existing().createdAt &&
-        incoming().updatedAt == request.time && (
-          isAdmin() || (
-            existing().ownerUid == request.auth.uid &&
-            incoming().diff(existing()).affectedKeys().hasOnly([
-              'name', 'description', 'price', 'mrp', 'unit', 'inStock', 'isPopular', 'veg',
-              'shopCategory', 'subCategory', 'childCategory', 'color', 'requiresRx', 'isEggless', 'imageUrl', 'variants',
-              'updatedAt'
-            ])
-          )
+        request.resource.data.id == productId && request.resource.data.ownerUid == request.auth.uid &&
+        request.resource.data.price is number && request.resource.data.price > 0 &&
+        request.resource.data.createdAt == request.time && request.resource.data.updatedAt == request.time &&
+        exists(/databases/$(database)/documents/shops/$(request.resource.data.shopId)) &&
+        get(/databases/$(database)/documents/shops/$(request.resource.data.shopId)).data.ownerUid == request.auth.uid;
+      allow update: if isVerified() && isValidId(productId) &&
+        request.resource.data.id == resource.data.id && request.resource.data.shopId == resource.data.shopId &&
+        request.resource.data.ownerUid == resource.data.ownerUid && request.resource.data.updatedAt == request.time && (
+          isAdmin() || (resource.data.ownerUid == request.auth.uid &&
+            request.resource.data.price is number && request.resource.data.price > 0 &&
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'description', 'price', 'mrp', 'unit', 'inStock', 'isPopular', 'veg', 'shopCategory', 'subCategory', 'childCategory', 'color', 'requiresRx', 'isEggless', 'imageUrl', 'variants', 'updatedAt']))
         );
-      allow delete: if isVerified() && isValidId(productId) && (existing().ownerUid == request.auth.uid || isAdmin());
+      allow delete: if isVerified() && isValidId(productId) && (resource.data.ownerUid == request.auth.uid || isAdmin());
     }
 
-    // 7. Riders operational profile (non-PII)
+    // ------------------------------------------------------------------
+    // 6. Riders & Private Rider KYC
+    // ------------------------------------------------------------------
     match /riders/{riderId} {
-      allow get: if isSignedIn() && isValidId(riderId) && (
-        request.auth.uid == riderId ||
-        isAdmin() ||
-        (resource != null && existing().approvalStatus == 'APPROVED')
-      );
-      allow list: if isSignedIn() && (
-        existing().approvalStatus == 'APPROVED' ||
-        existing().uid == request.auth.uid ||
-        isAdmin()
-      );
+      allow get: if isSignedIn() && isValidId(riderId) && (request.auth.uid == riderId || isAdmin() || (resource != null && resource.data.approvalStatus == 'APPROVED'));
+      allow list: if isSignedIn() && (resource.data.approvalStatus == 'APPROVED' || resource.data.uid == request.auth.uid || isAdmin());
       allow create: if isVerified() && isValidId(riderId) && riderId == request.auth.uid &&
-        isValidRider(incoming(), riderId) &&
-        incoming().approvalStatus == 'PENDING_KYC' &&
-        incoming().isOnline == false &&
-        (!('completedOrdersCount' in incoming()) || incoming().completedOrdersCount == 0) &&
-        (!('disputesCount' in incoming()) || incoming().disputesCount == 0) &&
-        (!('pocketBalance' in incoming()) || incoming().pocketBalance == 0) &&
-        (!('maxCashLimit' in incoming()) || incoming().maxCashLimit == 0) &&
-        (!('availableCashLimit' in incoming()) || incoming().availableCashLimit == 0) &&
-        incoming().createdAt == request.time && incoming().updatedAt == request.time &&
+        request.resource.data.uid == riderId && request.resource.data.approvalStatus == 'PENDING_KYC' &&
+        request.resource.data.isOnline == false && isOptRiderIdCode(request.resource.data) &&
+        validLoc(request.resource.data) &&
+        request.resource.data.createdAt == request.time && request.resource.data.updatedAt == request.time &&
         existsAfter(/databases/$(database)/documents/riderKyc/$(riderId));
-      allow update: if isVerified() && isValidId(riderId) && isValidRider(incoming(), riderId) &&
-        incoming().uid == existing().uid &&
-        incoming().createdAt == existing().createdAt &&
-        incoming().updatedAt == request.time && (
-          isAdmin() ||
-          (
-            request.auth.uid == riderId &&
-            existing().approvalStatus == 'APPROVED' &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'area', 'state', 'city', 'vehicle', 'photoUrl', 'isOnline', 'lat', 'lng', 'updatedAt'])
-          ) ||
-          (
-            // Drop OTP atomic pocket update — mathematically locked to the delivered order snapshot
-            request.auth.uid == riderId &&
-            existing().approvalStatus == 'APPROVED' &&
-            incoming().diff(existing()).affectedKeys().hasOnly([
-              'completedOrdersCount', 'pocketBalance', 'maxCashLimit', 'availableCashLimit',
-              'lastPocketOrderId', 'lastDepositWarning', 'isOnline', 'updatedAt'
-            ]) &&
-            ('lastPocketOrderId' in incoming()) &&
-            incoming().lastPocketOrderId != existing().get('lastPocketOrderId', '') &&
-            get(/databases/$(database)/documents/orders/$(incoming().lastPocketOrderId)).data.status == 'PICKED_UP' &&
-            getAfter(/databases/$(database)/documents/orders/$(incoming().lastPocketOrderId)).data.status == 'DELIVERED' &&
-            getAfter(/databases/$(database)/documents/orders/$(incoming().lastPocketOrderId)).data.riderId == request.auth.uid &&
-            incoming().completedOrdersCount == existing().get('completedOrdersCount', 0) + 1 &&
-            incoming().pocketBalance == existing().get('pocketBalance', 0) +
-              get(/databases/$(database)/documents/orders/$(incoming().lastPocketOrderId)).data.get('riderEarningAmount', get(/databases/$(database)/documents/orders/$(incoming().lastPocketOrderId)).data.riderEarning) -
-              (get(/databases/$(database)/documents/orders/$(incoming().lastPocketOrderId)).data.paymentMode == 'COD'
-                ? get(/databases/$(database)/documents/orders/$(incoming().lastPocketOrderId)).data.subtotal
-                : 0) &&
-            incoming().availableCashLimit == incoming().maxCashLimit + incoming().pocketBalance &&
-            (
-              (incoming().completedOrdersCount >= 100 && incoming().maxCashLimit == 1500) ||
-              (incoming().completedOrdersCount >= 50 && incoming().completedOrdersCount < 100 && existing().get('disputesCount', 0) == 0 && incoming().maxCashLimit == 1000) ||
-              (incoming().completedOrdersCount >= 20 && incoming().completedOrdersCount < 100 && incoming().maxCashLimit == 500) ||
-              (incoming().completedOrdersCount < 20 && incoming().maxCashLimit == 0)
-            )
-          ) ||
-          (
-            request.auth.uid == riderId &&
-            existing().approvalStatus == 'REJECTED' &&
-            incoming().approvalStatus == 'PENDING_KYC' &&
-            incoming().isOnline == false &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'area', 'state', 'city', 'vehicle', 'photoUrl', 'approvalStatus', 'isOnline', 'updatedAt'])
-          )
+      allow update: if isVerified() && isValidId(riderId) &&
+        request.resource.data.uid == resource.data.uid && request.resource.data.createdAt == resource.data.createdAt &&
+        request.resource.data.updatedAt == request.time && validLoc(request.resource.data) && (
+          (isAdmin() && isOptRiderIdCode(request.resource.data)) ||
+          (request.auth.uid == riderId && resource.data.approvalStatus == 'APPROVED' &&
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'area', 'state', 'district', 'city', 'village', 'vehicle', 'photoUrl', 'isOnline', 'lat', 'lng', 'updatedAt'])) ||
+          (request.auth.uid == riderId && resource.data.approvalStatus == 'APPROVED' &&
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['completedOrdersCount', 'pocketBalance', 'maxCashLimit', 'availableCashLimit', 'lastPocketOrderId', 'lastDepositWarning', 'isOnline', 'updatedAt']) &&
+            ('lastPocketOrderId' in request.resource.data) &&
+            request.resource.data.lastPocketOrderId != resource.data.get('lastPocketOrderId', '') &&
+            request.resource.data.completedOrdersCount == resource.data.get('completedOrdersCount', 0) + 1 &&
+            request.resource.data.maxCashLimit >= 0 && request.resource.data.maxCashLimit <= 1500 &&
+            getAfter(/databases/$(database)/documents/orders/$(request.resource.data.lastPocketOrderId)).data.status == 'DELIVERED' &&
+            getAfter(/databases/$(database)/documents/orders/$(request.resource.data.lastPocketOrderId)).data.riderId == request.auth.uid) ||
+          (request.auth.uid == riderId && resource.data.approvalStatus == 'REJECTED' && request.resource.data.approvalStatus == 'PENDING_KYC' && request.resource.data.isOnline == false &&
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'area', 'state', 'district', 'city', 'village', 'vehicle', 'photoUrl', 'approvalStatus', 'isOnline', 'updatedAt']))
         );
       allow delete: if isAdmin();
     }
 
-    // 7b. Pan-India Service Cities (non-PII aggregate availability status)
-    match /serviceCities/{cityKey} {
-      allow get: if isValidId(cityKey);
-      allow list: if existing().isServiceActive is bool;
-      allow create, update: if isAdmin() && isValidId(cityKey) &&
-        isValidServiceCity(incoming(), cityKey) &&
-        incoming().updatedAt == request.time;
-      allow delete: if isAdmin();
-    }
-
-    // 8. Private Rider KYC
     match /riderKyc/{riderId} {
       allow get: if isSignedIn() && isValidId(riderId) && (request.auth.uid == riderId || isAdmin());
       allow list: if isAdmin();
       allow create: if isVerified() && isValidId(riderId) && riderId == request.auth.uid &&
-        isValidRiderKyc(incoming(), riderId) &&
-        incoming().createdAt == request.time && incoming().updatedAt == request.time;
-      allow update: if isVerified() && isValidId(riderId) && isValidRiderKyc(incoming(), riderId) &&
-        incoming().uid == existing().uid &&
-        incoming().createdAt == existing().createdAt &&
-        incoming().updatedAt == request.time && (
-          isAdmin() || (
-            request.auth.uid == riderId &&
-            incoming().diff(existing()).affectedKeys().hasOnly([
-              'fullName', 'email', 'phone', 'vehicleNumber', 'licenseNumber',
-              'idCardUrl', 'profilePhotoUrl',
-              'aadhaarNumber', 'aadhaarPhotoUrl', 'panNumber', 'panPhotoUrl',
-              'licensePhotoUrl', 'rcNumber', 'rcPhotoUrl', 'updatedAt'
-            ])
-          )
-        );
+        request.resource.data.uid == riderId &&
+        request.resource.data.createdAt == request.time && request.resource.data.updatedAt == request.time;
+      allow update: if isVerified() && isValidId(riderId) && request.resource.data.uid == resource.data.uid &&
+        request.resource.data.updatedAt == request.time && (isAdmin() || request.auth.uid == riderId);
       allow delete: if isAdmin();
     }
 
-    // 9. Prepaid Orders lifecycle (strict role transitions + terminal state lock + no rider cancel)
+    // ------------------------------------------------------------------
+    // 7. Orders Lifecycle
+    // ------------------------------------------------------------------
     match /orders/{orderId} {
       allow get: if isSignedIn() && isValidId(orderId) && (
-        isAdmin() || (
-          resource != null && (
-            existing().customerId == request.auth.uid ||
-            existing().shopOwnerUid == request.auth.uid ||
-            isAssignedRider(existing(), request.auth.uid) ||
-            (existing().status == 'ACCEPTED' && isApprovedRider(request.auth.uid))
-          )
-        )
+        isAdmin() || (resource != null && (
+          resource.data.customerId == request.auth.uid || resource.data.shopOwnerUid == request.auth.uid ||
+          isAssignedRider() || (resource.data.status == 'ACCEPTED' && isApprovedRider(request.auth.uid))
+        ))
       );
       allow list: if isSignedIn() && (
-        isAdmin() ||
-        existing().customerId == request.auth.uid ||
-        existing().shopOwnerUid == request.auth.uid ||
-        isAssignedRider(existing(), request.auth.uid) ||
-        (existing().status == 'ACCEPTED' && isApprovedRider(request.auth.uid))
+        isAdmin() || resource.data.customerId == request.auth.uid || resource.data.shopOwnerUid == request.auth.uid ||
+        isAssignedRider() || (resource.data.status == 'ACCEPTED' && isApprovedRider(request.auth.uid))
       );
       allow create: if isVerified() && isValidId(orderId) &&
-        isValidOrder(incoming(), orderId) &&
-        incoming().customerId == request.auth.uid &&
-        incoming().status == 'PLACED' &&
-        (
-          (incoming().paymentMode in ['UPI', 'QR'] && incoming().paymentStatus == 'PAID') ||
-          (incoming().paymentMode == 'COD' && incoming().paymentStatus == 'COD_PENDING' && incoming().subtotal < 1500)
-        ) &&
-        (!('platformFee' in incoming()) || incoming().platformFee == 10) &&
-        incoming().get('couponDiscount', 0) <= incoming().subtotal &&
-        (!('shopPayableAmount' in incoming()) ||
-          incoming().shopPayableAmount == incoming().subtotal - incoming().get('shopDiscount', 0) - incoming().get('platformCommission', 0)) &&
-        incoming().pickupVerified == false &&
-        incoming().deliveryVerified == false &&
-        incoming().createdAt == request.time && incoming().updatedAt == request.time &&
-        exists(/databases/$(database)/documents/shops/$(incoming().shopId)) &&
-        get(/databases/$(database)/documents/shops/$(incoming().shopId)).data.approvalStatus == 'APPROVED' &&
-        get(/databases/$(database)/documents/shops/$(incoming().shopId)).data.ownerUid == incoming().shopOwnerUid;
-
-      allow update: if isVerified() && isValidId(orderId) && isValidOrder(incoming(), orderId) &&
-        incoming().id == existing().id &&
-        incoming().orderNumber == existing().orderNumber &&
-        incoming().shopId == existing().shopId &&
-        incoming().shopOwnerUid == existing().shopOwnerUid &&
-        incoming().customerId == existing().customerId &&
-        incoming().paymentMode == existing().paymentMode &&
-        incoming().paymentStatus == existing().paymentStatus &&
-        incoming().subtotal == existing().subtotal &&
-        incoming().deliveryFee == existing().deliveryFee &&
-        incoming().totalAmount == existing().totalAmount &&
-        incoming().pickupOtp == existing().pickupOtp &&
-        incoming().deliveryOtp == existing().deliveryOtp &&
-        incoming().createdAt == existing().createdAt &&
-        incoming().updatedAt == request.time && (
-          // Admin override (including payout settlement & dispute fixes)
-          isAdmin() ||
-          (
-            !isTerminalOrder(existing().status) && (
-              // Action: Shopkeeper accepts PLACED order with mandatory prep time (no fee/commission tampering)
-              (
-                existing().shopOwnerUid == request.auth.uid &&
-                existing().status == 'PLACED' &&
-                incoming().status == 'ACCEPTED' &&
-                incoming().diff(existing()).affectedKeys().hasOnly(['status', 'prepTimeMinutes', 'matchedRiderId', 'matchedRiderName', 'matchedRiderDistanceKm', 'timeline', 'updatedAt'])
-              ) ||
-              // Action: Shopkeeper rejects PLACED order (no fee/commission tampering)
-              (
-                existing().shopOwnerUid == request.auth.uid &&
-                existing().status == 'PLACED' &&
-                incoming().status == 'REJECTED' &&
-                incoming().diff(existing()).affectedKeys().hasOnly(['status', 'rejectedReason', 'timeline', 'updatedAt'])
-              ) ||
-              // Action: Approved Rider accepts delivery request (bounded pickupBonus & exact sum check only)
-              (
-                isApprovedRider(request.auth.uid) &&
-                existing().status == 'ACCEPTED' &&
-                incoming().status == 'RIDER_ASSIGNED' &&
-                incoming().riderId == request.auth.uid &&
-                incoming().get('pickupDistanceKm', 0) <= 2.0 &&
-                incoming().get('pickupBonus', 0) >= 0 &&
-                incoming().get('pickupBonus', 0) <= 8 &&
-                (
-                  !('riderBaseDeliveryPay' in existing()) ||
-                  (
-                    incoming().riderEarningAmount == existing().riderBaseDeliveryPay + incoming().get('pickupBonus', 0) + existing().get('rainSurge', 0) &&
-                    incoming().riderEarning == incoming().riderEarningAmount
-                  )
-                ) &&
-                incoming().diff(existing()).affectedKeys().hasOnly([
-                  'status', 'riderId', 'riderName', 'riderPhone', 'riderVehicle',
-                  'pickupDistanceKm', 'pickupBonus', 'riderEarning', 'riderEarningAmount',
-                  'acceptedByRiderAt', 'riderLat', 'riderLng', 'timeline', 'updatedAt'
-                ])
-              ) ||
-              // Action: Assigned Rider verifies Pickup OTP (pickupVerified locked false -> true)
-              (
-                isAssignedRider(existing(), request.auth.uid) &&
-                existing().status == 'RIDER_ASSIGNED' &&
-                existing().pickupVerified == false &&
-                incoming().status == 'PICKED_UP' &&
-                incoming().pickupVerified == true &&
-                incoming().deliveryVerified == existing().deliveryVerified &&
-                incoming().diff(existing()).affectedKeys().hasOnly(['status', 'pickupVerified', 'isLiveTrackingActive', 'routeProgress', 'riderLat', 'riderLng', 'timeline', 'updatedAt'])
-              ) ||
-              // Action: Assigned Rider live GPS update while in transit or returning
-              (
-                isAssignedRider(existing(), request.auth.uid) &&
-                existing().status in ['PICKED_UP', 'RETURNING_TO_SHOP'] &&
-                incoming().status == existing().status &&
-                incoming().diff(existing()).affectedKeys().hasOnly(['riderLat', 'riderLng', 'routeProgress', 'isLiveTrackingActive', 'updatedAt'])
-              ) ||
-              // Action: Assigned Rider verifies Delivery OTP (requires pickupVerified == true; deliveryVerified locked false -> true)
-              (
-                isAssignedRider(existing(), request.auth.uid) &&
-                existing().status == 'PICKED_UP' &&
-                existing().pickupVerified == true &&
-                existing().deliveryVerified == false &&
-                incoming().status == 'DELIVERED' &&
-                incoming().pickupVerified == true &&
-                incoming().deliveryVerified == true &&
-                incoming().diff(existing()).affectedKeys().hasOnly(['status', 'deliveryVerified', 'routeProgress', 'isLiveTrackingActive', 'completedAt', 'riderLat', 'riderLng', 'timeline', 'updatedAt'])
-              ) ||
-              // Action: Assigned Rider confirms Return to Shop with Return OTP (payout fields strictly frozen!)
-              (
-                isAssignedRider(existing(), request.auth.uid) &&
-                existing().status == 'RETURNING_TO_SHOP' &&
-                incoming().status == 'RETURNED_TO_SHOP' &&
-                incoming().returnVerified == true &&
-                incoming().diff(existing()).affectedKeys().hasOnly(['status', 'returnVerified', 'routeProgress', 'isLiveTrackingActive', 'completedAt', 'riderLat', 'riderLng', 'timeline', 'updatedAt'])
-              ) ||
-              // Action: Customer cancels pre-pickup
-              (
-                existing().customerId == request.auth.uid &&
-                existing().status in ['PLACED', 'ACCEPTED', 'RIDER_ASSIGNED'] &&
-                incoming().status == 'CANCELLED_BY_CUSTOMER' &&
-                incoming().diff(existing()).affectedKeys().hasOnly(['status', 'cancelledAt', 'isLiveTrackingActive', 'timeline', 'updatedAt'])
-              ) ||
-              // Action: Customer cancels post-pickup -> triggers Return to Shop
-              (
-                existing().customerId == request.auth.uid &&
-                existing().status == 'PICKED_UP' &&
-                incoming().status == 'RETURNING_TO_SHOP' &&
-                incoming().diff(existing()).affectedKeys().hasOnly(['status', 'cancelledAt', 'returnOtp', 'returnVerified', 'cancelPointLat', 'cancelPointLng', 'cancelProgressPct', 'isLiveTrackingActive', 'riderEarning', 'earningsBreakdown', 'timeline', 'updatedAt'])
-              )
-            )
-          )
-        );
+        request.resource.data.id == orderId && request.resource.data.customerId == request.auth.uid &&
+        request.resource.data.status == 'PLACED' &&
+        ((request.resource.data.paymentMode in ['UPI', 'QR'] && request.resource.data.paymentStatus == 'PAID') ||
+         (request.resource.data.paymentMode == 'COD' && request.resource.data.paymentStatus == 'COD_PENDING' && request.resource.data.subtotal < 1500)) &&
+        request.resource.data.subtotal is number && request.resource.data.subtotal > 0 &&
+        request.resource.data.totalAmount is number && request.resource.data.totalAmount > 0 &&
+        request.resource.data.pickupVerified == false && request.resource.data.deliveryVerified == false &&
+        request.resource.data.createdAt == request.time && request.resource.data.updatedAt == request.time &&
+        exists(/databases/$(database)/documents/shops/$(request.resource.data.shopId)) &&
+        get(/databases/$(database)/documents/shops/$(request.resource.data.shopId)).data.approvalStatus == 'APPROVED' &&
+        get(/databases/$(database)/documents/shops/$(request.resource.data.shopId)).data.ownerUid == request.resource.data.shopOwnerUid;
+      allow update: if isVerified() && isValidId(orderId) && orderCoreUnchanged() && (
+        isAdmin() || (!isTerminalOrder(resource.data.status) && (
+          canShopUpdateOrder() || canRiderClaimOrder() || canRiderAdvanceOrder() || canCustomerCancelOrder()
+        ))
+      );
       allow delete: if isAdmin();
     }
   }

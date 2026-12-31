@@ -126,6 +126,68 @@ const CITY_TO_STATE_HINTS: Record<string, string> = {
   bhubaneswar: 'Odisha',
 };
 
+const CITY_TO_DISTRICT_HINTS: Record<string, string> = {
+  rewari: 'Rewari',
+  dharuhera: 'Rewari',
+  bawal: 'Rewari',
+  kosli: 'Rewari',
+  gurugram: 'Gurugram',
+  sohna: 'Gurugram',
+  manesar: 'Gurugram',
+  faridabad: 'Faridabad',
+  hisar: 'Hisar',
+  rohtak: 'Rohtak',
+  panipat: 'Panipat',
+  karnal: 'Karnal',
+  ambala: 'Ambala',
+  bhiwani: 'Bhiwani',
+  mahendragarh: 'Mahendragarh',
+  narnaul: 'Mahendragarh',
+  kanina: 'Mahendragarh',
+  ateli: 'Mahendragarh',
+  jaipur: 'Jaipur',
+  alwar: 'Alwar',
+  bhiwadi: 'Khairthal-Tijara',
+  behror: 'Kotputli-Behror',
+  jodhpur: 'Jodhpur',
+  udaipur: 'Udaipur',
+  kota: 'Kota',
+  ajmer: 'Ajmer',
+  delhi: 'New Delhi',
+  noida: 'Gautam Buddha Nagar',
+  ghaziabad: 'Ghaziabad',
+  lucknow: 'Lucknow',
+  kanpur: 'Kanpur Nagar',
+  agra: 'Agra',
+  varanasi: 'Varanasi',
+  mumbai: 'Mumbai',
+  pune: 'Pune',
+  nagpur: 'Nagpur',
+  nashik: 'Nashik',
+  bengaluru: 'Bengaluru Urban',
+  mysuru: 'Mysuru',
+  hyderabad: 'Hyderabad',
+  chennai: 'Chennai',
+  coimbatore: 'Coimbatore',
+  kolkata: 'Kolkata',
+  ahmedabad: 'Ahmedabad',
+  surat: 'Surat',
+  vadodara: 'Vadodara',
+  rajkot: 'Rajkot',
+  chandigarh: 'Chandigarh',
+  ludhiana: 'Ludhiana',
+  amritsar: 'Amritsar',
+  bhopal: 'Bhopal',
+  indore: 'Indore',
+  patna: 'Patna',
+  ranchi: 'Ranchi',
+  dehradun: 'Dehradun',
+  kochi: 'Ernakulam',
+  thiruvananthapuram: 'Thiruvananthapuram',
+  guwahati: 'Kamrup Metropolitan',
+  bhubaneswar: 'Khordha',
+};
+
 export function toTitleCase(value: string): string {
   return value
     .trim()
@@ -239,10 +301,142 @@ export function inferStateCity(input: {
   };
 }
 
+export interface FullLocation {
+  state: string;
+  district: string;
+  city: string;
+  village: string;
+}
+
+const GENERIC_LOCALITY_TOKENS = new Set([
+  'india',
+  'haryana',
+  'rajasthan',
+  'delhi',
+  'uttar pradesh',
+  'punjab',
+  'maharashtra',
+  'gujarat',
+  'karnataka',
+  'tamil nadu',
+  'telangana',
+  'west bengal',
+  'bihar',
+  'odisha',
+  'kerala',
+  'madhya pradesh',
+  'shop',
+  'main',
+  'near',
+  'opp',
+  'opposite',
+  'road',
+]);
+
+export function normalizeDistrictName(raw?: string | null): string {
+  const cleaned = (raw || '')
+    .trim()
+    .replace(/\b(district|distt\.?|dist\.?)\b/gi, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned) return '';
+  return toTitleCase(cleaned);
+}
+
+export function normalizeVillageName(raw?: string | null): string {
+  const cleaned = (raw || '').trim().replace(/\s+/g, ' ');
+  if (!cleaned) return '';
+  return toTitleCase(cleaned).slice(0, 80);
+}
+
+function extractVillageFromAddress(
+  address?: string | null,
+  landmark?: string | null,
+  city?: string,
+  state?: string,
+  district?: string
+): string {
+  const ignore = new Set(
+    [city, state, district]
+      .filter(Boolean)
+      .map((v) => v!.trim().toLowerCase())
+  );
+
+  const candidates: string[] = [];
+  if (landmark && landmark.trim()) {
+    candidates.push(landmark.trim());
+  }
+  if (address && address.trim()) {
+    for (const part of address.split(/[,\n/|]+/)) {
+      const cleaned = part.replace(/\b\d{6}\b/g, '').trim();
+      if (cleaned) candidates.push(cleaned);
+    }
+  }
+
+  for (const raw of candidates) {
+    const lower = raw.toLowerCase();
+    if (lower.length < 3) continue;
+    if (/^\d+$/.test(lower)) continue;
+    if (ignore.has(lower) || GENERIC_LOCALITY_TOKENS.has(lower)) continue;
+    // Skip pure street-number tokens like "12" or "Shop 4"
+    if (/^(shop|plot|house|h\.?no|flat)\s*\d+[a-z]?$/i.test(raw)) continue;
+    return normalizeVillageName(raw.replace(/^near\s+/i, '').trim());
+  }
+
+  return city ? `${city} Central` : 'Central / Unspecified';
+}
+
+export function inferFullLocation(input: {
+  state?: string | null;
+  district?: string | null;
+  city?: string | null;
+  village?: string | null;
+  address?: string | null;
+  landmark?: string | null;
+  lat?: number | null;
+  lng?: number | null;
+}): FullLocation {
+  const base = inferStateCity({
+    state: input.state,
+    city: input.city,
+    address: input.address,
+    lat: input.lat,
+    lng: input.lng,
+  });
+
+  let district = normalizeDistrictName(input.district);
+  if (!district && base.city) {
+    district = CITY_TO_DISTRICT_HINTS[base.city.toLowerCase()] || base.city;
+  }
+  if (!district) {
+    district = base.city || DEFAULT_CITY;
+  }
+
+  let village = normalizeVillageName(input.village);
+  if (!village) {
+    village = extractVillageFromAddress(
+      input.address,
+      input.landmark,
+      base.city,
+      base.state,
+      district
+    );
+  }
+
+  return {
+    state: base.state,
+    district,
+    city: base.city,
+    village: village || 'Central / Unspecified',
+  };
+}
+
 export interface ReverseGeocodedRegion {
   address: string;
   state: string;
+  district?: string;
   city: string;
+  village?: string;
 }
 
 export async function reverseGeocodeWithRegion(
@@ -254,13 +448,17 @@ export async function reverseGeocodeWithRegion(
       `https://nominatim.openstreetmap.org/reverse?format=json&lat=${lat}&lon=${lng}&zoom=18&addressdetails=1`,
       { headers: { Accept: 'application/json' } }
     );
-    if (!res.ok) return { address: '', state: '', city: '' };
+    if (!res.ok) return { address: '', state: '', district: '', city: '', village: '' };
     const data = (await res.json()) as {
       display_name?: string;
       address?: {
         city?: string;
         town?: string;
         village?: string;
+        suburb?: string;
+        neighbourhood?: string;
+        hamlet?: string;
+        locality?: string;
         municipality?: string;
         county?: string;
         state_district?: string;
@@ -270,24 +468,32 @@ export async function reverseGeocodeWithRegion(
     const a = data.address || {};
     const rawCity =
       a.city || a.town || a.village || a.municipality || a.state_district || a.county || '';
-    const inferred = inferStateCity({
+    const rawDistrict = a.state_district || a.county || '';
+    const rawVillage = a.village || a.hamlet || a.suburb || a.neighbourhood || a.locality || '';
+    const full = inferFullLocation({
       state: a.state,
+      district: rawDistrict,
       city: rawCity,
+      village: rawVillage,
       address: data.display_name,
       lat,
       lng,
     });
     return {
       address: data.display_name || '',
-      state: inferred.state,
-      city: inferred.city,
+      state: full.state,
+      district: full.district,
+      city: full.city,
+      village: full.village,
     };
   } catch {
-    const inferred = inferStateCity({ lat, lng });
+    const full = inferFullLocation({ lat, lng });
     return {
       address: '',
-      state: inferred.state,
-      city: inferred.city,
+      state: full.state,
+      district: full.district,
+      city: full.city,
+      village: full.village,
     };
   }
 }

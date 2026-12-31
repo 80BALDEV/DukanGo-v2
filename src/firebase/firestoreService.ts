@@ -61,10 +61,18 @@ import {
 } from '../utils/format';
 import {
   buildServiceCityKey,
+  inferFullLocation,
   inferStateCity,
   normalizeCityName,
   normalizeStateName,
 } from '../utils/location';
+import {
+  EntityRole,
+  formatIdCode,
+  ID_CODE_START_SEQ,
+  isValidIdCode,
+  maxSequenceFromDocs,
+} from '../utils/idCode';
 import {
   calculateOrderSplit,
   computeDropOtpPocketDelta,
@@ -277,17 +285,22 @@ export async function saveCustomerProfile(
     address: string;
     landmark?: string;
     state?: string;
+    district?: string;
     city?: string;
+    village?: string;
     lat: number;
     lng: number;
   },
   isNew: boolean
 ): Promise<void> {
   const path = `customers/${uid}`;
-  const region = inferStateCity({
+  const fullLoc = inferFullLocation({
     state: input.state,
+    district: input.district,
     city: input.city,
+    village: input.village,
     address: input.address,
+    landmark: input.landmark,
     lat: input.lat,
     lng: input.lng,
   });
@@ -299,16 +312,20 @@ export async function saveCustomerProfile(
     photoUrl: sanitizeUrl(input.photoUrl, '', 100000),
     address: clampStr(input.address, 300),
     landmark: clampStr(input.landmark, 160),
-    state: clampStr(region.state, 80),
-    city: clampStr(region.city, 80),
+    state: clampStr(fullLoc.state, 80),
+    district: clampStr(fullLoc.district, 80),
+    city: clampStr(fullLoc.city, 80),
+    village: clampStr(fullLoc.village, 100),
     lat: safeLat(input.lat),
     lng: safeLng(input.lng),
     updatedAt: serverTimestamp(),
   };
   try {
     if (isNew) {
+      const idCode = await allocateIdCode('customer');
       await setDoc(doc(db, 'customers', uid), {
         ...payload,
+        ...(idCode ? { idCode } : {}),
         createdAt: serverTimestamp(),
       });
     } else {
@@ -320,7 +337,9 @@ export async function saveCustomerProfile(
         address: payload.address,
         landmark: payload.landmark,
         state: payload.state,
+        district: payload.district,
         city: payload.city,
+        village: payload.village,
         lat: payload.lat,
         lng: payload.lng,
         updatedAt: serverTimestamp(),
@@ -441,7 +460,9 @@ export async function submitShopRegistration(
     address: string;
     landmark?: string;
     state?: string;
+    district?: string;
     city?: string;
+    village?: string;
     lat: number;
     lng: number;
     upiId: string;
@@ -503,10 +524,13 @@ export async function submitShopRegistration(
   const resolvedCategory = input.shopCategory
     ? getCommissionCategoryForMain(input.shopCategory)
     : input.category;
-  const region = inferStateCity({
+  const fullLoc = inferFullLocation({
     state: input.state,
+    district: input.district,
     city: input.city,
+    village: input.village,
     address: input.address,
+    landmark: input.landmark,
     lat: input.lat,
     lng: input.lng,
   });
@@ -518,8 +542,10 @@ export async function submitShopRegistration(
       ...(input.shopCategory ? { shopCategory: input.shopCategory } : {}),
       address: clampStr(input.address, 260),
       landmark: clampStr(input.landmark, 160),
-      state: clampStr(region.state, 80),
-      city: clampStr(region.city, 80),
+      state: clampStr(fullLoc.state, 80),
+      district: clampStr(fullLoc.district, 80),
+      city: clampStr(fullLoc.city, 80),
+      village: clampStr(fullLoc.village, 100),
       lat: safeLat(input.lat),
       lng: safeLng(input.lng),
       image: safeBanner,
@@ -530,16 +556,20 @@ export async function submitShopRegistration(
     });
     batch.update(kycRef, kycFields);
   } else {
+    const idCode = await allocateIdCode('shop');
     batch.set(shopRef, {
       id: uid,
+      ...(idCode ? { idCode } : {}),
       ownerUid: uid,
       name: clampStr(input.shopName, 120),
       category: resolvedCategory,
       ...(input.shopCategory ? { shopCategory: input.shopCategory } : {}),
       address: clampStr(input.address, 260),
       landmark: clampStr(input.landmark, 160),
-      state: clampStr(region.state, 80),
-      city: clampStr(region.city, 80),
+      state: clampStr(fullLoc.state, 80),
+      district: clampStr(fullLoc.district, 80),
+      city: clampStr(fullLoc.city, 80),
+      village: clampStr(fullLoc.village, 100),
       lat: safeLat(input.lat),
       lng: safeLng(input.lng),
       image: safeBanner,
@@ -1044,7 +1074,9 @@ export async function submitRiderRegistration(
     licenseNumber: string;
     area: string;
     state?: string;
+    district?: string;
     city?: string;
+    village?: string;
     idCardUrl?: string;
     aadhaarNumber?: string;
     aadhaarPhotoUrl?: string;
@@ -1092,9 +1124,11 @@ export async function submitRiderRegistration(
     updatedAt: serverTimestamp(),
   };
 
-  const region = inferStateCity({
+  const fullLoc = inferFullLocation({
     state: input.state,
+    district: input.district,
     city: input.city,
+    village: input.village,
     address: input.area,
     lat: input.lat ?? REWARI_DEFAULT_COORDS.lat,
     lng: input.lng ?? REWARI_DEFAULT_COORDS.lng,
@@ -1104,8 +1138,10 @@ export async function submitRiderRegistration(
     batch.update(riderRef, {
       name: clampStr(input.fullName, 100),
       area: clampStr(input.area, 160),
-      state: clampStr(region.state, 80),
-      city: clampStr(region.city, 80),
+      state: clampStr(fullLoc.state, 80),
+      district: clampStr(fullLoc.district, 80),
+      city: clampStr(fullLoc.city, 80),
+      village: clampStr(fullLoc.village, 100),
       vehicle: vehicleDisplay,
       photoUrl: safeProfile,
       isOnline: false,
@@ -1114,12 +1150,16 @@ export async function submitRiderRegistration(
     });
     batch.update(kycRef, kycFields);
   } else {
+    const idCode = await allocateIdCode('rider');
     batch.set(riderRef, {
       uid,
+      ...(idCode ? { idCode } : {}),
       name: clampStr(input.fullName, 100),
       area: clampStr(input.area, 160),
-      state: clampStr(region.state, 80),
-      city: clampStr(region.city, 80),
+      state: clampStr(fullLoc.state, 80),
+      district: clampStr(fullLoc.district, 80),
+      city: clampStr(fullLoc.city, 80),
+      village: clampStr(fullLoc.village, 100),
       vehicle: vehicleDisplay,
       photoUrl: safeProfile,
       isOnline: false,
@@ -2429,6 +2469,194 @@ export async function syncAllServiceCities(
     }
   }
   return synced;
+}
+
+// ------------------------------------------------------------------
+// Permanent Unique ID / Employee Codes (/app_settings/id_counters)
+// DG-C-1001 (Customers), DG-S-1001 (Shopkeepers), DG-R-1001 (Riders)
+// ------------------------------------------------------------------
+const ID_COUNTERS_REF = () => doc(db, 'app_settings', 'id_counters');
+
+function counterFieldForRole(role: EntityRole): 'customerSeq' | 'shopSeq' | 'riderSeq' {
+  if (role === 'customer') return 'customerSeq';
+  if (role === 'shop') return 'shopSeq';
+  return 'riderSeq';
+}
+
+export async function allocateIdCode(role: EntityRole): Promise<string | null> {
+  const field = counterFieldForRole(role);
+  try {
+    const nextSeq = await runTransaction(db, async (tx) => {
+      const ref = ID_COUNTERS_REF();
+      const snap = await tx.get(ref);
+      const data = snap.exists() ? (snap.data() as Record<string, unknown>) : {};
+      const customerSeq =
+        typeof data.customerSeq === 'number' && data.customerSeq >= ID_CODE_START_SEQ
+          ? Math.floor(data.customerSeq)
+          : ID_CODE_START_SEQ;
+      const shopSeq =
+        typeof data.shopSeq === 'number' && data.shopSeq >= ID_CODE_START_SEQ
+          ? Math.floor(data.shopSeq)
+          : ID_CODE_START_SEQ;
+      const riderSeq =
+        typeof data.riderSeq === 'number' && data.riderSeq >= ID_CODE_START_SEQ
+          ? Math.floor(data.riderSeq)
+          : ID_CODE_START_SEQ;
+
+      const nextCounts = { customerSeq, shopSeq, riderSeq };
+      nextCounts[field] += 1;
+
+      if (snap.exists()) {
+        tx.update(ref, {
+          [field]: nextCounts[field],
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        tx.set(ref, {
+          ...nextCounts,
+          updatedAt: serverTimestamp(),
+        });
+      }
+      return nextCounts[field];
+    });
+    return formatIdCode(role, nextSeq);
+  } catch (err) {
+    console.warn('Could not allocate sequential idCode (will backfill from Admin):', err);
+    return null;
+  }
+}
+
+function createdAtMs(docItem: { createdAt?: { seconds?: number } | null }): number {
+  const sec = docItem.createdAt?.seconds;
+  return typeof sec === 'number' ? sec : Number.MAX_SAFE_INTEGER;
+}
+
+export async function backfillMissingIdCodes(input: {
+  customers: CustomerProfileDoc[];
+  shops: ShopDoc[];
+  riders: RiderDoc[];
+}): Promise<{ customersAssigned: number; shopsAssigned: number; ridersAssigned: number }> {
+  const missingCustomers = input.customers
+    .filter((c) => !isValidIdCode(c.idCode))
+    .sort((a, b) => createdAtMs(a) - createdAtMs(b));
+  const missingShops = input.shops
+    .filter((s) => !isValidIdCode(s.idCode))
+    .sort((a, b) => createdAtMs(a) - createdAtMs(b));
+  const missingRiders = input.riders
+    .filter((r) => !isValidIdCode(r.idCode))
+    .sort((a, b) => createdAtMs(a) - createdAtMs(b));
+
+  if (missingCustomers.length === 0 && missingShops.length === 0 && missingRiders.length === 0) {
+    return { customersAssigned: 0, shopsAssigned: 0, ridersAssigned: 0 };
+  }
+
+  let customerSeq = maxSequenceFromDocs(input.customers, 'customer', ID_CODE_START_SEQ);
+  let shopSeq = maxSequenceFromDocs(input.shops, 'shop', ID_CODE_START_SEQ);
+  let riderSeq = maxSequenceFromDocs(input.riders, 'rider', ID_CODE_START_SEQ);
+
+  try {
+    const snap = await getDoc(ID_COUNTERS_REF());
+    if (snap.exists()) {
+      const data = snap.data() as Record<string, unknown>;
+      if (typeof data.customerSeq === 'number') {
+        customerSeq = Math.max(customerSeq, Math.floor(data.customerSeq));
+      }
+      if (typeof data.shopSeq === 'number') {
+        shopSeq = Math.max(shopSeq, Math.floor(data.shopSeq));
+      }
+      if (typeof data.riderSeq === 'number') {
+        riderSeq = Math.max(riderSeq, Math.floor(data.riderSeq));
+      }
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, 'app_settings/id_counters');
+  }
+
+  const ops: Array<{ col: 'customers' | 'shops' | 'riders'; id: string; idCode: string }> = [];
+  for (const c of missingCustomers) {
+    customerSeq += 1;
+    ops.push({ col: 'customers', id: c.uid, idCode: formatIdCode('customer', customerSeq) });
+  }
+  for (const s of missingShops) {
+    shopSeq += 1;
+    ops.push({ col: 'shops', id: s.id, idCode: formatIdCode('shop', shopSeq) });
+  }
+  for (const r of missingRiders) {
+    riderSeq += 1;
+    ops.push({ col: 'riders', id: r.uid, idCode: formatIdCode('rider', riderSeq) });
+  }
+
+  const batchSize = 350;
+  for (let i = 0; i < ops.length; i += batchSize) {
+    const chunk = ops.slice(i, i + batchSize);
+    const batch = writeBatch(db);
+    for (const op of chunk) {
+      batch.update(doc(db, op.col, op.id), {
+        idCode: op.idCode,
+        updatedAt: serverTimestamp(),
+      });
+    }
+    try {
+      await batch.commit();
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, 'idCode_backfill');
+    }
+  }
+
+  try {
+    await setDoc(ID_COUNTERS_REF(), {
+      customerSeq,
+      shopSeq,
+      riderSeq,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, 'app_settings/id_counters');
+  }
+
+  return {
+    customersAssigned: missingCustomers.length,
+    shopsAssigned: missingShops.length,
+    ridersAssigned: missingRiders.length,
+  };
+}
+
+export async function adminAssignSingleIdCode(
+  role: EntityRole,
+  docId: string,
+  existingDocs: { idCode?: string | null }[]
+): Promise<string> {
+  const field = counterFieldForRole(role);
+  const colName = role === 'customer' ? 'customers' : role === 'shop' ? 'shops' : 'riders';
+  const maxLocal = maxSequenceFromDocs(existingDocs, role, ID_CODE_START_SEQ);
+  return runTransaction(db, async (tx) => {
+    const cRef = ID_COUNTERS_REF();
+    const targetRef = doc(db, colName, docId);
+    const [cSnap, tSnap] = await Promise.all([tx.get(cRef), tx.get(targetRef)]);
+    if (tSnap.exists()) {
+      const existingCode = tSnap.data()?.idCode;
+      if (isValidIdCode(existingCode)) return existingCode;
+    }
+    const cData = cSnap.exists() ? (cSnap.data() as Record<string, unknown>) : {};
+    const customerSeq = Math.max(
+      ID_CODE_START_SEQ,
+      typeof cData.customerSeq === 'number' ? Math.floor(cData.customerSeq) : ID_CODE_START_SEQ
+    );
+    const shopSeq = Math.max(
+      ID_CODE_START_SEQ,
+      typeof cData.shopSeq === 'number' ? Math.floor(cData.shopSeq) : ID_CODE_START_SEQ
+    );
+    const riderSeq = Math.max(
+      ID_CODE_START_SEQ,
+      typeof cData.riderSeq === 'number' ? Math.floor(cData.riderSeq) : ID_CODE_START_SEQ
+    );
+    const nextCounts = { customerSeq, shopSeq, riderSeq };
+    nextCounts[field] = Math.max(nextCounts[field], maxLocal) + 1;
+    const code = formatIdCode(role, nextCounts[field]);
+    tx.set(cRef, { ...nextCounts, updatedAt: serverTimestamp() });
+    tx.update(targetRef, { idCode: code, updatedAt: serverTimestamp() });
+    return code;
+  });
 }
 
 

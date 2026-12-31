@@ -18,6 +18,7 @@ export type RiderApprovalStatus = 'PENDING_KYC' | 'APPROVED' | 'BLOCKED' | 'REJE
 
 export interface CustomerProfileDoc {
   uid: string;
+  idCode?: string;
   name: string;
   email?: string;
   phone: string;
@@ -25,7 +26,9 @@ export interface CustomerProfileDoc {
   address: string;
   landmark?: string;
   state?: string;
+  district?: string;
   city?: string;
+  village?: string;
   lat: number;
   lng: number;
   createdAt?: Timestamp | null;
@@ -34,6 +37,7 @@ export interface CustomerProfileDoc {
 
 export interface ShopDoc {
   id: string;
+  idCode?: string;
   ownerUid: string;
   name: string;
   category: ShopCategory;
@@ -41,7 +45,9 @@ export interface ShopDoc {
   address: string;
   landmark?: string;
   state?: string;
+  district?: string;
   city?: string;
+  village?: string;
   lat: number;
   lng: number;
   image?: string;
@@ -113,10 +119,13 @@ export interface ProductDoc {
 
 export interface RiderDoc {
   uid: string;
+  idCode?: string;
   name: string;
   area: string;
   state?: string;
+  district?: string;
   city?: string;
+  village?: string;
   vehicle: string;
   photoUrl?: string;
   isOnline: boolean;
@@ -305,5 +314,12 @@ export interface ServiceCityDoc {
   approvedShops: number;
   approvedRiders: number;
   onlineRiders: number;
+  updatedAt?: Timestamp | null;
+}
+
+export interface IdCountersDoc {
+  customerSeq: number;
+  shopSeq: number;
+  riderSeq: number;
   updatedAt?: Timestamp | null;
 }

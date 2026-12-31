@@ -42,6 +42,7 @@ import {
   MAIN_CATEGORIES,
 } from '../constants/catalogTree';
 import {
+  backfillMissingIdCodes,
   markOrdersRiderPayoutPaid,
   markOrdersShopPayoutPaid,
   reviewCashDeposit,
@@ -73,13 +74,17 @@ import {
   SupportTicketDoc,
 } from '../types/firebase';
 import { formatINR, formatTime, sanitizeUrl } from '../utils/format';
+import { getDisplayIdCode, isValidIdCode } from '../utils/idCode';
 import { AdminAuthCard } from '../components/admin/AdminAuthCard';
 import { AdminCalendarView } from '../components/admin/AdminCalendarView';
 import { AdminCouponsManager } from '../components/admin/AdminCouponsManager';
+import { AdminCustomersPage } from '../components/admin/AdminCustomersPage';
 import { AdminLocationsView } from '../components/admin/AdminLocationsView';
 import { AdminNotificationsCard } from '../components/admin/AdminNotificationsCard';
 import { AdminOrdersKanban } from '../components/admin/AdminOrdersKanban';
 import { AdminProfileDrawer } from '../components/admin/AdminProfileDrawer';
+import { AdminRidersPage } from '../components/admin/AdminRidersPage';
+import { AdminShopkeepersPage } from '../components/admin/AdminShopkeepersPage';
 import { AdminSupportView } from '../components/admin/AdminSupportView';
 import { AdminTeamView } from '../components/admin/AdminTeamView';
 import { MasterRateCardSettings } from '../components/admin/MasterRateCardSettings';
@@ -141,8 +146,18 @@ const MENU_ITEMS: {
   { id: 'orders', label: 'Live Orders', shortLabel: 'Orders', icon: ClipboardList },
   { id: 'calendar', label: 'Calendar', shortLabel: 'Calendar', icon: CalendarDays },
   { id: 'analytics', label: 'Analytics', shortLabel: 'Stats', icon: BarChart3 },
-  { id: 'team', label: 'Team', shortLabel: 'Team', icon: Users },
   { id: 'locations', label: 'States / Locations', shortLabel: 'Cities', icon: Globe },
+];
+
+const DIRECTORY_ITEMS: {
+  id: AdminTab;
+  label: string;
+  shortLabel: string;
+  icon: React.ComponentType<{ className?: string }>;
+}[] = [
+  { id: 'customers', label: 'Customers', shortLabel: 'Customers', icon: Users },
+  { id: 'shops', label: 'Shopkeepers / Partners', shortLabel: 'Shops', icon: Store },
+  { id: 'riders', label: 'Riders / Delivery Fleet', shortLabel: 'Riders', icon: Bike },
 ];
 
 const GENERAL_ITEMS: {
@@ -157,7 +172,7 @@ const GENERAL_ITEMS: {
   { id: 'settings', label: 'Settings', shortLabel: 'Settings', icon: Settings },
 ];
 
-const TABLET_NAV_ITEMS = [...MENU_ITEMS, ...GENERAL_ITEMS];
+const TABLET_NAV_ITEMS = [...MENU_ITEMS, ...DIRECTORY_ITEMS, ...GENERAL_ITEMS];
 
 const MOBILE_DOCK_ITEMS: {
   id: AdminTab;
@@ -166,9 +181,9 @@ const MOBILE_DOCK_ITEMS: {
 }[] = [
   { id: 'overview', label: 'Home', icon: LayoutDashboard },
   { id: 'orders', label: 'Orders', icon: ClipboardList },
-  { id: 'locations', label: 'Cities', icon: Globe },
-  { id: 'team', label: 'Team', icon: Users },
-  { id: 'settings', label: 'Settings', icon: Settings },
+  { id: 'customers', label: 'Customers', icon: Users },
+  { id: 'shops', label: 'Shops', icon: Store },
+  { id: 'riders', label: 'Riders', icon: Bike },
 ];
 
 export const AdminPortal: React.FC = () => {
@@ -393,6 +408,55 @@ export const AdminPortal: React.FC = () => {
   const initialLoading =
     !loadedFlags.orders || !loadedFlags.shops || !loadedFlags.riders || !loadedFlags.customers;
 
+  // Guarded one-time automatic backfill of permanent DG-C / DG-S / DG-R codes for legacy records
+  const autoBackfillAttemptedRef = useRef(false);
+  const [backfillingIds, setBackfillingIds] = useState(false);
+
+  const runIdCodeBackfill = async (silent = false) => {
+    if (backfillingIds || !isAdmin) return;
+    setBackfillingIds(true);
+    try {
+      const res = await backfillMissingIdCodes({ customers, shops, riders });
+      const total = res.customersAssigned + res.shopsAssigned + res.ridersAssigned;
+      if (total > 0) {
+        notify(
+          `Assigned IDs: ${res.customersAssigned} Customers, ${res.shopsAssigned} Shops, ${res.ridersAssigned} Riders.`,
+          'success'
+        );
+      } else if (!silent) {
+        notify('All records already have permanent ID codes.', 'info');
+      }
+    } catch {
+      if (!silent) {
+        notify('Could not assign missing IDs yet — check Firestore rules deployment.', 'error');
+      }
+    } finally {
+      setBackfillingIds(false);
+    }
+  };
+
+  useEffect(() => {
+    if (autoBackfillAttemptedRef.current) return;
+    if (
+      !authReady ||
+      !isAdmin ||
+      !loadedFlags.customers ||
+      !loadedFlags.shops ||
+      !loadedFlags.riders
+    ) {
+      return;
+    }
+    const missingAny =
+      customers.some((c) => !isValidIdCode(c.idCode)) ||
+      shops.some((s) => !isValidIdCode(s.idCode)) ||
+      riders.some((r) => !isValidIdCode(r.idCode));
+    autoBackfillAttemptedRef.current = true;
+    if (missingAny) {
+      void runIdCodeBackfill(true);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [authReady, isAdmin, loadedFlags.customers, loadedFlags.shops, loadedFlags.riders]);
+
   const onTheWayOrders = useMemo(
     () =>
       orders.filter(
@@ -511,13 +575,25 @@ export const AdminPortal: React.FC = () => {
         )
         .slice(0, 4),
       shops: shops
-        .filter((s) => `${s.name} ${s.category} ${s.address}`.toLowerCase().includes(q))
+        .filter((s) =>
+          `${s.idCode || ''} ${s.name} ${s.category} ${s.shopCategory || ''} ${s.state || ''} ${s.district || ''} ${s.city || ''} ${s.village || ''} ${s.address}`
+            .toLowerCase()
+            .includes(q)
+        )
         .slice(0, 4),
       riders: riders
-        .filter((r) => `${r.name} ${r.vehicle} ${r.area}`.toLowerCase().includes(q))
+        .filter((r) =>
+          `${r.idCode || ''} ${r.name} ${r.vehicle} ${r.state || ''} ${r.district || ''} ${r.city || ''} ${r.village || ''} ${r.area}`
+            .toLowerCase()
+            .includes(q)
+        )
         .slice(0, 4),
       customers: customers
-        .filter((c) => `${c.name} ${c.phone} ${c.email || ''}`.toLowerCase().includes(q))
+        .filter((c) =>
+          `${c.idCode || ''} ${c.name} ${c.phone} ${c.email || ''} ${c.state || ''} ${c.district || ''} ${c.city || ''} ${c.village || ''} ${c.address}`
+            .toLowerCase()
+            .includes(q)
+        )
         .slice(0, 4),
     };
   }, [debouncedSearchQuery, orders, shops, riders, customers]);
@@ -740,6 +816,63 @@ export const AdminPortal: React.FC = () => {
                       </span>
                       {badge > 0 && (
                         <span className="relative z-10 rounded-md px-1.5 py-0.5 text-[10px] font-bold dg-admin-accent-bg tabular-nums">
+                          {badge}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* DIRECTORY / USERS */}
+              <div className="space-y-1">
+                <p className="px-3 pb-1 text-[10px] font-bold tracking-wider text-slate-400 uppercase">
+                  Directory / Users
+                </p>
+                {DIRECTORY_ITEMS.map((item) => {
+                  const Icon = item.icon;
+                  const active = tab === item.id;
+                  const badge =
+                    item.id === 'customers'
+                      ? customers.length
+                      : item.id === 'shops'
+                        ? shops.length
+                        : item.id === 'riders'
+                          ? riders.length
+                          : 0;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => setTab(item.id)}
+                      className={`relative flex w-full items-center justify-between rounded-xl px-3 py-2.5 text-sm font-semibold transition cursor-pointer ${
+                        active
+                          ? 'text-slate-900 dark:text-white font-bold'
+                          : 'text-slate-500 hover:bg-slate-50 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-white/5 dark:hover:text-white'
+                      }`}
+                    >
+                      {active && (
+                        <motion.span
+                          layoutId="dg-sidebar-active-bg"
+                          transition={{ type: 'spring', stiffness: 420, damping: 32 }}
+                          className="absolute inset-0 rounded-xl bg-[var(--dg-accent-soft)]"
+                        />
+                      )}
+                      {active && (
+                        <motion.span
+                          layoutId="dg-sidebar-active-bar"
+                          transition={{ type: 'spring', stiffness: 420, damping: 32 }}
+                          className="absolute -left-4 top-2 bottom-2 w-1 rounded-r-full dg-admin-accent-bg"
+                        />
+                      )}
+                      <span className="relative z-10 flex items-center gap-3 min-w-0">
+                        <Icon
+                          className={`h-[18px] w-[18px] shrink-0 ${active ? 'dg-admin-accent-text' : ''}`}
+                        />
+                        <span className="truncate">{item.label}</span>
+                      </span>
+                      {!showDataSkeleton && (
+                        <span className="relative z-10 ml-1 rounded-md bg-slate-100 px-1.5 py-0.5 text-[10px] font-bold text-slate-600 tabular-nums dark:bg-white/10 dark:text-slate-300">
                           {badge}
                         </span>
                       )}
@@ -1240,8 +1373,7 @@ export const AdminPortal: React.FC = () => {
                         <button
                           type="button"
                           onClick={() => {
-                            setTeamRoleTab('riders');
-                            setTab('team');
+                            setTab('riders');
                           }}
                           className="dg-admin-surface group rounded-3xl p-5 text-left transition hover:border-slate-300 dark:hover:border-white/20 cursor-pointer"
                         >
@@ -1273,8 +1405,7 @@ export const AdminPortal: React.FC = () => {
                         <button
                           type="button"
                           onClick={() => {
-                            setTeamRoleTab('shops');
-                            setTab('team');
+                            setTab('shops');
                           }}
                           className="dg-admin-surface group rounded-3xl p-5 text-left transition hover:border-slate-300 dark:hover:border-white/20 cursor-pointer"
                         >
@@ -1492,16 +1623,29 @@ export const AdminPortal: React.FC = () => {
                             <h3 className="text-base font-bold text-slate-900 dark:text-white tracking-tight">
                               Team &amp; Partners
                             </h3>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setTeamRoleTab('ALL');
-                                setTab('team');
-                              }}
-                              className="rounded-full border border-slate-200 px-3 py-1 text-[11px] font-bold text-slate-700 hover:bg-slate-50 dark:border-white/10 dark:text-slate-300 cursor-pointer"
-                            >
-                              + Open Team
-                            </button>
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => setTab('riders')}
+                                className="rounded-full border border-slate-200 px-2.5 py-1 text-[11px] font-bold text-slate-700 hover:bg-slate-50 dark:border-white/10 dark:text-slate-300 cursor-pointer"
+                              >
+                                Riders
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setTab('shops')}
+                                className="rounded-full border border-slate-200 px-2.5 py-1 text-[11px] font-bold text-slate-700 hover:bg-slate-50 dark:border-white/10 dark:text-slate-300 cursor-pointer"
+                              >
+                                Shops
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setTab('customers')}
+                                className="rounded-full border border-slate-200 px-2.5 py-1 text-[11px] font-bold text-slate-700 hover:bg-slate-50 dark:border-white/10 dark:text-slate-300 cursor-pointer"
+                              >
+                                Customers
+                              </button>
+                            </div>
                           </div>
 
                           {showDataSkeleton ? (
@@ -1711,7 +1855,49 @@ export const AdminPortal: React.FC = () => {
                     </motion.div>
                   )}
 
-                  {/* ---------------------- 5. TEAM DIRECTORY ---------------------- */}
+                  {/* ---------------------- 5A. CUSTOMERS DIRECTORY ---------------------- */}
+                  {tab === 'customers' && (
+                    <AdminCustomersPage
+                      key="tab-customers"
+                      customers={customers}
+                      orders={orders}
+                      dataSyncing={showDataSkeleton}
+                      backfillingIds={backfillingIds}
+                      onBackfillIds={() => void runIdCodeBackfill(false)}
+                      onOpenProfile={openProfile}
+                    />
+                  )}
+
+                  {/* ---------------------- 5B. SHOPKEEPERS / PARTNERS ---------------------- */}
+                  {tab === 'shops' && (
+                    <AdminShopkeepersPage
+                      key="tab-shops"
+                      shops={shops}
+                      orders={orders}
+                      shopKycMap={shopKycMap}
+                      dataSyncing={showDataSkeleton}
+                      backfillingIds={backfillingIds}
+                      onBackfillIds={() => void runIdCodeBackfill(false)}
+                      onOpenProfile={openProfile}
+                    />
+                  )}
+
+                  {/* ---------------------- 5C. RIDERS / DELIVERY FLEET ---------------------- */}
+                  {tab === 'riders' && (
+                    <AdminRidersPage
+                      key="tab-riders"
+                      riders={riders}
+                      orders={orders}
+                      riderKycMap={riderKycMap}
+                      onTheWayRiderIds={onTheWayRiderIds}
+                      dataSyncing={showDataSkeleton}
+                      backfillingIds={backfillingIds}
+                      onBackfillIds={() => void runIdCodeBackfill(false)}
+                      onOpenProfile={openProfile}
+                    />
+                  )}
+
+                  {/* ---------------------- 5D. LEGACY TEAM FALLBACK ---------------------- */}
                   {tab === 'team' && (
                     <AdminTeamView
                       key="tab-team"
@@ -2530,8 +2716,11 @@ export const AdminPortal: React.FC = () => {
                                 className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left hover:bg-slate-50 dark:hover:bg-white/5 cursor-pointer"
                               >
                                 <Bike className="h-4 w-4 dg-admin-accent-text" />
-                                <span className="text-xs font-bold text-slate-900 dark:text-white">
+                                <span className="text-xs font-bold text-slate-900 dark:text-white truncate">
                                   {r.name}
+                                </span>
+                                <span className="font-mono text-[10px] font-bold text-amber-600 dark:text-amber-300">
+                                  {getDisplayIdCode(r.idCode, 'rider')}
                                 </span>
                                 <span className="ml-auto text-[11px] text-slate-400">Rider</span>
                               </button>
@@ -2547,8 +2736,11 @@ export const AdminPortal: React.FC = () => {
                                 className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left hover:bg-slate-50 dark:hover:bg-white/5 cursor-pointer"
                               >
                                 <Store className="h-4 w-4 dg-admin-accent-text" />
-                                <span className="text-xs font-bold text-slate-900 dark:text-white">
+                                <span className="text-xs font-bold text-slate-900 dark:text-white truncate">
                                   {s.name}
+                                </span>
+                                <span className="font-mono text-[10px] font-bold text-sky-600 dark:text-sky-300">
+                                  {getDisplayIdCode(s.idCode, 'shop')}
                                 </span>
                                 <span className="ml-auto text-[11px] text-slate-400">Shop</span>
                               </button>
@@ -2564,8 +2756,11 @@ export const AdminPortal: React.FC = () => {
                                 className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left hover:bg-slate-50 dark:hover:bg-white/5 cursor-pointer"
                               >
                                 <Users className="h-4 w-4 dg-admin-accent-text" />
-                                <span className="text-xs font-bold text-slate-900 dark:text-white">
+                                <span className="text-xs font-bold text-slate-900 dark:text-white truncate">
                                   {c.name || c.phone}
+                                </span>
+                                <span className="font-mono text-[10px] font-bold text-emerald-600 dark:text-emerald-300">
+                                  {getDisplayIdCode(c.idCode, 'customer')}
                                 </span>
                                 <span className="ml-auto text-[11px] text-slate-400">Customer</span>
                               </button>

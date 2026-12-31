@@ -45,12 +45,17 @@
       "type": "object",
       "properties": {
         "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "idCode": { "type": "string", "maxLength": 24, "pattern": "^DG-(C|S|R)-[0-9]{4,10}$" },
         "name": { "type": "string", "minLength": 1, "maxLength": 100 },
         "email": { "type": "string", "maxLength": 160 },
         "phone": { "type": "string", "minLength": 6, "maxLength": 24 },
         "photoUrl": { "type": "string", "maxLength": 100000 },
         "address": { "type": "string", "minLength": 3, "maxLength": 300 },
         "landmark": { "type": "string", "maxLength": 160 },
+        "state": { "type": "string", "maxLength": 80 },
+        "district": { "type": "string", "maxLength": 80 },
+        "city": { "type": "string", "maxLength": 80 },
+        "village": { "type": "string", "maxLength": 100 },
         "lat": { "type": "number" },
         "lng": { "type": "number" },
         "createdAt": { "type": "string" },
@@ -64,11 +69,16 @@
       "type": "object",
       "properties": {
         "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "idCode": { "type": "string", "maxLength": 24, "pattern": "^DG-(C|S|R)-[0-9]{4,10}$" },
         "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "name": { "type": "string", "minLength": 2, "maxLength": 120 },
         "category": { "type": "string", "enum": ["Kirana", "Garments", "Handloom", "General Store", "Food", "Medical"] },
         "address": { "type": "string", "minLength": 3, "maxLength": 260 },
         "landmark": { "type": "string", "maxLength": 160 },
+        "state": { "type": "string", "maxLength": 80 },
+        "district": { "type": "string", "maxLength": 80 },
+        "city": { "type": "string", "maxLength": 80 },
+        "village": { "type": "string", "maxLength": 100 },
         "lat": { "type": "number" },
         "lng": { "type": "number" },
         "image": { "type": "string", "maxLength": 100000 },
@@ -137,8 +147,13 @@
       "type": "object",
       "properties": {
         "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "idCode": { "type": "string", "maxLength": 24, "pattern": "^DG-(C|S|R)-[0-9]{4,10}$" },
         "name": { "type": "string", "minLength": 2, "maxLength": 100 },
         "area": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "state": { "type": "string", "maxLength": 80 },
+        "district": { "type": "string", "maxLength": 80 },
+        "city": { "type": "string", "maxLength": 80 },
+        "village": { "type": "string", "maxLength": 100 },
         "vehicle": { "type": "string", "minLength": 2, "maxLength": 120 },
         "photoUrl": { "type": "string", "maxLength": 500 },
         "isOnline": { "type": "boolean" },
@@ -215,6 +230,18 @@
         "updatedAt": { "type": "string" }
       },
       "required": ["id", "orderNumber", "shopId", "shopOwnerUid", "shopName", "shopCategory", "customerId", "customerName", "deliveryAddress", "paymentMode", "paymentStatus", "status", "pickupOtp", "deliveryOtp", "subtotal", "deliveryFee", "totalAmount", "riderEarning", "distanceKm", "createdAt", "updatedAt"]
+    },
+    "IdCounters": {
+      "title": "IdCounters",
+      "description": "Atomic sequence counters for generating permanent DG-C/DG-S/DG-R ID codes.",
+      "type": "object",
+      "properties": {
+        "customerSeq": { "type": "number" },
+        "shopSeq": { "type": "number" },
+        "riderSeq": { "type": "number" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["customerSeq", "shopSeq", "riderSeq", "updatedAt"]
     }
   },
   "firestore": {
@@ -225,6 +252,10 @@
     "/settings/{settingId}": {
       "schema": { "$ref": "#/entities/RateCard" },
       "description": "Global platform configuration including rateCard and appReleases."
+    },
+    "/app_settings/{settingId}": {
+      "schema": { "$ref": "#/entities/IdCounters" },
+      "description": "Application settings including rate_card and id_counters."
     },
     "/customers/{uid}": {
       "schema": { "$ref": "#/entities/CustomerProfile" },

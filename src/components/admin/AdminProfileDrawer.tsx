@@ -1,4 +1,4 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
@@ -6,6 +6,7 @@ import {
   Bike,
   Check,
   Clock,
+  Copy,
   Mail,
   MapPin,
   PauseCircle,
@@ -26,6 +27,8 @@ import {
 import { OrderDoc, RiderKycDoc, ShopKycDoc } from '../../types/firebase';
 import { useToast } from '../../context/ToastContext';
 import { formatINR, getLastActiveInfo, sanitizeUrl } from '../../utils/format';
+import { EntityRole, getDisplayIdCode, isValidIdCode } from '../../utils/idCode';
+import { inferFullLocation } from '../../utils/location';
 import {
   ConfirmActionState,
   getAvatarTone,
@@ -55,6 +58,47 @@ export const AdminProfileDrawer: React.FC<AdminProfileDrawerProps> = ({
   onRequestConfirm,
 }) => {
   const { notify } = useToast();
+  const [copiedCode, setCopiedCode] = useState<string | null>(null);
+
+  const renderIdBadge = (rawCode: string | undefined, role: EntityRole) => {
+    const display = getDisplayIdCode(rawCode, role);
+    const copyable = isValidIdCode(rawCode);
+    return (
+      <div className="mt-2 inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1 font-mono text-[11px] font-extrabold text-slate-800 dark:border-white/10 dark:bg-white/5 dark:text-emerald-300">
+        <span>{display}</span>
+        {copyable && (
+          <button
+            type="button"
+            onClick={() => {
+              navigator.clipboard
+                ?.writeText(display)
+                .then(() => {
+                  setCopiedCode(display);
+                  notify(`Copied ${display}`, 'success');
+                  window.setTimeout(
+                    () => setCopiedCode((prev) => (prev === display ? null : prev)),
+                    1600
+                  );
+                })
+                .catch(() => notify('Could not copy ID', 'error'));
+            }}
+            className="inline-flex items-center gap-1 rounded-md px-1 py-0.5 text-[10px] font-sans font-bold text-slate-500 hover:bg-slate-200/70 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-white/10 cursor-pointer"
+            aria-label={`Copy ${display}`}
+          >
+            {copiedCode === display ? (
+              <>
+                <Check className="h-3 w-3 text-emerald-500" /> Copied
+              </>
+            ) : (
+              <>
+                <Copy className="h-3 w-3" /> Copy ID
+              </>
+            )}
+          </button>
+        )}
+      </div>
+    );
+  };
 
   useEffect(() => {
     if (!target) return;
@@ -90,6 +134,16 @@ export const AdminProfileDrawer: React.FC<AdminProfileDrawerProps> = ({
         { label: 'License', url: kyc?.licensePhotoUrl || kyc?.idCardUrl },
         { label: 'Bike RC', url: kyc?.rcPhotoUrl },
       ].filter((p) => sanitizeUrl(p.url));
+
+      const loc = inferFullLocation({
+        state: rider.state,
+        district: rider.district,
+        city: rider.city,
+        village: rider.village,
+        address: rider.area,
+        lat: rider.lat,
+        lng: rider.lng,
+      });
 
       const statusLabel =
         rider.approvalStatus === 'PENDING_KYC'
@@ -132,6 +186,7 @@ export const AdminProfileDrawer: React.FC<AdminProfileDrawerProps> = ({
               <Bike className="h-3.5 w-3.5" />
               Delivery Rider · {rider.vehicle}
             </p>
+            {renderIdBadge(rider.idCode, 'rider')}
             <span
               className={`mt-2.5 inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[11px] font-bold ${
                 rider.approvalStatus === 'APPROVED' && rider.isOnline
@@ -179,10 +234,19 @@ export const AdminProfileDrawer: React.FC<AdminProfileDrawerProps> = ({
             <div className="divide-y divide-slate-100 rounded-2xl border border-slate-100 dark:divide-white/5 dark:border-white/5">
               <div className="flex items-center justify-between gap-3 px-3.5 py-2.5 text-xs">
                 <span className="inline-flex items-center gap-2 text-slate-500 dark:text-slate-400">
-                  <MapPin className="h-3.5 w-3.5" /> Area
+                  <MapPin className="h-3.5 w-3.5" /> Location
                 </span>
                 <span className="font-semibold text-slate-900 dark:text-white text-right">
-                  {rider.area || 'Rewari'}
+                  {loc.village}, {loc.city}
+                  <span className="block text-[11px] font-medium text-slate-400">
+                    {loc.district} · {loc.state}
+                  </span>
+                </span>
+              </div>
+              <div className="flex items-center justify-between gap-3 px-3.5 py-2.5 text-xs">
+                <span className="text-slate-500 dark:text-slate-400">Area / Zone</span>
+                <span className="font-semibold text-slate-900 dark:text-white text-right">
+                  {rider.area || loc.city}
                 </span>
               </div>
               {phone && (
@@ -394,6 +458,17 @@ export const AdminProfileDrawer: React.FC<AdminProfileDrawerProps> = ({
         { label: 'FSSAI', url: kyc?.fssaiPhotoUrl },
       ].filter((p) => sanitizeUrl(p.url));
 
+      const shopLoc = inferFullLocation({
+        state: shop.state,
+        district: shop.district,
+        city: shop.city,
+        village: shop.village,
+        address: shop.address,
+        landmark: shop.landmark,
+        lat: shop.lat,
+        lng: shop.lng,
+      });
+
       return (
         <>
           <div className="flex flex-col items-center text-center pt-2 pb-5">
@@ -422,8 +497,9 @@ export const AdminProfileDrawer: React.FC<AdminProfileDrawerProps> = ({
             </h2>
             <p className="mt-0.5 inline-flex items-center gap-1.5 text-xs font-medium text-slate-500 dark:text-slate-400">
               <Store className="h-3.5 w-3.5" />
-              {shop.category} · Partner Shop
+              {shop.shopCategory || shop.category} · Partner Shop
             </p>
+            {renderIdBadge(shop.idCode, 'shop')}
             <span
               className={`mt-2.5 inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[11px] font-bold ${
                 shop.approvalStatus === 'APPROVED' && shop.isOpen
@@ -501,8 +577,17 @@ export const AdminProfileDrawer: React.FC<AdminProfileDrawerProps> = ({
               </div>
               <div className="flex items-center justify-between gap-3 px-3.5 py-2.5 text-xs">
                 <span className="inline-flex items-center gap-2 text-slate-500 dark:text-slate-400">
-                  <MapPin className="h-3.5 w-3.5" /> Address
+                  <MapPin className="h-3.5 w-3.5" /> Location
                 </span>
+                <span className="font-semibold text-slate-900 dark:text-white text-right">
+                  {shopLoc.village}, {shopLoc.city}
+                  <span className="block text-[11px] font-medium text-slate-400">
+                    {shopLoc.district} · {shopLoc.state}
+                  </span>
+                </span>
+              </div>
+              <div className="flex items-center justify-between gap-3 px-3.5 py-2.5 text-xs">
+                <span className="text-slate-500 dark:text-slate-400">Address</span>
                 <span className="font-medium text-slate-900 dark:text-white text-right max-w-[190px]">
                   {shop.address}
                 </span>
@@ -681,6 +766,16 @@ export const AdminProfileDrawer: React.FC<AdminProfileDrawerProps> = ({
       .reduce((s, o) => s + o.totalAmount, 0);
     const lastActive = getLastActiveInfo(cust.updatedAt || cust.createdAt);
     const avatar = sanitizeUrl(cust.photoUrl);
+    const custLoc = inferFullLocation({
+      state: cust.state,
+      district: cust.district,
+      city: cust.city,
+      village: cust.village,
+      address: cust.address,
+      landmark: cust.landmark,
+      lat: cust.lat,
+      lng: cust.lng,
+    });
 
     return (
       <>
@@ -712,6 +807,7 @@ export const AdminProfileDrawer: React.FC<AdminProfileDrawerProps> = ({
             <User className="h-3.5 w-3.5" />
             Customer Account
           </p>
+          {renderIdBadge(cust.idCode, 'customer')}
           <span
             className={`mt-2.5 inline-flex items-center rounded-full px-3 py-1 text-[11px] font-bold ${
               activeOrders.length > 0
@@ -770,6 +866,25 @@ export const AdminProfileDrawer: React.FC<AdminProfileDrawerProps> = ({
                 </span>
                 <span className="truncate font-semibold text-slate-900 dark:text-white max-w-[200px]">
                   {cust.email}
+                </span>
+              </div>
+            )}
+            <div className="flex items-center justify-between gap-3 px-3.5 py-2.5 text-xs">
+              <span className="inline-flex items-center gap-2 text-slate-500 dark:text-slate-400">
+                <MapPin className="h-3.5 w-3.5" /> Location
+              </span>
+              <span className="font-semibold text-slate-900 dark:text-white text-right">
+                {custLoc.village}, {custLoc.city}
+                <span className="block text-[11px] font-medium text-slate-400">
+                  {custLoc.district} · {custLoc.state}
+                </span>
+              </span>
+            </div>
+            {cust.address && (
+              <div className="flex items-center justify-between gap-3 px-3.5 py-2.5 text-xs">
+                <span className="text-slate-500 dark:text-slate-400">Address</span>
+                <span className="font-medium text-slate-900 dark:text-white text-right max-w-[195px]">
+                  {cust.address}
                 </span>
               </div>
             )}
