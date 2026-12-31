@@ -69,8 +69,8 @@ jobs:
           else
             VNAME="1.0.${RUN_NUMBER}"
             TAG="v${VNAME}"
-            NOTES="Automated build #${RUN_NUMBER} (build code ${VCODE}) from main."
-            SHOULD="false"
+            NOTES="Automated release v${VNAME} (build code ${VCODE}) from main. Install directly over the previous app to keep all data safe."
+            SHOULD="true"
           fi
           echo "version_name=${VNAME}" >> "$GITHUB_OUTPUT"
           echo "version_code=${VCODE}" >> "$GITHUB_OUTPUT"
@@ -252,11 +252,13 @@ jobs:
           path: ${{ matrix.apk_name }}
           if-no-files-found: error
 
-  publish-release:
-    name: Publish GitHub Release & Manifest
+  create-release:
+    name: Create GitHub Release & Manifest
     needs: [meta, build-apk]
     if: needs.meta.outputs.should_release == 'true'
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - name: Download all 4 APKs
         uses: actions/download-artifact@v4
@@ -297,6 +299,8 @@ jobs:
           target_commitish: ${{ github.sha }}
           name: DukanGo ${{ needs.meta.outputs.tag_name }}
           body: ${{ needs.meta.outputs.release_notes }}
+          make_latest: true
+          fail_on_unmatched_files: true
           files: |
             release-assets/*.apk
             release-assets/releases-manifest.json
