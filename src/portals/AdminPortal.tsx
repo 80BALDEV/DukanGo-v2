@@ -11,10 +11,12 @@ import {
   CheckCircle2,
   ClipboardList,
   Download,
+  FileSpreadsheet,
   Globe,
   LayoutDashboard,
   LifeBuoy,
   LogOut,
+  Menu,
   Moon,
   Palette,
   Search,
@@ -23,6 +25,7 @@ import {
   ShieldCheck,
   SlidersHorizontal,
   Smartphone,
+  Sparkles,
   Store,
   Sun,
   Ticket,
@@ -52,37 +55,51 @@ import {
   subscribeAllCouponsAdmin,
   subscribeAllCustomers,
   subscribeAllOrdersAdmin,
+  subscribeAllProductsAdmin,
+  subscribeAllReturnRequestsAdmin,
+  subscribeAllReviewsAdmin,
   subscribeAllRiderKyc,
   subscribeAllRiders,
   subscribeAllShopKyc,
   subscribeAllShops,
   subscribeAllSupportTicketsAdmin,
+  subscribeAbandonedCartsAdmin,
   subscribeRateCard,
   subscribeServiceCities,
+  subscribeStaffMembers,
 } from '../firebase/firestoreService';
 import { MainShopCategory, RateCardConfig } from '../types/domain';
 import {
+  AbandonedCartDoc,
   CashDepositDoc,
   CouponDoc,
   CustomerProfileDoc,
   OrderDoc,
+  OrderReviewDoc,
+  ProductDoc,
+  ReturnRequestDoc,
   RiderDoc,
   RiderKycDoc,
   ServiceCityDoc,
   ShopDoc,
   ShopKycDoc,
+  StaffMemberDoc,
+  StaffRoleType,
   SupportTicketDoc,
 } from '../types/firebase';
 import { formatINR, formatTime, sanitizeUrl } from '../utils/format';
 import { getDisplayIdCode, isValidIdCode } from '../utils/idCode';
+import { AdminApprovalsCenter } from '../components/admin/AdminApprovalsCenter';
 import { AdminAuthCard } from '../components/admin/AdminAuthCard';
 import { AdminCalendarView } from '../components/admin/AdminCalendarView';
 import { AdminCouponsManager } from '../components/admin/AdminCouponsManager';
+import { AdminCrmView } from '../components/admin/AdminCrmView';
 import { AdminCustomersPage } from '../components/admin/AdminCustomersPage';
 import { AdminLocationsView } from '../components/admin/AdminLocationsView';
 import { AdminNotificationsCard } from '../components/admin/AdminNotificationsCard';
 import { AdminOrdersKanban } from '../components/admin/AdminOrdersKanban';
 import { AdminProfileDrawer } from '../components/admin/AdminProfileDrawer';
+import { AdminReportsView } from '../components/admin/AdminReportsView';
 import { AdminRidersPage } from '../components/admin/AdminRidersPage';
 import { AdminShopkeepersPage } from '../components/admin/AdminShopkeepersPage';
 import { AdminSupportView } from '../components/admin/AdminSupportView';
@@ -90,7 +107,9 @@ import { AdminTeamView } from '../components/admin/AdminTeamView';
 import { MasterRateCardSettings } from '../components/admin/MasterRateCardSettings';
 import {
   BreakdownDonutChart,
+  CategorySalesBreakdown,
   FulfillmentGauge,
+  HourlySalesChart,
   OrderAnalyticsBars,
   ShiftTimerCard,
   ThroughputAreaChart,
@@ -106,6 +125,7 @@ import {
   ProfileDrawerTarget,
   SettingsSubTab,
   TeamRoleTab,
+  toJsDate,
   WeekStart,
 } from '../components/admin/adminTypes';
 import { AppReleasesCard } from '../components/admin/AppReleasesCard';
@@ -144,6 +164,7 @@ const MENU_ITEMS: {
 }[] = [
   { id: 'overview', label: 'Dashboard', shortLabel: 'Home', icon: LayoutDashboard },
   { id: 'orders', label: 'Live Orders', shortLabel: 'Orders', icon: ClipboardList },
+  { id: 'approvals', label: 'Approvals', shortLabel: 'Approve', icon: ShieldCheck },
   { id: 'calendar', label: 'Calendar', shortLabel: 'Calendar', icon: CalendarDays },
   { id: 'analytics', label: 'Analytics', shortLabel: 'Stats', icon: BarChart3 },
   { id: 'locations', label: 'States / Locations', shortLabel: 'Cities', icon: Globe },
@@ -158,6 +179,7 @@ const DIRECTORY_ITEMS: {
   { id: 'customers', label: 'Customers', shortLabel: 'Customers', icon: Users },
   { id: 'shops', label: 'Shopkeepers / Partners', shortLabel: 'Shops', icon: Store },
   { id: 'riders', label: 'Riders / Delivery Fleet', shortLabel: 'Riders', icon: Bike },
+  { id: 'crm', label: 'CRM & Offers', shortLabel: 'CRM', icon: Sparkles },
 ];
 
 const GENERAL_ITEMS: {
@@ -168,7 +190,8 @@ const GENERAL_ITEMS: {
 }[] = [
   { id: 'kyc', label: 'KYC Queue', shortLabel: 'KYC', icon: ShieldCheck },
   { id: 'payouts', label: 'Payouts', shortLabel: 'Pay', icon: Wallet },
-  { id: 'support', label: 'Support', shortLabel: 'Help', icon: LifeBuoy },
+  { id: 'support', label: 'Support Tickets', shortLabel: 'Help', icon: LifeBuoy },
+  { id: 'reports', label: 'Reports & Staff', shortLabel: 'Reports', icon: FileSpreadsheet },
   { id: 'settings', label: 'Settings', shortLabel: 'Settings', icon: Settings },
 ];
 
@@ -181,7 +204,7 @@ const MOBILE_DOCK_ITEMS: {
 }[] = [
   { id: 'overview', label: 'Home', icon: LayoutDashboard },
   { id: 'orders', label: 'Orders', icon: ClipboardList },
-  { id: 'customers', label: 'Customers', icon: Users },
+  { id: 'approvals', label: 'Approve', icon: ShieldCheck },
   { id: 'shops', label: 'Shops', icon: Store },
   { id: 'riders', label: 'Riders', icon: Bike },
 ];
@@ -203,7 +226,7 @@ export const AdminPortal: React.FC = () => {
     } catch {
       // Ignore storage errors
     }
-    return 'forest';
+    return 'ember';
   });
   const [weekStart, setWeekStart] = useState<WeekStart>(() => {
     try {
@@ -248,10 +271,14 @@ export const AdminPortal: React.FC = () => {
   const debouncedSearchQuery = useDebouncedValue(searchQuery, 300);
   const [notifOpen, setNotifOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
+  const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
+  const [rolePreview, setRolePreview] = useState<StaffRoleType>('admin');
+  const [bellSwaying, setBellSwaying] = useState(false);
 
   const notifRef = useRef<HTMLDivElement | null>(null);
   const profileRef = useRef<HTMLDivElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const prevSignalCountRef = useRef<number | null>(null);
 
   const [orders, setOrders] = useState<OrderDoc[]>([]);
   const [customers, setCustomers] = useState<CustomerProfileDoc[]>([]);
@@ -259,6 +286,11 @@ export const AdminPortal: React.FC = () => {
   const [shopKycMap, setShopKycMap] = useState<Record<string, ShopKycDoc>>({});
   const [riders, setRiders] = useState<RiderDoc[]>([]);
   const [riderKycMap, setRiderKycMap] = useState<Record<string, RiderKycDoc>>({});
+  const [products, setProducts] = useState<ProductDoc[]>([]);
+  const [staffMembers, setStaffMembers] = useState<StaffMemberDoc[]>([]);
+  const [abandonedCarts, setAbandonedCarts] = useState<AbandonedCartDoc[]>([]);
+  const [reviews, setReviews] = useState<OrderReviewDoc[]>([]);
+  const [returnRequests, setReturnRequests] = useState<ReturnRequestDoc[]>([]);
   const [lightbox, setLightbox] = useState<{ src: string; title: string } | null>(null);
 
   const [rateCard, setRateCard] = useState<RateCardConfig>(DEFAULT_MASTER_RATE_CARD);
@@ -375,6 +407,11 @@ export const AdminPortal: React.FC = () => {
     const u9 = subscribeAllSupportTicketsAdmin(setSupportTickets);
     const u10 = subscribeAllCouponsAdmin(setCoupons);
     const u11 = subscribeServiceCities(setServiceCities);
+    const u12 = subscribeAllProductsAdmin(setProducts);
+    const u13 = subscribeStaffMembers(setStaffMembers);
+    const u14 = subscribeAbandonedCartsAdmin(setAbandonedCarts);
+    const u15 = subscribeAllReviewsAdmin(setReviews);
+    const u16 = subscribeAllReturnRequestsAdmin(setReturnRequests);
     return () => {
       u1();
       u2();
@@ -387,6 +424,11 @@ export const AdminPortal: React.FC = () => {
       u9();
       u10();
       u11();
+      u12();
+      u13();
+      u14();
+      u15();
+      u16();
     };
   }, [authReady, adminUid, isAdmin]);
 
@@ -513,6 +555,32 @@ export const AdminPortal: React.FC = () => {
     const onlineRiders = approvedRiders.filter((r) => r.isOnline).length;
     const offlineRiders = approvedRiders.filter((r) => !r.isOnline).length;
 
+    const todayStart = new Date();
+    todayStart.setHours(0, 0, 0, 0);
+    const todayStartMs = todayStart.getTime();
+    let todayGmv = 0;
+    let todayOrdersCount = 0;
+    const unpaidShopIds = new Set<string>();
+    const unpaidRiderIds = new Set<string>();
+
+    for (const o of orders) {
+      if (o.status !== 'REJECTED' && o.status !== 'CANCELLED_BY_CUSTOMER') {
+        const dt = toJsDate(o.createdAt)?.getTime() || 0;
+        if (dt >= todayStartMs) {
+          todayGmv += o.totalAmount || 0;
+          todayOrdersCount += 1;
+        }
+      }
+      if (o.status === 'DELIVERED') {
+        if (!o.shopPayoutSettled) unpaidShopIds.add(o.shopId);
+        if (o.riderId && !o.riderPayoutSettled) unpaidRiderIds.add(o.riderId);
+      }
+    }
+
+    const openOrUnreadTickets = supportTickets.filter(
+      (t) => t.status === 'OPEN' || t.unreadByAdmin
+    ).length;
+
     return {
       totalOrders,
       deliveredOrders,
@@ -521,9 +589,12 @@ export const AdminPortal: React.FC = () => {
       activeOrders: inProgressOrders + placedPending,
       cancelledOrReturned,
       totalRevenue,
+      todayGmv,
+      todayOrdersCount,
       avgOrder,
       completionRate,
       totalShops: shops.length,
+      approvedShopsCount: approvedShops.length,
       onlineShops,
       pendingShops: pendingShopsList.length,
       totalRiders: riders.length,
@@ -531,7 +602,9 @@ export const AdminPortal: React.FC = () => {
       offlineRiders,
       pendingRiders: pendingRidersList.length,
       pendingKyc: pendingShopsList.length + pendingRidersList.length,
-      openTickets: supportTickets.filter((t) => t.status === 'OPEN').length,
+      unpaidShopCount: unpaidShopIds.size,
+      unpaidRiderCount: unpaidRiderIds.size,
+      openTickets: openOrUnreadTickets,
     };
   }, [orders, shops, riders, pendingShopsList, pendingRidersList, supportTickets]);
 
@@ -599,6 +672,49 @@ export const AdminPortal: React.FC = () => {
   }, [debouncedSearchQuery, orders, shops, riders, customers]);
 
   const pendingDepositsCount = cashDeposits.filter((d) => d.status === 'PENDING').length;
+
+  const matchedStaffRole = useMemo<StaffRoleType | null>(() => {
+    const email = (user?.email || '').trim().toLowerCase();
+    if (!email || email === 'gamingdev80@gmail.com') return null;
+    const found = staffMembers.find((s) => s.active && s.email.toLowerCase() === email);
+    return found ? found.role : null;
+  }, [staffMembers, user?.email]);
+
+  const activeRole: StaffRoleType = matchedStaffRole ?? rolePreview;
+  const hideSensitiveFinance = activeRole !== 'admin';
+
+  const showDataSkeleton = !authReady || initialLoading;
+
+  const approvalsBadge = showDataSkeleton
+    ? 0
+    : metrics.pendingRiders +
+      metrics.pendingShops +
+      (hideSensitiveFinance
+        ? 0
+        : pendingDepositsCount + metrics.unpaidShopCount + metrics.unpaidRiderCount);
+  const supportBadge = showDataSkeleton ? 0 : metrics.openTickets;
+
+  // Silent visual bell sway when new Approval or Support Ticket arrives (NO audio alerts).
+  useEffect(() => {
+    if (showDataSkeleton) return;
+    const signalTotal = approvalsBadge + supportBadge;
+    if (prevSignalCountRef.current !== null && signalTotal > prevSignalCountRef.current) {
+      setBellSwaying(true);
+      const timer = window.setTimeout(() => setBellSwaying(false), 2600);
+      prevSignalCountRef.current = signalTotal;
+      return () => window.clearTimeout(timer);
+    }
+    prevSignalCountRef.current = signalTotal;
+  }, [approvalsBadge, supportBadge, showDataSkeleton]);
+
+  const visibleGeneralItems = useMemo(
+    () => (hideSensitiveFinance ? GENERAL_ITEMS.filter((i) => i.id !== 'payouts') : GENERAL_ITEMS),
+    [hideSensitiveFinance]
+  );
+  const visibleTabletNavItems = useMemo(
+    () => [...MENU_ITEMS, ...DIRECTORY_ITEMS, ...visibleGeneralItems],
+    [visibleGeneralItems]
+  );
 
   const handleExportCsv = () => {
     const header = ['Order #', 'Shop', 'Customer', 'Rider', 'Status', 'Subtotal (INR)', 'Total (INR)'];
@@ -676,9 +792,8 @@ export const AdminPortal: React.FC = () => {
   }
 
   const isSyncing = !authReady || !isAdmin || initialLoading;
-  const showDataSkeleton = !authReady || initialLoading;
 
-  const alertCount = showDataSkeleton ? 0 : metrics.pendingKyc + onTheWayOrders.length;
+  const alertCount = showDataSkeleton ? 0 : approvalsBadge + supportBadge;
   const adminAvatar = sanitizeUrl(user?.photoURL || cachedShell?.photoURL || '');
   const adminDisplay = user?.displayName || cachedShell?.displayName || 'DukanGo Admin';
   const adminEmail =
@@ -755,7 +870,7 @@ export const AdminPortal: React.FC = () => {
           {/* ================================================================ */}
           {/* DESKTOP ONLY (lg+): Left Vertical Sidebar (matching video)       */}
           {/* ================================================================ */}
-          <aside className="hidden lg:flex w-60 xl:w-64 shrink-0 flex-col justify-between border-r border-slate-200/80 bg-white px-4 py-5 dark:border-white/10 dark:bg-[#0f1714] overflow-y-auto no-scrollbar">
+          <aside className="hidden lg:flex w-60 xl:w-64 shrink-0 flex-col justify-between border-r border-slate-200/80 bg-white/95 px-4 py-5 backdrop-blur-xl dark:border-white/10 dark:bg-[#090b10]/85 overflow-y-auto no-scrollbar">
             <div className="space-y-6">
               {/* Brand */}
               <button
@@ -782,7 +897,12 @@ export const AdminPortal: React.FC = () => {
                 {MENU_ITEMS.map((item) => {
                   const Icon = item.icon;
                   const active = tab === item.id;
-                  const badge = item.id === 'orders' && metrics.activeOrders > 0 ? metrics.activeOrders : 0;
+                  const badge =
+                    item.id === 'orders' && metrics.activeOrders > 0
+                      ? metrics.activeOrders
+                      : item.id === 'approvals' && approvalsBadge > 0
+                        ? approvalsBadge
+                        : 0;
                   return (
                     <button
                       key={item.id}
@@ -839,7 +959,9 @@ export const AdminPortal: React.FC = () => {
                         ? shops.length
                         : item.id === 'riders'
                           ? riders.length
-                          : 0;
+                          : item.id === 'crm'
+                            ? abandonedCarts.length + returnRequests.length
+                            : 0;
                   return (
                     <button
                       key={item.id}
@@ -886,14 +1008,14 @@ export const AdminPortal: React.FC = () => {
                 <p className="px-3 pb-1 text-[10px] font-bold tracking-wider text-slate-400 uppercase">
                   General
                 </p>
-                {GENERAL_ITEMS.map((item) => {
+                {visibleGeneralItems.map((item) => {
                   const Icon = item.icon;
                   const active = tab === item.id;
                   const badge =
                     item.id === 'kyc' && metrics.pendingKyc > 0
                       ? metrics.pendingKyc
-                      : item.id === 'support' && metrics.openTickets > 0
-                        ? metrics.openTickets
+                      : item.id === 'support' && supportBadge > 0
+                        ? supportBadge
                         : 0;
                   return (
                     <button
@@ -976,19 +1098,29 @@ export const AdminPortal: React.FC = () => {
           {/* ================================================================ */}
           <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
             {/* Top Utility Header */}
-            <header className="shrink-0 border-b border-slate-200/70 bg-white/90 px-4 sm:px-6 backdrop-blur-md dark:border-white/10 dark:bg-[#0f1714]/90 pt-safe z-30">
-              <div className="mx-auto flex h-16 max-w-[1440px] items-center justify-between gap-3">
-                {/* Mobile / Tablet brand */}
-                <button
-                  type="button"
-                  onClick={() => setTab('overview')}
-                  className="flex lg:hidden items-center gap-2 shrink-0 cursor-pointer"
-                >
-                  <DukanGoLogo size="sm" variant="admin" />
-                  <span className="text-base font-extrabold tracking-tight text-slate-900 dark:text-white">
-                    Dukan<span className="dg-admin-accent-text">Go</span>
-                  </span>
-                </button>
+            <header className="shrink-0 border-b border-slate-200/70 bg-white/90 px-4 sm:px-6 backdrop-blur-xl dark:border-white/10 dark:bg-[#090b10]/80 pt-safe z-30">
+              <div className="mx-auto flex h-16 max-w-[1440px] items-center justify-between gap-2 sm:gap-3">
+                {/* Mobile / Tablet drawer trigger + brand */}
+                <div className="flex lg:hidden items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setMobileDrawerOpen(true)}
+                    aria-label="Open navigation menu"
+                    className="flex h-9 w-9 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-700 dark:border-white/10 dark:bg-white/[0.06] dark:text-slate-200 cursor-pointer"
+                  >
+                    <Menu className="h-4 w-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setTab('overview')}
+                    className="flex items-center gap-2 shrink-0 cursor-pointer"
+                  >
+                    <DukanGoLogo size="sm" variant="admin" />
+                    <span className="text-base font-extrabold tracking-tight text-slate-900 dark:text-white">
+                      Dukan<span className="dg-admin-accent-text">Go</span>
+                    </span>
+                  </button>
+                </div>
 
                 {/* Desktop pill search bar */}
                 <button
@@ -1031,18 +1163,72 @@ export const AdminPortal: React.FC = () => {
                     {isDark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
                   </button>
 
-                  {/* Notifications */}
+                  {/* Role Preview Reset Pill (when admin previews limited staff role) */}
+                  {!matchedStaffRole && rolePreview !== 'admin' && (
+                    <button
+                      type="button"
+                      onClick={() => setRolePreview('admin')}
+                      className="hidden sm:inline-flex h-8 items-center gap-1.5 rounded-full border border-amber-400/50 bg-amber-500/15 px-3 text-[11px] font-bold text-amber-600 dark:text-amber-300 cursor-pointer"
+                    >
+                      {rolePreview.replace('_', ' ')} · Exit
+                    </button>
+                  )}
+
+                  {/* Separate Live Counter Badge: Approvals */}
+                  <button
+                    type="button"
+                    onClick={() => setTab('approvals')}
+                    aria-label="Pending Approvals"
+                    className="hidden sm:inline-flex h-9 items-center gap-1.5 rounded-full border border-slate-200 bg-white px-3 text-xs font-bold text-slate-700 transition hover:bg-slate-50 dark:border-white/10 dark:bg-white/[0.05] dark:text-slate-200 cursor-pointer"
+                  >
+                    <ShieldCheck className="h-3.5 w-3.5 text-amber-500" />
+                    <span className="hidden xl:inline">Approvals</span>
+                    <span
+                      className={`rounded-full px-1.5 py-0.5 text-[10px] font-extrabold tabular-nums ${
+                        approvalsBadge > 0
+                          ? 'bg-amber-500 text-white'
+                          : 'bg-slate-100 text-slate-500 dark:bg-white/10 dark:text-slate-400'
+                      }`}
+                    >
+                      {approvalsBadge}
+                    </span>
+                  </button>
+
+                  {/* Separate Live Counter Badge: Support Tickets */}
+                  <button
+                    type="button"
+                    onClick={() => setTab('support')}
+                    aria-label="Support Tickets"
+                    className="hidden sm:inline-flex h-9 items-center gap-1.5 rounded-full border border-slate-200 bg-white px-3 text-xs font-bold text-slate-700 transition hover:bg-slate-50 dark:border-white/10 dark:bg-white/[0.05] dark:text-slate-200 cursor-pointer"
+                  >
+                    <LifeBuoy className="h-3.5 w-3.5 dg-admin-accent-text" />
+                    <span className="hidden xl:inline">Tickets</span>
+                    <span
+                      className={`rounded-full px-1.5 py-0.5 text-[10px] font-extrabold tabular-nums ${
+                        supportBadge > 0
+                          ? 'bg-rose-500 text-white'
+                          : 'bg-slate-100 text-slate-500 dark:bg-white/10 dark:text-slate-400'
+                      }`}
+                    >
+                      {supportBadge}
+                    </span>
+                  </button>
+
+                  {/* Notifications (Silent Visual Bell Sway — NO Audio!) */}
                   <div ref={notifRef} className="relative">
                     <button
                       type="button"
                       onClick={() => {
                         setNotifOpen((v) => !v);
                         setProfileOpen(false);
+                        setBellSwaying(false);
                       }}
                       aria-label="Notifications"
                       className="relative flex h-9 w-9 items-center justify-center rounded-full border border-slate-200 bg-white text-slate-600 transition hover:bg-slate-50 dark:border-white/10 dark:bg-white/5 dark:text-slate-300 cursor-pointer"
                     >
-                      <Bell className="h-4 w-4" />
+                      <Bell
+                        className={`h-4 w-4 ${bellSwaying || alertCount > 0 ? 'dg-bell-sway dg-admin-accent-text' : ''}`}
+                      />
                       {alertCount > 0 && (
                         <span className="absolute -top-0.5 -right-0.5 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-rose-500 px-1 text-[9px] font-bold text-white tabular-nums">
                           {alertCount > 9 ? '9+' : alertCount}
@@ -1260,8 +1446,8 @@ export const AdminPortal: React.FC = () => {
             {/* TABLET ONLY (md to <lg): Single Top Sliding Pill Bar           */}
             {/* ============================================================== */}
             <nav className="hidden md:flex lg:hidden shrink-0 justify-center px-4 pt-3">
-              <div className="inline-flex items-center gap-1 overflow-x-auto no-scrollbar rounded-full border border-slate-200 bg-white p-1 shadow-sm dark:border-white/10 dark:bg-[#131c18]">
-                {TABLET_NAV_ITEMS.map((item) => {
+              <div className="inline-flex items-center gap-1 overflow-x-auto no-scrollbar rounded-full border border-slate-200 bg-white p-1 shadow-sm dark:border-white/10 dark:bg-[#131720]/90">
+                {visibleTabletNavItems.map((item) => {
                   const active = tab === item.id;
                   return (
                     <button
@@ -1338,16 +1524,16 @@ export const AdminPortal: React.FC = () => {
                         </div>
                       </div>
 
-                      {/* 4 KPI Bento Row (Card 1 solid Forest Emerald hero!) */}
+                      {/* 4 KPI Bento Row (Today's GMV, Active Orders, Online Riders, Active Partner Stores) */}
                       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
                         <button
                           type="button"
-                          onClick={() => setTab('orders')}
+                          onClick={() => setTab(hideSensitiveFinance ? 'orders' : 'reports')}
                           className="dg-admin-hero-card group rounded-3xl p-5 text-left transition hover:scale-[1.01] cursor-pointer"
                         >
                           <div className="flex items-start justify-between">
                             <span className="text-sm font-semibold text-white/90">
-                              Total Orders
+                              Today&apos;s GMV / Sales
                             </span>
                             <span className="keep-light flex h-8 w-8 items-center justify-center rounded-full bg-white text-slate-900 transition group-hover:rotate-12">
                               <ArrowUpRight className="h-4 w-4" />
@@ -1355,16 +1541,16 @@ export const AdminPortal: React.FC = () => {
                           </div>
                           {showDataSkeleton ? (
                             <div className="mt-4 space-y-2.5">
-                              <div className="h-9 w-20 animate-pulse rounded-xl bg-white/25" />
+                              <div className="h-9 w-24 animate-pulse rounded-xl bg-white/25" />
                               <div className="h-3.5 w-32 animate-pulse rounded-md bg-white/20" />
                             </div>
                           ) : (
                             <>
-                              <p className="mt-4 text-4xl font-extrabold tracking-tight tabular-nums leading-none">
-                                {metrics.totalOrders}
+                              <p className="mt-4 text-3xl sm:text-4xl font-extrabold tracking-tight font-mono tabular-nums leading-none">
+                                {hideSensitiveFinance ? '••••' : formatINR(metrics.todayGmv)}
                               </p>
-                              <p className="mt-3 text-xs font-medium text-white/80 font-mono tabular-nums">
-                                {formatINR(metrics.totalRevenue)} prepaid revenue
+                              <p className="mt-3 text-xs font-medium text-white/85 tabular-nums">
+                                {metrics.todayOrdersCount} orders today · {metrics.totalOrders} total
                               </p>
                             </>
                           )}
@@ -1372,14 +1558,12 @@ export const AdminPortal: React.FC = () => {
 
                         <button
                           type="button"
-                          onClick={() => {
-                            setTab('riders');
-                          }}
+                          onClick={() => setTab('orders')}
                           className="dg-admin-surface group rounded-3xl p-5 text-left transition hover:border-slate-300 dark:hover:border-white/20 cursor-pointer"
                         >
                           <div className="flex items-start justify-between">
                             <span className="text-sm font-semibold text-slate-700 dark:text-slate-300">
-                              Active Riders
+                              Active Orders
                             </span>
                             <span className="flex h-8 w-8 items-center justify-center rounded-full border border-slate-200 text-slate-700 transition group-hover:bg-slate-50 dark:border-white/15 dark:text-white">
                               <ArrowUpRight className="h-4 w-4" />
@@ -1393,6 +1577,36 @@ export const AdminPortal: React.FC = () => {
                           ) : (
                             <>
                               <p className="mt-4 text-4xl font-extrabold tracking-tight text-slate-900 dark:text-white tabular-nums leading-none">
+                                {metrics.activeOrders}
+                              </p>
+                              <p className="mt-3 text-xs font-medium text-slate-500 dark:text-slate-400 tabular-nums">
+                                {metrics.placedPending} new · {metrics.inProgressOrders} in pipeline
+                              </p>
+                            </>
+                          )}
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => setTab('riders')}
+                          className="dg-admin-surface group rounded-3xl p-5 text-left transition hover:border-slate-300 dark:hover:border-white/20 cursor-pointer"
+                        >
+                          <div className="flex items-start justify-between">
+                            <span className="text-sm font-semibold text-slate-700 dark:text-slate-300">
+                              Online Riders
+                            </span>
+                            <span className="flex h-8 w-8 items-center justify-center rounded-full border border-slate-200 text-slate-700 transition group-hover:bg-slate-50 dark:border-white/15 dark:text-white">
+                              <ArrowUpRight className="h-4 w-4" />
+                            </span>
+                          </div>
+                          {showDataSkeleton ? (
+                            <div className="mt-4 space-y-2.5">
+                              <div className="h-9 w-16 animate-pulse rounded-xl bg-slate-200/80 dark:bg-white/10" />
+                              <div className="h-3.5 w-28 animate-pulse rounded-md bg-slate-200/70 dark:bg-white/10" />
+                            </div>
+                          ) : (
+                            <>
+                              <p className="mt-4 text-4xl font-extrabold tracking-tight text-emerald-600 dark:text-emerald-400 tabular-nums leading-none">
                                 {metrics.onlineRiders}
                               </p>
                               <p className="mt-3 text-xs font-medium text-slate-500 dark:text-slate-400 tabular-nums">
@@ -1404,14 +1618,12 @@ export const AdminPortal: React.FC = () => {
 
                         <button
                           type="button"
-                          onClick={() => {
-                            setTab('shops');
-                          }}
+                          onClick={() => setTab('shops')}
                           className="dg-admin-surface group rounded-3xl p-5 text-left transition hover:border-slate-300 dark:hover:border-white/20 cursor-pointer"
                         >
                           <div className="flex items-start justify-between">
                             <span className="text-sm font-semibold text-slate-700 dark:text-slate-300">
-                              Open Shops
+                              Active Partner Stores
                             </span>
                             <span className="flex h-8 w-8 items-center justify-center rounded-full border border-slate-200 text-slate-700 transition group-hover:bg-slate-50 dark:border-white/15 dark:text-white">
                               <ArrowUpRight className="h-4 w-4" />
@@ -1428,45 +1640,7 @@ export const AdminPortal: React.FC = () => {
                                 {metrics.onlineShops}
                               </p>
                               <p className="mt-3 text-xs font-medium text-slate-500 dark:text-slate-400 tabular-nums">
-                                {metrics.totalShops} registered shops
-                              </p>
-                            </>
-                          )}
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={() => setTab('kyc')}
-                          className={`dg-admin-surface group rounded-3xl p-5 text-left transition hover:border-slate-300 dark:hover:border-white/20 cursor-pointer ${
-                            !showDataSkeleton && metrics.pendingKyc > 0 ? 'ring-1 ring-amber-400/60' : ''
-                          }`}
-                        >
-                          <div className="flex items-start justify-between">
-                            <span className="text-sm font-semibold text-slate-700 dark:text-slate-300">
-                              Pending KYC
-                            </span>
-                            <span className="flex h-8 w-8 items-center justify-center rounded-full border border-slate-200 text-slate-700 transition group-hover:bg-slate-50 dark:border-white/15 dark:text-white">
-                              <ArrowUpRight className="h-4 w-4" />
-                            </span>
-                          </div>
-                          {showDataSkeleton ? (
-                            <div className="mt-4 space-y-2.5">
-                              <div className="h-9 w-14 animate-pulse rounded-xl bg-slate-200/80 dark:bg-white/10" />
-                              <div className="h-3.5 w-28 animate-pulse rounded-md bg-slate-200/70 dark:bg-white/10" />
-                            </div>
-                          ) : (
-                            <>
-                              <p
-                                className={`mt-4 text-4xl font-extrabold tracking-tight tabular-nums leading-none ${
-                                  metrics.pendingKyc > 0
-                                    ? 'text-amber-600 dark:text-amber-400'
-                                    : 'text-slate-900 dark:text-white'
-                                }`}
-                              >
-                                {metrics.pendingKyc}
-                              </p>
-                              <p className="mt-3 text-xs font-medium text-slate-500 dark:text-slate-400 tabular-nums">
-                                {metrics.pendingRiders} riders · {metrics.pendingShops} shops
+                                {metrics.approvedShopsCount} approved · {metrics.totalShops} total
                               </p>
                             </>
                           )}
@@ -1614,6 +1788,18 @@ export const AdminPortal: React.FC = () => {
                           )}
                         </div>
                       </div>
+
+                      {/* Hourly Sales Graph & Category-wise Breakdown */}
+                      {!showDataSkeleton && (
+                        <div className="grid grid-cols-1 gap-4 lg:grid-cols-12 items-stretch">
+                          <div className="lg:col-span-7">
+                            <HourlySalesChart orders={orders} />
+                          </div>
+                          <div className="lg:col-span-5">
+                            <CategorySalesBreakdown orders={orders} />
+                          </div>
+                        </div>
+                      )}
 
                       {/* Bottom Bento Row (5 / 4 / 3 matching video) */}
                       <div className="grid grid-cols-1 gap-4 lg:grid-cols-12 items-stretch">
@@ -1855,6 +2041,21 @@ export const AdminPortal: React.FC = () => {
                     </motion.div>
                   )}
 
+                  {/* ---------------------- 2b. UNIFIED APPROVALS CENTER ---------------------- */}
+                  {tab === 'approvals' && (
+                    <AdminApprovalsCenter
+                      key="tab-approvals"
+                      riders={riders}
+                      shops={shops}
+                      orders={orders}
+                      cashDeposits={cashDeposits}
+                      riderKycMap={riderKycMap}
+                      shopKycMap={shopKycMap}
+                      hideSensitiveFinance={hideSensitiveFinance}
+                      onOpenProfile={openProfile}
+                    />
+                  )}
+
                   {/* ---------------------- 5A. CUSTOMERS DIRECTORY ---------------------- */}
                   {tab === 'customers' && (
                     <AdminCustomersPage
@@ -1874,6 +2075,7 @@ export const AdminPortal: React.FC = () => {
                       key="tab-shops"
                       shops={shops}
                       orders={orders}
+                      products={products}
                       shopKycMap={shopKycMap}
                       dataSyncing={showDataSkeleton}
                       backfillingIds={backfillingIds}
@@ -1887,6 +2089,7 @@ export const AdminPortal: React.FC = () => {
                     <AdminRidersPage
                       key="tab-riders"
                       riders={riders}
+                      shops={shops}
                       orders={orders}
                       riderKycMap={riderKycMap}
                       onTheWayRiderIds={onTheWayRiderIds}
@@ -1894,6 +2097,23 @@ export const AdminPortal: React.FC = () => {
                       backfillingIds={backfillingIds}
                       onBackfillIds={() => void runIdCodeBackfill(false)}
                       onOpenProfile={openProfile}
+                    />
+                  )}
+
+                  {/* ---------------------- 5E. CRM & OFFERS ---------------------- */}
+                  {tab === 'crm' && (
+                    <AdminCrmView
+                      key="tab-crm"
+                      customers={customers}
+                      orders={orders}
+                      abandonedCarts={abandonedCarts}
+                      reviews={reviews}
+                      returnRequests={returnRequests}
+                      coupons={coupons}
+                      onOpenCoupons={() => {
+                        setSettingsSubTab('coupons');
+                        setTab('settings');
+                      }}
                     />
                   )}
 
@@ -2133,7 +2353,7 @@ export const AdminPortal: React.FC = () => {
                   )}
 
                   {/* ---------------------- 7. PAYOUTS ---------------------- */}
-                  {tab === 'payouts' && (
+                  {tab === 'payouts' && !hideSensitiveFinance && (
                     <motion.div
                       key="tab-payouts"
                       initial={{ opacity: 0, y: 10 }}
@@ -2383,8 +2603,25 @@ export const AdminPortal: React.FC = () => {
                       exit={{ opacity: 0, y: -6 }}
                       transition={{ duration: 0.24 }}
                     >
-                      <AdminSupportView tickets={supportTickets} />
+                      <AdminSupportView
+                        tickets={supportTickets}
+                        adminUid={user?.uid}
+                        adminName={adminDisplay}
+                      />
                     </motion.div>
+                  )}
+
+                  {/* ---------------------- 7c. REPORTS, BILL OF SUPPLY & STAFF ROLES ---------------------- */}
+                  {tab === 'reports' && (
+                    <AdminReportsView
+                      key="tab-reports"
+                      orders={orders}
+                      shops={shops}
+                      staffMembers={staffMembers}
+                      activeRoleView={activeRole}
+                      onChangeRolePreview={setRolePreview}
+                      hideSensitiveFinance={hideSensitiveFinance}
+                    />
                   )}
 
                   {tab === 'locations' && (
@@ -2431,7 +2668,15 @@ export const AdminPortal: React.FC = () => {
                           {(
                             [
                               { id: 'appearance', label: 'Appearance', icon: Palette },
-                              { id: 'rates', label: 'Rate Card & Commission', icon: SlidersHorizontal },
+                              ...(hideSensitiveFinance
+                                ? []
+                                : [
+                                    {
+                                      id: 'rates' as SettingsSubTab,
+                                      label: 'Rate Card & Commission',
+                                      icon: SlidersHorizontal,
+                                    },
+                                  ]),
                               { id: 'coupons', label: 'Coupons & Offers', icon: Ticket },
                               { id: 'notifications', label: 'Notifications', icon: Bell },
                               { id: 'releases', label: 'App Releases', icon: Smartphone },
@@ -2559,7 +2804,7 @@ export const AdminPortal: React.FC = () => {
                             </div>
                           )}
 
-                          {settingsSubTab === 'rates' && (
+                          {settingsSubTab === 'rates' && !hideSensitiveFinance && (
                             <MasterRateCardSettings rateCard={rateCard} readOnlySyncing={isSyncing} />
                           )}
 
@@ -2614,13 +2859,123 @@ export const AdminPortal: React.FC = () => {
           </div>
 
           {/* ================================================================ */}
+          {/* MOBILE / TABLET COLLAPSIBLE DRAWER SIDEBAR (< lg)                */}
+          {/* ================================================================ */}
+          <AnimatePresence>
+            {mobileDrawerOpen && (
+              <div className="fixed inset-0 z-50 lg:hidden flex">
+                <motion.div
+                  initial={{ opacity: 0 }}
+                  animate={{ opacity: 1 }}
+                  exit={{ opacity: 0 }}
+                  onClick={() => setMobileDrawerOpen(false)}
+                  className="absolute inset-0 bg-slate-950/60 backdrop-blur-xs"
+                />
+                <motion.aside
+                  initial={{ x: '-100%' }}
+                  animate={{ x: 0 }}
+                  exit={{ x: '-100%' }}
+                  transition={{ type: 'spring', stiffness: 360, damping: 34 }}
+                  className="relative z-10 flex h-full w-72 max-w-[82vw] flex-col justify-between border-r border-slate-200/80 bg-white/95 px-4 py-5 backdrop-blur-2xl dark:border-white/10 dark:bg-[#090b10]/95 overflow-y-auto pt-safe pb-safe"
+                >
+                  <div className="space-y-5">
+                    <div className="flex items-center justify-between px-1">
+                      <div className="flex items-center gap-2.5">
+                        <DukanGoLogo size="sm" variant="admin" />
+                        <p className="text-base font-extrabold tracking-tight text-slate-900 dark:text-white">
+                          Dukan<span className="dg-admin-accent-text">Go</span>
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setMobileDrawerOpen(false)}
+                        aria-label="Close menu"
+                        className="flex h-8 w-8 items-center justify-center rounded-xl border border-slate-200 dark:border-white/10 cursor-pointer"
+                      >
+                        <X className="h-4 w-4" />
+                      </button>
+                    </div>
+
+                    {[
+                      { heading: 'Menu', items: MENU_ITEMS },
+                      { heading: 'Directory', items: DIRECTORY_ITEMS },
+                      { heading: 'General', items: visibleGeneralItems },
+                    ].map((group) => (
+                      <div key={group.heading} className="space-y-1">
+                        <p className="px-3 pb-1 text-[10px] font-bold tracking-wider text-slate-400 uppercase">
+                          {group.heading}
+                        </p>
+                        {group.items.map((item) => {
+                          const Icon = item.icon;
+                          const active = tab === item.id;
+                          const badge =
+                            item.id === 'approvals'
+                              ? approvalsBadge
+                              : item.id === 'support'
+                                ? supportBadge
+                                : item.id === 'orders'
+                                  ? metrics.activeOrders
+                                  : 0;
+                          return (
+                            <button
+                              key={`dr-${item.id}`}
+                              type="button"
+                              onClick={() => {
+                                setTab(item.id);
+                                setMobileDrawerOpen(false);
+                              }}
+                              className={`flex w-full items-center justify-between rounded-xl px-3 py-2.5 text-sm font-semibold transition cursor-pointer ${
+                                active
+                                  ? 'bg-[var(--dg-accent-soft)] text-slate-900 dark:text-white font-bold'
+                                  : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-white/5'
+                              }`}
+                            >
+                              <span className="flex items-center gap-3">
+                                <Icon
+                                  className={`h-4 w-4 ${active ? 'dg-admin-accent-text' : ''}`}
+                                />
+                                {item.label}
+                              </span>
+                              {badge > 0 && (
+                                <span
+                                  className={`rounded-md px-1.5 py-0.5 text-[10px] font-bold text-white tabular-nums ${
+                                    item.id === 'support' ? 'bg-rose-500' : 'bg-amber-500'
+                                  }`}
+                                >
+                                  {badge}
+                                </span>
+                              )}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    ))}
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMobileDrawerOpen(false);
+                      void signOutUser();
+                    }}
+                    className="mt-6 flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-semibold text-rose-500 hover:bg-rose-500/10 cursor-pointer"
+                  >
+                    <LogOut className="h-4 w-4" /> Logout
+                  </button>
+                </motion.aside>
+              </div>
+            )}
+          </AnimatePresence>
+
+          {/* ================================================================ */}
           {/* MOBILE ONLY (< md): Bottom Navigation Dock                       */}
           {/* ================================================================ */}
           <nav className="md:hidden fixed inset-x-3 bottom-[max(10px,env(safe-area-inset-bottom))] z-40">
-            <div className="flex items-center justify-around rounded-2xl border border-slate-200/90 bg-white/95 px-1.5 py-1.5 shadow-xl backdrop-blur-md dark:border-white/10 dark:bg-[#131c18]/95">
+            <div className="flex items-center justify-around rounded-2xl border border-slate-200/90 bg-white/95 px-1.5 py-1.5 shadow-xl backdrop-blur-xl dark:border-white/10 dark:bg-[#0e121a]/92">
               {MOBILE_DOCK_ITEMS.map((item) => {
                 const Icon = item.icon;
                 const active = tab === item.id;
+                const badge = item.id === 'approvals' ? approvalsBadge : 0;
                 return (
                   <button
                     key={item.id}
@@ -2632,6 +2987,11 @@ export const AdminPortal: React.FC = () => {
                   >
                     <Icon className="h-[18px] w-[18px]" />
                     <span>{item.label}</span>
+                    {badge > 0 && (
+                      <span className="absolute top-0.5 right-2 h-3.5 min-w-[14px] rounded-full bg-amber-500 px-1 text-[9px] font-bold leading-[14px] text-white tabular-nums">
+                        {badge > 9 ? '9+' : badge}
+                      </span>
+                    )}
                   </button>
                 );
               })}

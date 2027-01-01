@@ -12,12 +12,13 @@ import {
   X,
 } from 'lucide-react';
 import { pauseRiderOffline, setRiderApprovalStatus } from '../../firebase/firestoreService';
-import { OrderDoc, RiderDoc, RiderKycDoc } from '../../types/firebase';
+import { OrderDoc, RiderDoc, RiderKycDoc, ShopDoc } from '../../types/firebase';
 import { useToast } from '../../context/ToastContext';
 import { formatINR, sanitizeUrl } from '../../utils/format';
 import { getDisplayIdCode, isValidIdCode } from '../../utils/idCode';
 import { FullLocation, inferFullLocation } from '../../utils/location';
 import { getAvatarTone, getInitials, ProfileDrawerTarget } from './adminTypes';
+import { AdminFleetMapCard } from './AdminFleetMapCard';
 import {
   DrilldownMetric,
   LocationDrilldownPanel,
@@ -26,6 +27,7 @@ import {
 
 interface AdminRidersPageProps {
   riders: RiderDoc[];
+  shops?: ShopDoc[];
   orders: OrderDoc[];
   riderKycMap: Record<string, RiderKycDoc>;
   onTheWayRiderIds: Set<string>;
@@ -58,6 +60,7 @@ interface EnrichedRider {
 
 export const AdminRidersPage: React.FC<AdminRidersPageProps> = ({
   riders,
+  shops = [],
   orders,
   riderKycMap,
   onTheWayRiderIds,
@@ -356,6 +359,9 @@ export const AdminRidersPage: React.FC<AdminRidersPageProps> = ({
         </div>
       </div>
 
+      {/* Live Leaflet Fleet Tracker Map */}
+      <AdminFleetMapCard riders={riders} shops={shops} onTheWayRiderIds={onTheWayRiderIds} />
+
       {/* 4-Level Location Drilldown (Riders ONLY) */}
       <LocationDrilldownPanel
         title="Rider Fleet Location Drilldown"
@@ -604,8 +610,13 @@ export const AdminRidersPage: React.FC<AdminRidersPageProps> = ({
                           {item.trips} trips
                         </p>
                         <p className="font-mono text-[11px] text-slate-400">
-                          {formatINR(r.pocketBalance || 0)}
+                          Pocket: {formatINR(r.pocketBalance || 0)}
                         </p>
+                        {typeof r.maxCashLimit === 'number' && r.maxCashLimit > 0 && (
+                          <p className="font-mono text-[10px] text-amber-500">
+                            COD Limit: {formatINR(r.availableCashLimit ?? r.maxCashLimit)} / {formatINR(r.maxCashLimit)}
+                          </p>
+                        )}
                       </td>
 
                       <td className="py-3 px-3">

@@ -690,3 +690,147 @@ export const BreakdownDonutChart: React.FC<{
     </div>
   );
 };
+
+/* -------------------------------------------------------------------------- */
+/* 6. Today's Hourly Sales Graph (real Firestore orders)                      */
+/* -------------------------------------------------------------------------- */
+export const HourlySalesChart: React.FC<{ orders: OrderDoc[] }> = ({ orders }) => {
+  const [hoverHour, setHoverHour] = useState<number | null>(null);
+
+  const hours = useMemo(() => {
+    const startOfToday = new Date();
+    startOfToday.setHours(0, 0, 0, 0);
+    const arr = Array.from({ length: 24 }, (_, h) => ({ hour: h, sales: 0, count: 0 }));
+    for (const o of orders) {
+      if (o.status === 'REJECTED' || o.status === 'CANCELLED_BY_CUSTOMER') continue;
+      const dt = toJsDate(o.createdAt);
+      if (!dt || dt.getTime() < startOfToday.getTime()) continue;
+      const h = dt.getHours();
+      arr[h].sales += o.totalAmount || 0;
+      arr[h].count += 1;
+    }
+    return arr;
+  }, [orders]);
+
+  const maxSales = Math.max(1, ...hours.map((h) => h.sales));
+  const totalToday = hours.reduce((s, h) => s + h.sales, 0);
+
+  return (
+    <div className="dg-admin-surface rounded-3xl p-5 flex flex-col justify-between h-full">
+      <div className="flex items-start justify-between gap-2">
+        <div>
+          <h3 className="text-base font-bold text-slate-900 dark:text-white tracking-tight">
+            Hourly Sales (Today)
+          </h3>
+          <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+            Live GMV today · {formatINR(totalToday)}
+          </p>
+        </div>
+        {hoverHour !== null && (
+          <div className="rounded-xl px-2.5 py-1 text-right text-[11px] dg-admin-hero-card tabular-nums shrink-0">
+            <p className="font-bold">{String(hoverHour).padStart(2, '0')}:00</p>
+            <p className="font-mono text-[10px]">
+              {formatINR(hours[hoverHour].sales)} · {hours[hoverHour].count} ord
+            </p>
+          </div>
+        )}
+      </div>
+
+      <div className="mt-5 flex h-36 items-end gap-1">
+        {hours.map((h) => {
+          const pct = h.sales > 0 ? Math.max(12, Math.round((h.sales / maxSales) * 100)) : 6;
+          return (
+            <button
+              key={h.hour}
+              type="button"
+              onMouseEnter={() => setHoverHour(h.hour)}
+              onMouseLeave={() => setHoverHour(null)}
+              aria-label={`${h.hour}:00 sales ${formatINR(h.sales)}`}
+              className="group flex h-full flex-1 flex-col items-center justify-end gap-1 cursor-pointer focus:outline-none"
+            >
+              <div
+                style={{ height: `${pct}%` }}
+                className={`w-full rounded-t-md transition-all ${
+                  h.sales > 0
+                    ? hoverHour === h.hour
+                      ? 'bg-[var(--dg-accent)] brightness-110'
+                      : 'bg-[var(--dg-accent)]/80'
+                    : 'bg-slate-200/70 dark:bg-white/10'
+                }`}
+              />
+              {h.hour % 6 === 0 ? (
+                <span className="text-[9px] font-mono text-slate-400">{h.hour}h</span>
+              ) : (
+                <span className="text-[9px] text-transparent">.</span>
+              )}
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+};
+
+/* -------------------------------------------------------------------------- */
+/* 7. Category-wise Sales Breakdown (real Firestore orders)                   */
+/* -------------------------------------------------------------------------- */
+export const CategorySalesBreakdown: React.FC<{ orders: OrderDoc[] }> = ({ orders }) => {
+  const rows = useMemo(() => {
+    const map = new Map<string, { cat: string; sales: number; orders: number }>();
+    for (const o of orders) {
+      if (o.status === 'REJECTED' || o.status === 'CANCELLED_BY_CUSTOMER') continue;
+      const cat = o.shopCategory || 'General Store';
+      const cur = map.get(cat) || { cat, sales: 0, orders: 0 };
+      cur.sales += o.totalAmount || 0;
+      cur.orders += 1;
+      map.set(cat, cur);
+    }
+    return Array.from(map.values()).sort((a, b) => b.sales - a.sales);
+  }, [orders]);
+
+  const totalSales = Math.max(1, rows.reduce((s, r) => s + r.sales, 0));
+
+  return (
+    <div className="dg-admin-surface rounded-3xl p-5 flex flex-col h-full">
+      <div>
+        <h3 className="text-base font-bold text-slate-900 dark:text-white tracking-tight">
+          Category Sales Breakdown
+        </h3>
+        <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+          Share of gross sales by store category
+        </p>
+      </div>
+
+      {rows.length === 0 ? (
+        <p className="my-auto py-8 text-center text-xs text-slate-400">
+          Category breakdown fills live as orders come in.
+        </p>
+      ) : (
+        <div className="mt-4 space-y-3">
+          {rows.slice(0, 6).map((r) => {
+            const pct = Math.round((r.sales / totalSales) * 100);
+            return (
+              <div key={r.cat} className="space-y-1">
+                <div className="flex items-center justify-between text-xs gap-2">
+                  <span className="font-bold text-slate-800 dark:text-slate-100 truncate">
+                    {r.cat}
+                  </span>
+                  <span className="font-mono font-bold text-slate-600 dark:text-slate-300 tabular-nums shrink-0">
+                    {formatINR(r.sales)} · {pct}%
+                  </span>
+                </div>
+                <div className="h-2 w-full overflow-hidden rounded-full bg-slate-200/70 dark:bg-white/10">
+                  <div
+                    className="h-full rounded-full bg-[var(--dg-accent)] transition-all duration-300"
+                    style={{ width: `${Math.max(4, pct)}%` }}
+                  />
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+};
+

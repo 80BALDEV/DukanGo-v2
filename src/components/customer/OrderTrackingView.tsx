@@ -22,7 +22,15 @@ import { CustomerProfileDoc, OrderDoc, ShopDoc, SupportTicketDoc } from '../../t
 import { formatINR, formatTime } from '../../utils/format';
 import { LiveRouteMap } from '../LiveRouteMap';
 import { SimulatedQR } from '../SimulatedQR';
+import { HelpChatbotPanel } from '../support/HelpChatbotPanel';
 import { useLanguage } from '../../i18n/LanguageContext';
+
+const ACTIVE_CALL_STATUSES: ReadonlySet<OrderStatus> = new Set([
+  'ACCEPTED',
+  'RIDER_ASSIGNED',
+  'PICKED_UP',
+  'RETURNING_TO_SHOP',
+]);
 
 const STATUS_STEPS: { status: OrderStatus; label: string; desc: string }[] = [
   { status: 'PLACED', label: 'Placed & Paid', desc: 'Prepaid & sent to shopkeeper' },
@@ -72,6 +80,7 @@ export const OrderTrackingView: React.FC<OrderTrackingViewProps> = ({
   const [supportCategory, setSupportCategory] = useState<SupportTicketDoc['category']>('Late Delivery');
   const [supportMessage, setSupportMessage] = useState('');
   const [submittingSupport, setSubmittingSupport] = useState(false);
+  const [chatbotOpen, setChatbotOpen] = useState(false);
 
   const orderTickets = supportTickets.filter((t) => t.orderId === order.id);
 
@@ -406,13 +415,14 @@ export const OrderTrackingView: React.FC<OrderTrackingViewProps> = ({
                   </p>
                 </div>
               </div>
-              {order.riderPhone && (
+              {order.riderPhone && ACTIVE_CALL_STATUSES.has(order.status) && (
                 <a
                   href={`tel:${order.riderPhone}`}
-                  className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border border-neutral-200 dark:border-white/15 px-3.5 text-xs font-semibold text-neutral-900 dark:text-zinc-100 hover:bg-neutral-50 dark:hover:bg-white/10 shrink-0"
+                  aria-label="Call Rider"
+                  className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 text-xs font-bold text-white hover:bg-emerald-700 transition shrink-0"
                 >
                   <Phone className="h-3.5 w-3.5" />
-                  <span>Call</span>
+                  <span>Call Rider</span>
                 </a>
               )}
             </div>
@@ -609,13 +619,22 @@ export const OrderTrackingView: React.FC<OrderTrackingViewProps> = ({
                   {t('policy.helpIssue')}
                 </h3>
               </div>
-              <button
-                type="button"
-                onClick={() => setSupportOpen((v) => !v)}
-                className="min-h-[34px] rounded-xl border border-neutral-200 dark:border-white/15 px-3 text-xs font-bold text-neutral-800 dark:text-zinc-200 hover:bg-neutral-50 dark:hover:bg-white/10 cursor-pointer"
-              >
-                {supportOpen ? t('common.close') : t('policy.reportIssue')}
-              </button>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setChatbotOpen(true)}
+                  className="min-h-[34px] rounded-xl bg-[#ff5a36] px-3 text-xs font-bold text-white hover:brightness-105 cursor-pointer"
+                >
+                  Help Chat
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSupportOpen((v) => !v)}
+                  className="min-h-[34px] rounded-xl border border-neutral-200 dark:border-white/15 px-3 text-xs font-bold text-neutral-800 dark:text-zinc-200 hover:bg-neutral-50 dark:hover:bg-white/10 cursor-pointer"
+                >
+                  {supportOpen ? t('common.close') : t('policy.reportIssue')}
+                </button>
+              </div>
             </div>
 
             {orderTickets.length > 0 && (
@@ -699,6 +718,15 @@ export const OrderTrackingView: React.FC<OrderTrackingViewProps> = ({
           </div>
         </div>
       </div>
+      <HelpChatbotPanel
+        open={chatbotOpen}
+        onClose={() => setChatbotOpen(false)}
+        userId={profile?.uid || order.customerId}
+        userName={profile?.name || order.customerName}
+        userPhone={profile?.phone || order.customerPhone}
+        role="customer"
+        initialOrder={order}
+      />
     </div>
   );
 };

@@ -8,6 +8,7 @@ import {
   IdCard,
   IndianRupee,
   KeyRound,
+  LifeBuoy,
   ListChecks,
   LogOut,
   MapPin,
@@ -70,7 +71,15 @@ import { RiderPocketTab } from '../components/rider/RiderPocketTab';
 import { useLanguage } from '../i18n/LanguageContext';
 import { LanguageSelector } from '../components/LanguageSelector';
 import { DigitalIdCardModal } from '../components/DigitalIdCardModal';
+import { HelpChatbotPanel } from '../components/support/HelpChatbotPanel';
 import { getDisplayIdCode } from '../utils/idCode';
+
+const ACTIVE_RIDER_CALL_STATUSES = new Set([
+  'ACCEPTED',
+  'RIDER_ASSIGNED',
+  'PICKED_UP',
+  'RETURNING_TO_SHOP',
+]);
 import {
   DEFAULT_CITY,
   DEFAULT_STATE,
@@ -158,6 +167,8 @@ export const RiderPortal: React.FC = () => {
   const [removedByAdmin, setRemovedByAdmin] = useState(false);
   const [mapPickerOpen, setMapPickerOpen] = useState(false);
   const [showIdCard, setShowIdCard] = useState(false);
+  const [helpOpen, setHelpOpen] = useState(false);
+  const [helpOrder, setHelpOrder] = useState<OrderDoc | null>(null);
   const hadRiderRef = useRef(false);
   const prevStatusRef = useRef<string | null>(null);
   const prevOnlineRef = useRef<boolean | null>(null);
@@ -1757,14 +1768,30 @@ export const RiderPortal: React.FC = () => {
                               : order.deliveryAddress}
                           </p>
                         </div>
-                        {order.customerPhone && (
-                          <a
-                            href={`tel:${order.customerPhone}`}
-                            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-neutral-200 dark:border-white/15 px-3 text-xs font-semibold text-neutral-900 dark:text-zinc-100 shrink-0"
-                          >
-                            <Phone className="h-3.5 w-3.5" />
-                            <span>Call</span>
-                          </a>
+                        {ACTIVE_RIDER_CALL_STATUSES.has(order.status) && (
+                          <div className="flex flex-wrap items-center justify-end gap-2 shrink-0">
+                            {order.customerPhone && (
+                              <a
+                                href={`tel:${order.customerPhone}`}
+                                aria-label="Call Customer"
+                                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-emerald-600 px-3 text-xs font-bold text-white hover:bg-emerald-700 transition"
+                              >
+                                <Phone className="h-3.5 w-3.5" />
+                                <span>Call Customer</span>
+                              </a>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setHelpOrder(order);
+                                setHelpOpen(true);
+                              }}
+                              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-amber-300 dark:border-amber-500/40 bg-amber-50 dark:bg-amber-950/40 px-3 text-xs font-bold text-amber-900 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-950/60 transition cursor-pointer"
+                            >
+                              <LifeBuoy className="h-3.5 w-3.5" />
+                              <span>Report / Support</span>
+                            </button>
+                          </div>
                         )}
                       </div>
 
@@ -2195,6 +2222,17 @@ export const RiderPortal: React.FC = () => {
               <IdCard className="h-4.5 w-4.5" />
               <span>ID Card</span>
             </button>
+            <button
+              type="button"
+              onClick={() => {
+                setHelpOrder(null);
+                setHelpOpen(true);
+              }}
+              className="flex w-full min-h-[44px] items-center justify-center gap-2 rounded-2xl border border-orange-300 dark:border-[#ff5a36]/40 bg-orange-50 dark:bg-[#ff5a36]/10 px-4 text-xs font-extrabold text-orange-900 dark:text-[#ff7a5c] hover:bg-orange-100 transition cursor-pointer"
+            >
+              <LifeBuoy className="h-4 w-4" />
+              <span>Help &amp; Support Chat</span>
+            </button>
             <LanguageSelector variant="card" />
             <div className="divide-y divide-neutral-100 dark:divide-white/10 text-sm">
               <div className="py-2.5 flex justify-between gap-3">
@@ -2357,6 +2395,19 @@ export const RiderPortal: React.FC = () => {
             : null
         }
         onClose={() => setShowIdCard(false)}
+      />
+
+      <HelpChatbotPanel
+        open={helpOpen}
+        onClose={() => {
+          setHelpOpen(false);
+          setHelpOrder(null);
+        }}
+        userId={rider?.uid || user.uid}
+        userName={rider?.name || user.displayName || 'Rider'}
+        userPhone={kyc?.phone || user.phoneNumber || ''}
+        role="rider"
+        initialOrder={helpOrder}
       />
     </div>
   );

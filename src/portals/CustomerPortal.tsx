@@ -4,6 +4,7 @@ import {
   ArrowLeft,
   Bike,
   Home,
+  LifeBuoy,
   LocateFixed,
   LogOut,
   MapPin,
@@ -46,6 +47,7 @@ import {
   subscribeMySupportTickets,
   subscribeRateCard,
   subscribeServiceCities,
+  syncCustomerCartSnapshot,
 } from '../firebase/firestoreService';
 import { CartItem, MainShopCategory, ProductVariant, RateCardConfig, ShopCategory } from '../types/domain';
 import {
@@ -84,6 +86,7 @@ import { LocationPickerModal } from '../components/LocationPickerModal';
 import { openPolicyPage } from '../components/PolicyLinksRow';
 import { POLICY_LIST, POLICY_META } from '../pages/PoliciesPage';
 import { PWAInstallButton } from '../components/PWAInstallButton';
+import { HelpChatbotPanel } from '../components/support/HelpChatbotPanel';
 
 const COMPACT_CATEGORIES: { id: ShopCategory | 'All'; label: string }[] = [
   { id: 'All', label: 'All' },
@@ -155,6 +158,7 @@ export const CustomerPortal: React.FC = () => {
     variant: ProductVariant;
   } | null>(null);
   const [activeOrderId, setActiveOrderId] = useState<string | null>(null);
+  const [helpOpen, setHelpOpen] = useState(false);
 
   // Load returning customer profile once authenticated
   useEffect(() => {
@@ -476,6 +480,7 @@ export const CustomerPortal: React.FC = () => {
     if (!q) return [];
     return products.filter(
       (p) =>
+        p.inStock !== false &&
         approvedShopIds.has(p.shopId) &&
         (p.name.toLowerCase().includes(q) ||
           (p.description || '').toLowerCase().includes(q) ||
@@ -490,10 +495,10 @@ export const CustomerPortal: React.FC = () => {
     [shopsWithDistance, selectedShopId]
   );
 
-  // Order shop products so any tapped/highlighted item sits at the top
+  // Order shop products so any tapped/highlighted item sits at the top (auto-hide out-of-stock)
   const shopProducts = useMemo(() => {
     if (!selectedShopId) return [];
-    const list = products.filter((p) => p.shopId === selectedShopId);
+    const list = products.filter((p) => p.shopId === selectedShopId && p.inStock !== false);
     if (!highlightedProductId) return list;
     const pinned = list.find((p) => p.id === highlightedProductId);
     if (!pinned) return list;
@@ -532,6 +537,23 @@ export const CustomerPortal: React.FC = () => {
 
   const cartItemCount = cart.reduce((sum, i) => sum + i.quantity, 0);
   const cartSubtotal = cart.reduce((sum, i) => sum + i.price * i.quantity, 0);
+
+  // Silently sync active cart snapshot for abandoned cart CRM recovery
+  useEffect(() => {
+    if (!user?.uid) return;
+    const timer = window.setTimeout(() => {
+      void syncCustomerCartSnapshot({
+        customerId: user.uid,
+        customerName: profile?.name || user.displayName || 'Customer',
+        phone: profile?.phone || user.phoneNumber || '',
+        shopId: cartShop?.id || cart[0]?.shopId || '',
+        shopName: cartShop?.name || '',
+        itemsCount: cartItemCount,
+        cartValue: cartSubtotal,
+      });
+    }, 1500);
+    return () => window.clearTimeout(timer);
+  }, [user?.uid, user?.displayName, user?.phoneNumber, profile?.name, profile?.phone, cartShop?.id, cartShop?.name, cart, cartItemCount, cartSubtotal]);
 
   const activeOrders = orders.filter(
     (o) =>
@@ -1811,6 +1833,14 @@ export const CustomerPortal: React.FC = () => {
               <p className="text-xs font-extrabold uppercase tracking-wider text-neutral-500 dark:text-zinc-400">
                 {t('policy.policiesSupport')}
               </p>
+              <button
+                type="button"
+                onClick={() => setHelpOpen(true)}
+                className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-[#ff6a45] to-[#e03e1a] px-4 text-xs font-extrabold text-white shadow-sm hover:brightness-105 cursor-pointer"
+              >
+                <LifeBuoy className="h-4 w-4" />
+                <span>Instant Help &amp; Live Support Chat</span>
+              </button>
               <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                 {POLICY_LIST.map((slug) => {
                   const meta = POLICY_META[slug];
@@ -2025,6 +2055,15 @@ export const CustomerPortal: React.FC = () => {
           notify('Exact doorstep location pinned!', 'success');
         }}
         onClose={() => setMapPickerOpen(false)}
+      />
+
+      <HelpChatbotPanel
+        open={helpOpen}
+        onClose={() => setHelpOpen(false)}
+        userId={user?.uid || ''}
+        userName={profile?.name || user?.displayName || 'Customer'}
+        userPhone={profile?.phone || user?.phoneNumber || ''}
+        role="customer"
       />
     </div>
   );

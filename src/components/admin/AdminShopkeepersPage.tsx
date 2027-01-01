@@ -12,8 +12,8 @@ import {
   Store,
   X,
 } from 'lucide-react';
-import { setShopApprovalStatus } from '../../firebase/firestoreService';
-import { OrderDoc, ShopDoc, ShopKycDoc } from '../../types/firebase';
+import { setShopApprovalStatus, toggleProductStock } from '../../firebase/firestoreService';
+import { OrderDoc, ProductDoc, ShopDoc, ShopKycDoc } from '../../types/firebase';
 import { useToast } from '../../context/ToastContext';
 import { formatINR, sanitizeUrl } from '../../utils/format';
 import { getDisplayIdCode, isValidIdCode } from '../../utils/idCode';
@@ -28,6 +28,7 @@ import {
 interface AdminShopkeepersPageProps {
   shops: ShopDoc[];
   orders: OrderDoc[];
+  products?: ProductDoc[];
   shopKycMap: Record<string, ShopKycDoc>;
   dataSyncing: boolean;
   backfillingIds: boolean;
@@ -52,13 +53,17 @@ interface EnrichedShop {
   idCode: string;
   hasValidId: boolean;
   orderCount: number;
+  todayOrders: number;
+  todaySales: number;
   revenue: number;
+  settlementStatus: 'Paid' | 'Processing';
   phone: string;
 }
 
 export const AdminShopkeepersPage: React.FC<AdminShopkeepersPageProps> = ({
   shops,
   orders,
+  products = [],
   shopKycMap,
   dataSyncing,
   backfillingIds,
@@ -79,16 +84,30 @@ export const AdminShopkeepersPage: React.FC<AdminShopkeepersPageProps> = ({
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
   const enriched = useMemo<EnrichedShop[]>(() => {
-    const revMap = new Map<string, { count: number; rev: number }>();
+    const startOfToday = new Date();
+    startOfToday.setHours(0, 0, 0, 0);
+    const todayMs = startOfToday.getTime();
+    const revMap = new Map<
+      string,
+      { count: number; rev: number; todayOrd: number; todayRev: number; hasUnpaid: boolean }
+    >();
     for (const o of orders) {
-      if (o.status !== 'DELIVERED') continue;
+      if (o.status === 'REJECTED' || o.status === 'CANCELLED_BY_CUSTOMER') continue;
       let cur = revMap.get(o.shopId);
       if (!cur) {
-        cur = { count: 0, rev: 0 };
+        cur = { count: 0, rev: 0, todayOrd: 0, todayRev: 0, hasUnpaid: false };
         revMap.set(o.shopId, cur);
       }
-      cur.count += 1;
-      cur.rev += o.subtotal || 0;
+      const createdMs = o.createdAt?.toMillis ? o.createdAt.toMillis() : 0;
+      if (createdMs >= todayMs) {
+        cur.todayOrd += 1;
+        cur.todayRev += o.totalAmount || 0;
+      }
+      if (o.status === 'DELIVERED') {
+        cur.count += 1;
+        cur.rev += o.subtotal || 0;
+        if (!o.shopPayoutSettled) cur.hasUnpaid = true;
+      }
     }
 
     return shops.map((s) => {
@@ -113,11 +132,19 @@ export const AdminShopkeepersPage: React.FC<AdminShopkeepersPageProps> = ({
         idCode: getDisplayIdCode(s.idCode, 'shop'),
         hasValidId: isValidIdCode(s.idCode),
         orderCount: stats?.count || 0,
+        todayOrders: stats?.todayOrd || 0,
+        todaySales: stats?.todayRev || 0,
         revenue: stats?.rev || 0,
+        settlementStatus: stats?.hasUnpaid ? 'Processing' : 'Paid',
         phone: kyc?.phone || '',
       };
     });
   }, [shops, orders, shopKycMap]);
+
+  const outOfStockProducts = useMemo(
+    () => products.filter((p) => p.inStock === false),
+    [products]
+  );
 
   const kpis = useMemo(() => {
     let approvedLive = 0;
@@ -434,6 +461,48 @@ export const AdminShopkeepersPage: React.FC<AdminShopkeepersPageProps> = ({
         </section>
       )}
 
+      {/* Silent Low-Stock / Out-of-Stock Inventory Alert Panel */}
+      {outOfStockProducts.length > 0 && (
+        <section className="rounded-3xl border border-rose-500/30 bg-rose-500/[0.06] p-4 sm:p-5 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-extrabold text-rose-700 dark:text-rose-300">
+                Out-of-Stock Items (Auto-Hidden from Customers) · {outOfStockProducts.length}
+              </h3>
+              <p className="text-xs text-slate-600 dark:text-slate-400">
+                Silent indicator — tap Restock to make items live again immediately.
+              </p>
+            </div>
+          </div>
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
+            {outOfStockProducts.slice(0, 9).map((p) => (
+              <div
+                key={p.id}
+                className="flex items-center justify-between gap-2 rounded-2xl border border-orange-500/25 bg-white/80 dark:bg-white/[0.04] px-3 py-2 text-xs"
+              >
+                <div className="min-w-0">
+                  <p className="truncate font-bold text-slate-900 dark:text-white">{p.name}</p>
+                  <p className="text-[10px] font-semibold text-orange-600 dark:text-orange-300">
+                    Hidden · {formatINR(p.price)}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    void toggleProductStock(p.id, true)
+                      .then(() => notify(`${p.name} marked In Stock!`, 'success'))
+                      .catch(() => notify('Could not update stock.', 'error'))
+                  }
+                  className="shrink-0 rounded-lg bg-emerald-600 px-2.5 py-1 text-[10px] font-bold text-white hover:bg-emerald-700 cursor-pointer"
+                >
+                  Restock
+                </button>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+
       {/* Search & Filters */}
       <section className="dg-admin-surface rounded-3xl p-4 sm:p-5 space-y-3.5">
         <div className="flex flex-col gap-3 lg:flex-row lg:items-center">
@@ -700,11 +769,20 @@ export const AdminShopkeepersPage: React.FC<AdminShopkeepersPageProps> = ({
 
                       <td className="py-3 px-3 text-right tabular-nums">
                         <p className="font-extrabold text-slate-900 dark:text-white">
-                          {item.orderCount}
+                          {item.orderCount} ({item.todayOrders} today)
                         </p>
                         <p className="font-mono text-[11px] text-slate-400">
-                          {formatINR(item.revenue)}
+                          {formatINR(item.revenue)} · {formatINR(item.todaySales)} today
                         </p>
+                        <span
+                          className={`mt-1 inline-block rounded-md px-1.5 py-0.5 text-[10px] font-bold ${
+                            item.settlementStatus === 'Paid'
+                              ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                              : 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                          }`}
+                        >
+                          {item.settlementStatus}
+                        </span>
                       </td>
 
                       <td className="py-3 px-3">

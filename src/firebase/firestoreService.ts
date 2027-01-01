@@ -29,14 +29,17 @@ import {
   SupportTicketStatus,
 } from '../types/domain';
 import {
+  AbandonedCartDoc,
   AppReleaseEntry,
   AppReleasesDoc,
   CashDepositDoc,
   CouponDoc,
   CustomerProfileDoc,
   OrderDoc,
+  OrderReviewDoc,
   ProductDoc,
   RateCardDoc,
+  ReturnRequestDoc,
   RiderApprovalStatus,
   RiderDoc,
   RiderKycDoc,
@@ -45,7 +48,11 @@ import {
   ShopApprovalStatus,
   ShopDoc,
   ShopKycDoc,
+  StaffMemberDoc,
+  StaffRoleType,
   SupportTicketDoc,
+  SupportTicketMessageDoc,
+  SupportUserRole,
 } from '../types/firebase';
 import {
   calculatePickupBonus,
@@ -2354,13 +2361,15 @@ export async function reviewCashDeposit(
 }
 
 // ------------------------------------------------------------------
-// Support Tickets (/support_tickets/{ticketId})
+// Support Tickets (/support_tickets/{ticketId}) + Two-Way Chat
 // ------------------------------------------------------------------
 export async function createSupportTicket(input: {
-  order: OrderDoc;
+  order?: OrderDoc | null;
   customerId: string;
   customerName: string;
   customerPhone?: string;
+  role?: SupportUserRole;
+  orderNumberOverride?: string;
   category: SupportTicketDoc['category'];
   message: string;
 }): Promise<SupportTicketDoc> {
@@ -2370,25 +2379,48 @@ export async function createSupportTicket(input: {
   if (cleanMsg.length < 5) {
     throw new Error('Please describe your issue (at least 5 characters).');
   }
+  const cleanName = clampStr(input.customerName, 100) || 'DukanGo User';
+  const cleanPhone = clampStr(input.customerPhone || '', 24);
+  const role: SupportUserRole = input.role || 'customer';
+  const orderId = input.order?.id || 'general';
+  const orderNumber = input.order?.orderNumber || clampStr(input.orderNumberOverride || 'GENERAL', 40);
+
   const payload = {
     id,
-    orderId: input.order.id,
-    orderNumber: input.order.orderNumber,
+    ticketId: id,
+    orderId,
+    orderNumber,
+    userId: input.customerId,
+    userName: cleanName,
+    phone: cleanPhone,
+    role,
     customerId: input.customerId,
-    customerName: clampStr(input.customerName, 100),
-    customerPhone: clampStr(input.customerPhone || '', 24),
-    shopId: input.order.shopId,
-    shopName: clampStr(input.order.shopName, 140),
+    customerName: cleanName,
+    customerPhone: cleanPhone,
+    shopId: input.order?.shopId || '',
+    shopName: clampStr(input.order?.shopName || '', 140),
     category: input.category,
     message: cleanMsg,
     status: 'OPEN' as SupportTicketStatus,
     resolutionNote: '',
+    unreadByAdmin: true,
+    unreadByUser: false,
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   };
 
   try {
     await setDoc(doc(db, 'support_tickets', id), payload);
+    // Seed initial user message into two-way chat subcollection
+    const msgId = generateDocId('msg');
+    await setDoc(doc(db, 'support_tickets', id, 'messages', msgId), {
+      id: msgId,
+      senderId: input.customerId,
+      senderName: cleanName,
+      senderRole: role,
+      text: cleanMsg,
+      createdAt: serverTimestamp(),
+    });
     return { ...payload, createdAt: null, updatedAt: null };
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
@@ -2396,13 +2428,13 @@ export async function createSupportTicket(input: {
 }
 
 export function subscribeMySupportTickets(
-  customerId: string,
+  userId: string,
   onChange: (tickets: SupportTicketDoc[]) => void,
   onError?: (err: unknown) => void
 ): Unsubscribe {
   const q = query(
     collection(db, 'support_tickets'),
-    where('customerId', '==', customerId),
+    where('customerId', '==', userId),
     limit(40)
   );
   return onSnapshot(
@@ -2413,7 +2445,7 @@ export function subscribeMySupportTickets(
           const data = d.data() as SupportTicketDoc;
           return { ...data, id: data.id || d.id };
         })
-        .sort((a, b) => (b.createdAt?.toMillis?.() ?? 0) - (a.createdAt?.toMillis?.() ?? 0));
+        .sort((a, b) => (b.updatedAt?.toMillis?.() ?? b.createdAt?.toMillis?.() ?? 0) - (a.updatedAt?.toMillis?.() ?? a.createdAt?.toMillis?.() ?? 0));
       onChange(sorted);
     },
     (error) => {
@@ -2435,7 +2467,7 @@ export function subscribeAllSupportTicketsAdmin(
           const data = d.data() as SupportTicketDoc;
           return { ...data, id: data.id || d.id };
         })
-        .sort((a, b) => (b.createdAt?.toMillis?.() ?? 0) - (a.createdAt?.toMillis?.() ?? 0));
+        .sort((a, b) => (b.updatedAt?.toMillis?.() ?? b.createdAt?.toMillis?.() ?? 0) - (a.updatedAt?.toMillis?.() ?? a.createdAt?.toMillis?.() ?? 0));
       onChange(sorted);
     },
     (error) => {
@@ -2453,13 +2485,322 @@ export async function updateSupportTicketStatus(
   try {
     await updateDoc(doc(db, 'support_tickets', ticketId), {
       status,
-      resolutionNote: clampStr(resolutionNote || '', 400),
+      ...(resolutionNote !== undefined ? { resolutionNote: clampStr(resolutionNote, 400) } : {}),
+      unreadByAdmin: false,
+      unreadByUser: true,
       updatedAt: serverTimestamp(),
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }
+
+export function subscribeSupportTicketMessages(
+  ticketId: string,
+  onChange: (messages: SupportTicketMessageDoc[]) => void,
+  onError?: (err: unknown) => void
+): Unsubscribe {
+  const q = query(
+    collection(db, 'support_tickets', ticketId, 'messages'),
+    limit(100)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const sorted = snap.docs
+        .map((d) => {
+          const data = d.data() as SupportTicketMessageDoc;
+          return { ...data, id: data.id || d.id };
+        })
+        .sort((a, b) => (a.createdAt?.toMillis?.() ?? 0) - (b.createdAt?.toMillis?.() ?? 0));
+      onChange(sorted);
+    },
+    (error) => {
+      logListenerError(error, OperationType.LIST, `support_tickets/${ticketId}/messages`, onError);
+    }
+  );
+}
+
+export async function sendSupportTicketMessage(input: {
+  ticketId: string;
+  senderId: string;
+  senderName: string;
+  senderRole: 'admin' | SupportUserRole;
+  text: string;
+}): Promise<void> {
+  const cleanText = clampStr(input.text, 600);
+  if (!cleanText) return;
+  const msgId = generateDocId('msg');
+  const msgPath = `support_tickets/${input.ticketId}/messages/${msgId}`;
+  try {
+    await setDoc(doc(db, 'support_tickets', input.ticketId, 'messages', msgId), {
+      id: msgId,
+      senderId: input.senderId,
+      senderName: clampStr(input.senderName, 100),
+      senderRole: input.senderRole,
+      text: cleanText,
+      createdAt: serverTimestamp(),
+    });
+    const isAdminMsg = input.senderRole === 'admin';
+    await updateDoc(doc(db, 'support_tickets', input.ticketId), {
+      unreadByAdmin: !isAdminMsg,
+      unreadByUser: isAdminMsg,
+      ...(isAdminMsg ? { resolutionNote: clampStr(cleanText, 400) } : {}),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, msgPath);
+  }
+}
+
+export async function markSupportTicketRead(
+  ticketId: string,
+  by: 'admin' | 'user'
+): Promise<void> {
+  const path = `support_tickets/${ticketId}`;
+  try {
+    await updateDoc(doc(db, 'support_tickets', ticketId), {
+      ...(by === 'admin' ? { unreadByAdmin: false } : { unreadByUser: false }),
+      updatedAt: serverTimestamp(),
+    });
+  } catch {
+    // Non-fatal UI read receipt update
+  }
+}
+
+// ------------------------------------------------------------------
+// Admin All Products Monitor (low-stock / auto-hide out-of-stock)
+// ------------------------------------------------------------------
+export function subscribeAllProductsAdmin(
+  onChange: (products: ProductDoc[]) => void,
+  onError?: (err: unknown) => void
+): Unsubscribe {
+  const q = query(collection(db, 'products'), limit(200));
+  return onSnapshot(
+    q,
+    (snap) => {
+      onChange(
+        snap.docs.map((d) => {
+          const data = d.data() as ProductDoc;
+          return { ...data, id: data.id || d.id };
+        })
+      );
+    },
+    (error) => {
+      logListenerError(error, OperationType.LIST, 'products', onError);
+    }
+  );
+}
+
+// ------------------------------------------------------------------
+// Staff Roles (/staff_roles/{staffId})
+// ------------------------------------------------------------------
+export function subscribeStaffMembers(
+  onChange: (members: StaffMemberDoc[]) => void,
+  onError?: (err: unknown) => void
+): Unsubscribe {
+  const q = query(collection(db, 'staff_roles'), limit(50));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list = snap.docs.map((d) => {
+        const data = d.data() as StaffMemberDoc;
+        return { ...data, id: data.id || d.id };
+      });
+      onChange(list);
+    },
+    (error) => {
+      logListenerError(error, OperationType.LIST, 'staff_roles', onError);
+    }
+  );
+}
+
+export async function upsertStaffMember(input: {
+  id?: string;
+  name: string;
+  email: string;
+  phone?: string;
+  role: StaffRoleType;
+  active: boolean;
+}): Promise<void> {
+  const cleanEmail = input.email.trim().toLowerCase();
+  if (!cleanEmail || !cleanEmail.includes('@')) {
+    throw new Error('Enter a valid staff email address.');
+  }
+  const id = input.id || generateDocId('stf');
+  const path = `staff_roles/${id}`;
+  try {
+    await setDoc(
+      doc(db, 'staff_roles', id),
+      {
+        id,
+        name: clampStr(input.name, 100) || 'Staff Member',
+        email: clampStr(cleanEmail, 160),
+        phone: clampStr(input.phone || '', 24),
+        role: input.role,
+        active: Boolean(input.active),
+        updatedAt: serverTimestamp(),
+        ...(input.id ? {} : { createdAt: serverTimestamp() }),
+      },
+      { merge: true }
+    );
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function deleteStaffMember(staffId: string): Promise<void> {
+  const path = `staff_roles/${staffId}`;
+  try {
+    await deleteDoc(doc(db, 'staff_roles', staffId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+// ------------------------------------------------------------------
+// Abandoned Carts (/abandoned_carts/{customerId})
+// ------------------------------------------------------------------
+export async function syncCustomerCartSnapshot(input: {
+  customerId: string;
+  customerName: string;
+  phone?: string;
+  shopId?: string;
+  shopName?: string;
+  itemsCount: number;
+  cartValue: number;
+}): Promise<void> {
+  const ref = doc(db, 'abandoned_carts', input.customerId);
+  try {
+    if (input.itemsCount <= 0 || input.cartValue <= 0) {
+      await deleteDoc(ref).catch(() => {});
+      return;
+    }
+    await setDoc(
+      ref,
+      {
+        id: input.customerId,
+        customerId: input.customerId,
+        customerName: clampStr(input.customerName, 100) || 'Customer',
+        phone: clampStr(input.phone || '', 24),
+        shopId: clampStr(input.shopId || '', 128),
+        shopName: clampStr(input.shopName || '', 140),
+        itemsCount: Math.max(0, Math.round(input.itemsCount)),
+        cartValue: Math.max(0, Math.round(input.cartValue)),
+        updatedAt: serverTimestamp(),
+      },
+      { merge: true }
+    );
+  } catch {
+    // Non-critical background CRM sync
+  }
+}
+
+export function subscribeAbandonedCartsAdmin(
+  onChange: (carts: AbandonedCartDoc[]) => void,
+  onError?: (err: unknown) => void
+): Unsubscribe {
+  const q = query(collection(db, 'abandoned_carts'), limit(80));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const sorted = snap.docs
+        .map((d) => {
+          const data = d.data() as AbandonedCartDoc;
+          return { ...data, id: data.id || d.id };
+        })
+        .sort((a, b) => (b.updatedAt?.toMillis?.() ?? 0) - (a.updatedAt?.toMillis?.() ?? 0));
+      onChange(sorted);
+    },
+    (error) => {
+      logListenerError(error, OperationType.LIST, 'abandoned_carts', onError);
+    }
+  );
+}
+
+export async function markAbandonedCartWhatsappSent(cartId: string): Promise<void> {
+  try {
+    await updateDoc(doc(db, 'abandoned_carts', cartId), {
+      whatsappTriggeredAt: new Date().toISOString(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch {
+    // Non-fatal
+  }
+}
+
+// ------------------------------------------------------------------
+// Order Reviews & Return Requests
+// ------------------------------------------------------------------
+export function subscribeAllReviewsAdmin(
+  onChange: (reviews: OrderReviewDoc[]) => void,
+  onError?: (err: unknown) => void
+): Unsubscribe {
+  const q = query(collection(db, 'order_reviews'), limit(80));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const sorted = snap.docs
+        .map((d) => {
+          const data = d.data() as OrderReviewDoc;
+          return { ...data, id: data.id || d.id };
+        })
+        .sort((a, b) => (b.createdAt?.toMillis?.() ?? 0) - (a.createdAt?.toMillis?.() ?? 0));
+      onChange(sorted);
+    },
+    (error) => {
+      logListenerError(error, OperationType.LIST, 'order_reviews', onError);
+    }
+  );
+}
+
+export async function updateReviewStatus(
+  reviewId: string,
+  status: 'PUBLISHED' | 'HIDDEN'
+): Promise<void> {
+  try {
+    await updateDoc(doc(db, 'order_reviews', reviewId), { status });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `order_reviews/${reviewId}`);
+  }
+}
+
+export function subscribeAllReturnRequestsAdmin(
+  onChange: (returns: ReturnRequestDoc[]) => void,
+  onError?: (err: unknown) => void
+): Unsubscribe {
+  const q = query(collection(db, 'return_requests'), limit(80));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const sorted = snap.docs
+        .map((d) => {
+          const data = d.data() as ReturnRequestDoc;
+          return { ...data, id: data.id || d.id };
+        })
+        .sort((a, b) => (b.createdAt?.toMillis?.() ?? 0) - (a.createdAt?.toMillis?.() ?? 0));
+      onChange(sorted);
+    },
+    (error) => {
+      logListenerError(error, OperationType.LIST, 'return_requests', onError);
+    }
+  );
+}
+
+export async function updateReturnRequestStatus(
+  reqId: string,
+  status: 'APPROVED' | 'REJECTED'
+): Promise<void> {
+  try {
+    await updateDoc(doc(db, 'return_requests', reqId), {
+      status,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `return_requests/${reqId}`);
+  }
+}
+
 
 // ------------------------------------------------------------------
 // Coupons (/coupons/{couponId})

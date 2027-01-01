@@ -268,121 +268,147 @@
   pointer-events: none !important;
 }
 
-/* Admin Panel — Forest Emerald & Switchable Multi-Accent Bento System */
+/* Admin Panel — Dark Glossy Glassmorphism & Coral-Style Multi-Accent System */
 .dg-admin-root {
+  --dg-accent: #ff5a36;
+  --dg-accent-deep: #c73218;
+  --dg-accent-mid: #ff7754;
+  --dg-accent-soft: #fff1ed;
+  --dg-accent-tint: rgba(255, 90, 54, 0.14);
+  --dg-accent-ring: rgba(255, 90, 54, 0.34);
+  --dg-accent-glow: rgba(255, 90, 54, 0.28);
+  --dg-accent-text: #c73218;
+  --dg-accent-contrast: #ffffff;
+}
+
+.dg-admin-root[data-admin-accent="forest"] {
   --dg-accent: #146c43;
   --dg-accent-deep: #0b462c;
   --dg-accent-mid: #198754;
   --dg-accent-soft: #e7f4ee;
-  --dg-accent-tint: rgba(20, 108, 67, 0.12);
-  --dg-accent-ring: rgba(20, 108, 67, 0.28);
-  --dg-accent-glow: rgba(20, 108, 67, 0.22);
+  --dg-accent-tint: rgba(20, 108, 67, 0.14);
+  --dg-accent-ring: rgba(20, 108, 67, 0.3);
+  --dg-accent-glow: rgba(20, 108, 67, 0.26);
   --dg-accent-text: #115e3b;
-  --dg-accent-contrast: #ffffff;
 }
 
 .dg-admin-root[data-admin-accent="ocean"] {
-  --dg-accent: #0c6e91;
-  --dg-accent-deep: #07445c;
-  --dg-accent-mid: #148bb5;
+  --dg-accent: #0ea5e9;
+  --dg-accent-deep: #0369a1;
+  --dg-accent-mid: #38bdf8;
   --dg-accent-soft: #e6f4f9;
-  --dg-accent-tint: rgba(12, 110, 145, 0.12);
-  --dg-accent-ring: rgba(12, 110, 145, 0.28);
-  --dg-accent-glow: rgba(12, 110, 145, 0.22);
-  --dg-accent-text: #095672;
+  --dg-accent-tint: rgba(14, 165, 233, 0.14);
+  --dg-accent-ring: rgba(14, 165, 233, 0.32);
+  --dg-accent-glow: rgba(14, 165, 233, 0.26);
+  --dg-accent-text: #0369a1;
 }
 
 .dg-admin-root[data-admin-accent="plum"] {
-  --dg-accent: #6b2fb3;
-  --dg-accent-deep: #461b7a;
-  --dg-accent-mid: #8445cf;
+  --dg-accent: #8b5cf6;
+  --dg-accent-deep: #5b21b6;
+  --dg-accent-mid: #a78bfa;
   --dg-accent-soft: #f2ebfb;
-  --dg-accent-tint: rgba(107, 47, 179, 0.12);
-  --dg-accent-ring: rgba(107, 47, 179, 0.28);
-  --dg-accent-glow: rgba(107, 47, 179, 0.22);
-  --dg-accent-text: #542290;
+  --dg-accent-tint: rgba(139, 92, 246, 0.14);
+  --dg-accent-ring: rgba(139, 92, 246, 0.32);
+  --dg-accent-glow: rgba(139, 92, 246, 0.26);
+  --dg-accent-text: #6d28d9;
 }
 
 .dg-admin-root[data-admin-accent="ember"] {
-  --dg-accent: #c2410c;
-  --dg-accent-deep: #7c2d12;
-  --dg-accent-mid: #ea580c;
-  --dg-accent-soft: #fdf0e9;
-  --dg-accent-tint: rgba(194, 65, 12, 0.12);
-  --dg-accent-ring: rgba(194, 65, 12, 0.28);
-  --dg-accent-glow: rgba(194, 65, 12, 0.22);
-  --dg-accent-text: #9a3412;
+  --dg-accent: #ff5a36;
+  --dg-accent-deep: #c73218;
+  --dg-accent-mid: #ff7754;
+  --dg-accent-soft: #fff1ed;
+  --dg-accent-tint: rgba(255, 90, 54, 0.14);
+  --dg-accent-ring: rgba(255, 90, 54, 0.34);
+  --dg-accent-glow: rgba(255, 90, 54, 0.28);
+  --dg-accent-text: #c73218;
 }
 
 .dark .dg-admin-root {
-  --dg-accent-soft: rgba(25, 135, 84, 0.18);
-  --dg-accent-text: #5fd39b;
+  --dg-accent-soft: rgba(255, 90, 54, 0.18);
+  --dg-accent-text: #ff9c82;
+}
+.dark .dg-admin-root[data-admin-accent="forest"] {
+  --dg-accent-soft: rgba(25, 135, 84, 0.2);
+  --dg-accent-text: #6ee7b7;
 }
 .dark .dg-admin-root[data-admin-accent="ocean"] {
-  --dg-accent-soft: rgba(20, 139, 181, 0.2);
-  --dg-accent-text: #6cd0f2;
+  --dg-accent-soft: rgba(14, 165, 233, 0.2);
+  --dg-accent-text: #7dd3fc;
 }
 .dark .dg-admin-root[data-admin-accent="plum"] {
-  --dg-accent-soft: rgba(132, 69, 207, 0.22);
-  --dg-accent-text: #c9a3f8;
+  --dg-accent-soft: rgba(139, 92, 246, 0.22);
+  --dg-accent-text: #d8b4fe;
 }
 .dark .dg-admin-root[data-admin-accent="ember"] {
-  --dg-accent-soft: rgba(234, 88, 12, 0.2);
-  --dg-accent-text: #fdba74;
+  --dg-accent-soft: rgba(255, 90, 54, 0.18);
+  --dg-accent-text: #ff9c82;
 }
 
 .dg-admin-canvas {
-  background-color: #f4f6f5;
-  background-image: radial-gradient(circle at 92% 6%, var(--dg-accent-tint), transparent 36%);
+  background-color: #f4f5f7;
+  background-image: radial-gradient(circle at 88% 6%, var(--dg-accent-tint), transparent 36%);
 }
 
 .dark .dg-admin-canvas {
-  background-color: #0b110e;
+  background-color: #090b10;
   background-image:
-    radial-gradient(circle at 12% 10%, var(--dg-accent-tint), transparent 40%),
-    radial-gradient(circle at 90% 85%, var(--dg-accent-tint), transparent 42%);
+    radial-gradient(ellipse 60% 45% at 8% 4%, var(--dg-accent-tint), transparent 60%),
+    radial-gradient(ellipse 55% 40% at 92% 94%, rgba(56, 189, 248, 0.08), transparent 60%);
 }
 
 .dg-admin-surface {
-  background-color: #ffffff;
-  border: 1px solid #e7ece9;
+  background-color: rgba(255, 255, 255, 0.94);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border: 1px solid rgba(15, 23, 42, 0.07);
   box-shadow: 0 1px 2px rgba(15, 23, 20, 0.03), 0 8px 24px -16px rgba(15, 23, 20, 0.08);
 }
 
 .dark .dg-admin-surface {
-  background-color: #131c18;
-  border: 1px solid rgba(255, 255, 255, 0.075);
-  box-shadow: 0 10px 28px -14px rgba(0, 0, 0, 0.48);
+  background: linear-gradient(180deg, rgba(25, 30, 42, 0.78) 0%, rgba(16, 20, 29, 0.72) 100%);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border: 1px solid rgba(255, 255, 255, 0.085);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.065), 0 16px 36px -18px rgba(0, 0, 0, 0.65);
 }
 
 .dg-admin-glass {
-  background-color: rgba(255, 255, 255, 0.96);
-  border: 1px solid #e6ebe8;
-  box-shadow: 0 4px 20px -10px rgba(15, 23, 20, 0.08);
+  background-color: rgba(255, 255, 255, 0.92);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  border: 1px solid rgba(15, 23, 42, 0.07);
+  box-shadow: 0 6px 24px -12px rgba(15, 23, 20, 0.08);
 }
 
 .dark .dg-admin-glass {
-  background-color: #131c18;
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  box-shadow: 0 14px 36px -14px rgba(0, 0, 0, 0.55);
+  background: linear-gradient(180deg, rgba(20, 25, 36, 0.84) 0%, rgba(12, 15, 22, 0.88) 100%);
+  backdrop-filter: blur(22px);
+  -webkit-backdrop-filter: blur(22px);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 18px 42px -18px rgba(0, 0, 0, 0.72);
 }
 
 .dg-admin-hero-card {
-  background: linear-gradient(145deg, var(--dg-accent-mid) 0%, var(--dg-accent) 46%, var(--dg-accent-deep) 100%);
+  background:
+    radial-gradient(circle at 85% 15%, rgba(255, 255, 255, 0.22), transparent 45%),
+    linear-gradient(145deg, var(--dg-accent-mid) 0%, var(--dg-accent) 48%, var(--dg-accent-deep) 100%);
   color: #ffffff;
-  box-shadow: 0 14px 30px -12px var(--dg-accent-glow);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.28), 0 18px 36px -14px var(--dg-accent-glow);
 }
 
 .dg-admin-btn-primary {
   background: linear-gradient(135deg, var(--dg-accent-mid) 0%, var(--dg-accent) 100%);
   color: #ffffff;
-  box-shadow: 0 6px 16px -6px var(--dg-accent-glow);
-  transition: transform 160ms cubic-bezier(0.16, 1, 0.3, 1), filter 160ms ease, box-shadow 160ms ease;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22), 0 8px 20px -8px var(--dg-accent-glow);
+  transition: transform 150ms cubic-bezier(0.16, 1, 0.3, 1), filter 150ms ease, box-shadow 150ms ease;
+  will-change: transform;
 }
 
 .dg-admin-btn-primary:hover {
   filter: brightness(1.06);
-  box-shadow: 0 10px 22px -8px var(--dg-accent-glow);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.28), 0 12px 26px -10px var(--dg-accent-glow);
 }
 
 .dg-admin-accent-text {
@@ -397,6 +423,27 @@
 .dg-admin-accent-bg {
   background-color: var(--dg-accent);
   color: #ffffff;
+}
+
+@keyframes dgBellSway {
+  0%, 100% { transform: rotate(0deg); }
+  15% { transform: rotate(12deg); }
+  30% { transform: rotate(-10deg); }
+  45% { transform: rotate(7deg); }
+  60% { transform: rotate(-5deg); }
+  75% { transform: rotate(2deg); }
+}
+
+.dg-bell-sway {
+  animation: dgBellSway 1.6s ease-in-out infinite;
+  transform-origin: 50% 10%;
+  will-change: transform;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dg-bell-sway {
+    animation: none;
+  }
 }
 
 .dg-hatch-light {
@@ -421,9 +468,15 @@
 
 .dg-admin-timer-card {
   background:
+    radial-gradient(ellipse at 20% 0%, rgba(255, 255, 255, 0.14), transparent 55%),
+    linear-gradient(155deg, #2b0f0a 0%, var(--dg-accent-deep) 55%, #110706 100%);
+  color: #ffffff;
+}
+
+.dg-admin-root[data-admin-accent="forest"] .dg-admin-timer-card {
+  background:
     radial-gradient(ellipse at 20% 0%, rgba(255, 255, 255, 0.12), transparent 55%),
     linear-gradient(155deg, #062819 0%, var(--dg-accent-deep) 60%, #041d12 100%);
-  color: #ffffff;
 }
 
 .dg-admin-root[data-admin-accent="ocean"] .dg-admin-timer-card {
@@ -440,8 +493,8 @@
 
 .dg-admin-root[data-admin-accent="ember"] .dg-admin-timer-card {
   background:
-    radial-gradient(ellipse at 20% 0%, rgba(255, 255, 255, 0.12), transparent 55%),
-    linear-gradient(155deg, #3c1206 0%, var(--dg-accent-deep) 60%, #2a0b04 100%);
+    radial-gradient(ellipse at 20% 0%, rgba(255, 255, 255, 0.14), transparent 55%),
+    linear-gradient(155deg, #2b0f0a 0%, var(--dg-accent-deep) 55%, #110706 100%);
 }
 
 /* Legacy button aliases mapped cleanly for sub-cards */

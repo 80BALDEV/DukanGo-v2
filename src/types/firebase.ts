@@ -299,19 +299,102 @@ export interface AppReleasesDoc {
   updatedAt?: Timestamp | null;
 }
 
+export type SupportUserRole = 'customer' | 'shopkeeper' | 'rider';
+
 export interface SupportTicketDoc {
   id: string;
+  ticketId?: string;
   orderId: string;
   orderNumber: string;
+  userId?: string;
+  userName?: string;
+  phone?: string;
+  role?: SupportUserRole;
   customerId: string;
   customerName: string;
   customerPhone?: string;
   shopId?: string;
   shopName?: string;
-  category: 'Late Delivery' | 'Missing / Wrong Item' | 'Payment / Refund' | 'OTP / Handover' | 'Other';
+  category:
+    | 'Payment Issue'
+    | 'Order Issue'
+    | 'App Not Working'
+    | 'Account/KYC'
+    | 'Late Delivery'
+    | 'Missing / Wrong Item'
+    | 'Payment / Refund'
+    | 'OTP / Handover'
+    | 'Other';
   message: string;
   status: SupportTicketStatus;
   resolutionNote?: string;
+  unreadByAdmin?: boolean;
+  unreadByUser?: boolean;
+  createdAt?: Timestamp | null;
+  updatedAt?: Timestamp | null;
+}
+
+export interface SupportTicketMessageDoc {
+  id: string;
+  senderId: string;
+  senderName: string;
+  senderRole: 'admin' | SupportUserRole;
+  text: string;
+  createdAt?: Timestamp | null;
+}
+
+export type StaffRoleType = 'admin' | 'packing_staff' | 'support_staff';
+
+export interface StaffMemberDoc {
+  id: string;
+  uid?: string;
+  name: string;
+  email: string;
+  phone?: string;
+  role: StaffRoleType;
+  active: boolean;
+  createdAt?: Timestamp | null;
+  updatedAt?: Timestamp | null;
+}
+
+export interface AbandonedCartDoc {
+  id: string;
+  customerId: string;
+  customerName: string;
+  phone?: string;
+  shopId?: string;
+  shopName?: string;
+  itemsCount: number;
+  cartValue: number;
+  updatedAt?: Timestamp | null;
+  whatsappTriggeredAt?: string;
+}
+
+export interface OrderReviewDoc {
+  id: string;
+  orderId: string;
+  orderNumber?: string;
+  customerId: string;
+  customerName: string;
+  shopId?: string;
+  shopName?: string;
+  rating: number;
+  comment: string;
+  status: 'PUBLISHED' | 'HIDDEN';
+  createdAt?: Timestamp | null;
+}
+
+export interface ReturnRequestDoc {
+  id: string;
+  orderId: string;
+  orderNumber: string;
+  customerId: string;
+  customerName: string;
+  shopId?: string;
+  shopName?: string;
+  reason: string;
+  amount: number;
+  status: 'PENDING' | 'APPROVED' | 'REJECTED';
   createdAt?: Timestamp | null;
   updatedAt?: Timestamp | null;
 }

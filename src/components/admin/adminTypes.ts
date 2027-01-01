@@ -4,9 +4,11 @@ import { CustomerProfileDoc, RiderDoc, ShopDoc } from '../../types/firebase';
 export type AdminTab =
   | 'overview'
   | 'orders'
+  | 'approvals'
   | 'calendar'
   | 'analytics'
   | 'customers'
+  | 'crm'
   | 'shops'
   | 'riders'
   | 'team'
@@ -14,13 +16,14 @@ export type AdminTab =
   | 'kyc'
   | 'payouts'
   | 'support'
+  | 'reports'
   | 'settings';
 
 export type TeamRoleTab = 'ALL' | 'riders' | 'shops' | 'customers';
 
-export type AdminAccent = 'forest' | 'ocean' | 'plum' | 'ember';
+export type AdminAccent = 'ember' | 'forest' | 'ocean' | 'plum';
 export type WeekStart = 'sunday' | 'monday';
-export type SettingsSubTab = 'appearance' | 'rates' | 'coupons' | 'notifications' | 'releases' | 'profile';
+export type SettingsSubTab = 'appearance' | 'rates' | 'coupons' | 'staff' | 'notifications' | 'releases' | 'profile';
 
 export interface ConfirmActionState {
   title: string;
@@ -41,10 +44,10 @@ export const ACCENT_PRESETS: {
   swatch: string;
   deep: string;
 }[] = [
-  { id: 'forest', label: 'Forest', swatch: '#146c43', deep: '#0b462c' },
-  { id: 'ocean', label: 'Ocean', swatch: '#0c6e91', deep: '#07445c' },
-  { id: 'plum', label: 'Plum', swatch: '#6b2fb3', deep: '#461b7a' },
-  { id: 'ember', label: 'Ember', swatch: '#c2410c', deep: '#7c2d12' },
+  { id: 'ember', label: 'Coral Gloss', swatch: '#ff5a36', deep: '#c73218' },
+  { id: 'forest', label: 'Emerald', swatch: '#146c43', deep: '#0b462c' },
+  { id: 'ocean', label: 'Cyan', swatch: '#0ea5e9', deep: '#0369a1' },
+  { id: 'plum', label: 'Violet', swatch: '#8b5cf6', deep: '#5b21b6' },
 ];
 
 export const ORDER_STATUS_LABEL: Record<OrderStatus, string> = {

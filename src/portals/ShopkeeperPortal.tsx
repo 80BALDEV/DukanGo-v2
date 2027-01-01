@@ -6,6 +6,7 @@ import {
   Clock,
   IdCard,
   KeyRound,
+  LifeBuoy,
   LocateFixed,
   LogOut,
   MapPin,
@@ -70,6 +71,7 @@ import { SimulatedQR } from '../components/SimulatedQR';
 import { useLanguage } from '../i18n/LanguageContext';
 import { LanguageSelector } from '../components/LanguageSelector';
 import { DigitalIdCardModal } from '../components/DigitalIdCardModal';
+import { HelpChatbotPanel } from '../components/support/HelpChatbotPanel';
 import { getDisplayIdCode } from '../utils/idCode';
 import {
   DEFAULT_CITY,
@@ -155,6 +157,7 @@ export const ShopkeeperPortal: React.FC = () => {
   const [serviceCities, setServiceCities] = useState<ServiceCityDoc[]>([]);
   const [tab, setTab] = useState<ShopTab>('incoming');
   const [showShopIdCard, setShowShopIdCard] = useState(false);
+  const [helpOpen, setHelpOpen] = useState(false);
 
   // Prep time selection state
   const [acceptingOrderId, setAcceptingOrderId] = useState<string | null>(null);
@@ -2300,6 +2303,14 @@ export const ShopkeeperPortal: React.FC = () => {
                   </>
                 )}
               </div>
+              <button
+                type="button"
+                onClick={() => setHelpOpen(true)}
+                className="mt-4 flex w-full min-h-[44px] items-center justify-center gap-2 rounded-2xl border border-orange-300 dark:border-[#ff5a36]/40 bg-orange-50 dark:bg-[#ff5a36]/10 px-4 text-xs font-extrabold text-orange-900 dark:text-[#ff7a5c] hover:bg-orange-100 transition cursor-pointer"
+              >
+                <LifeBuoy className="h-4 w-4" />
+                <span>Help &amp; Support Chat</span>
+              </button>
             </div>
           </div>
         )}
@@ -2375,6 +2386,15 @@ export const ShopkeeperPortal: React.FC = () => {
             : null
         }
         onClose={() => setShowShopIdCard(false)}
+      />
+
+      <HelpChatbotPanel
+        open={helpOpen}
+        onClose={() => setHelpOpen(false)}
+        userId={user.uid}
+        userName={kyc?.ownerName || shop?.name || user.displayName || 'Shop Partner'}
+        userPhone={kyc?.phone || user.phoneNumber || ''}
+        role="shopkeeper"
       />
     </div>
   );
