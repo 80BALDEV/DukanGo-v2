@@ -210,7 +210,7 @@ export function computeRiderPocketSnapshot(params: {
 export function computeDropOtpPocketDelta(params: {
   riderEarningAmount: number;
   itemSubtotal: number;
-  paymentMode: 'UPI' | 'QR' | 'COD';
+  paymentMode: 'UPI' | 'QR' | 'RAZORPAY' | 'COD';
 }): number {
   const earning = Math.round(Number(params.riderEarningAmount) || 0);
   const codDeduction =

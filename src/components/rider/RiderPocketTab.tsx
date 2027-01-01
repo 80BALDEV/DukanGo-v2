@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowDownLeft,
@@ -6,18 +6,24 @@ import {
   CalendarDays,
   CheckCircle2,
   Clock,
+  CreditCard,
+  Loader2,
   ShieldCheck,
   Wallet,
 } from 'lucide-react';
 import { useToast } from '../../context/ToastContext';
+import { useAuth } from '../../firebase/AuthContext';
 import {
   createCashDepositRequest,
+  createRiderWalletTopup,
   subscribeMyCashDeposits,
+  subscribeMyRiderWalletTopups,
 } from '../../firebase/firestoreService';
-import { CashDepositDoc, RiderDoc } from '../../types/firebase';
+import { CashDepositDoc, RiderDoc, RiderWalletTopupDoc } from '../../types/firebase';
 import { DUKANGO_DEPOSIT_UPI_ID } from '../../utils/distanceFee';
 import { formatINR } from '../../utils/format';
 import { computeRiderPocketSnapshot } from '../../utils/orderSplit';
+import { openRazorpayCheckout } from '../../utils/razorpay';
 import { SimulatedQR } from '../SimulatedQR';
 import { useLanguage } from '../../i18n/LanguageContext';
 
@@ -27,15 +33,23 @@ interface RiderPocketTabProps {
 
 export const RiderPocketTab: React.FC<RiderPocketTabProps> = ({ rider }) => {
   const { notify } = useToast();
+  const { user } = useAuth();
   const { t } = useLanguage();
   const [deposits, setDeposits] = useState<CashDepositDoc[]>([]);
+  const [walletTopups, setWalletTopups] = useState<RiderWalletTopupDoc[]>([]);
   const [depositAmount, setDepositAmount] = useState('500');
   const [utr, setUtr] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [rzpLoading, setRzpLoading] = useState(false);
+  const rzpLockRef = useRef(false);
 
   useEffect(() => {
-    const unsub = subscribeMyCashDeposits(rider.uid, setDeposits);
-    return () => unsub();
+    const unsubDeposits = subscribeMyCashDeposits(rider.uid, setDeposits);
+    const unsubTopups = subscribeMyRiderWalletTopups(rider.uid, setWalletTopups);
+    return () => {
+      unsubDeposits();
+      unsubTopups();
+    };
   }, [rider.uid]);
 
   const snap = computeRiderPocketSnapshot({
@@ -73,6 +87,69 @@ export const RiderPocketTab: React.FC<RiderPocketTabProps> = ({ rider }) => {
       notify(err instanceof Error ? err.message : 'Could not submit deposit.', 'error');
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  const handleRazorpayTopup = async () => {
+    if (rzpLockRef.current || rzpLoading || submitting) return;
+    if (cleanAmount < 1 || cleanAmount > 100000) {
+      notify('Enter a valid top-up amount between ₹1 and ₹1,00,000.', 'error');
+      return;
+    }
+
+    rzpLockRef.current = true;
+    setRzpLoading(true);
+    try {
+      let authToken: string | undefined;
+      try {
+        authToken = user ? await user.getIdToken() : undefined;
+      } catch {
+        authToken = undefined;
+      }
+
+      const result = await openRazorpayCheckout({
+        amountInr: cleanAmount,
+        description: `Rider Wallet Top-Up — ${rider.name}`,
+        receipt: `rwt_${rider.uid.slice(0, 8)}_${Date.now().toString(36)}`,
+        prefill: {
+          name: rider.name,
+          contact: user?.phoneNumber || undefined,
+          email: user?.email || undefined,
+        },
+        notes: {
+          portal: 'rider',
+          riderId: rider.uid,
+        },
+        authToken,
+      });
+
+      if (result.status === 'success') {
+        await createRiderWalletTopup({
+          rider,
+          amount: cleanAmount,
+          razorpay_payment_id: result.razorpay_payment_id,
+          razorpay_order_id: result.razorpay_order_id,
+          verified: result.verified,
+        });
+        notify(
+          `Wallet top-up of ${formatINR(cleanAmount)} saved (${result.razorpay_payment_id})! Verification pending.`,
+          'success'
+        );
+      } else if (result.status === 'cancelled') {
+        notify('Top-up cancelled.', 'info');
+      } else {
+        notify(result.error || 'Wallet top-up failed. Please try again.', 'error');
+      }
+    } catch (err) {
+      notify(
+        err instanceof Error
+          ? err.message
+          : 'Could not save wallet top-up record. Please contact support with your payment ID.',
+        'error'
+      );
+    } finally {
+      rzpLockRef.current = false;
+      setRzpLoading(false);
     }
   };
 
@@ -198,11 +275,29 @@ export const RiderPocketTab: React.FC<RiderPocketTabProps> = ({ rider }) => {
           </div>
 
           <button
+            type="button"
+            disabled={rzpLoading || submitting || cleanAmount < 1}
+            onClick={() => void handleRazorpayTopup()}
+            className="flex min-h-[46px] w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-[#ff7a3d] to-[#ff5a1f] text-sm font-bold text-white shadow-sm hover:brightness-105 disabled:opacity-55 disabled:cursor-not-allowed transition cursor-pointer"
+          >
+            {rzpLoading ? (
+              <Loader2 className="h-4 w-4 animate-spin" />
+            ) : (
+              <CreditCard className="h-4 w-4" />
+            )}
+            <span>
+              {rzpLoading
+                ? 'Opening Razorpay...'
+                : `Top Up ${formatINR(cleanAmount)} via Razorpay`}
+            </span>
+          </button>
+
+          <button
             type="submit"
-            disabled={submitting || utr.length !== 12}
+            disabled={submitting || rzpLoading || utr.length !== 12}
             className="min-h-[46px] w-full rounded-xl bg-neutral-950 dark:bg-emerald-600 text-sm font-bold text-white hover:bg-neutral-800 dark:hover:bg-emerald-500 disabled:bg-neutral-300 dark:disabled:bg-white/10 disabled:text-neutral-600 dark:disabled:text-zinc-500 disabled:cursor-not-allowed transition cursor-pointer"
           >
-            {submitting ? 'Submitting UTR...' : 'Submit Cash Deposit'}
+            {submitting ? 'Submitting UTR...' : 'Submit Cash Deposit (Manual UTR)'}
           </button>
         </form>
 
@@ -249,6 +344,52 @@ export const RiderPocketTab: React.FC<RiderPocketTabProps> = ({ rider }) => {
           </div>
         </div>
       </div>
+
+      {/* Recent Online Wallet Top-Ups (Razorpay) */}
+      <section className="overflow-hidden rounded-3xl border border-neutral-200 dark:border-white/10 bg-white dark:bg-[#161b19]">
+        <div className="border-b border-neutral-100 dark:border-white/10 px-5 py-3.5">
+          <h3 className="text-sm font-extrabold text-neutral-950 dark:text-zinc-100">
+            Online Wallet Top-Ups (Razorpay)
+          </h3>
+        </div>
+        {walletTopups.length === 0 ? (
+          <p className="p-6 text-center text-xs text-neutral-500 dark:text-zinc-400">
+            No Razorpay wallet top-ups yet.
+          </p>
+        ) : (
+          <div className="divide-y divide-neutral-100 dark:divide-white/10">
+            {walletTopups.map((tx) => (
+              <div key={tx.id} className="flex items-center justify-between gap-3 px-5 py-3.5">
+                <div className="min-w-0">
+                  <p className="font-mono text-sm font-bold text-neutral-950 dark:text-zinc-100 tabular-nums">
+                    {formatINR(tx.amount)}
+                  </p>
+                  <p className="font-mono text-[11px] text-neutral-500 dark:text-zinc-400 truncate">
+                    Pay ID: {tx.razorpay_payment_id}
+                    {tx.razorpay_order_id ? ` · Order: ${tx.razorpay_order_id}` : ''}
+                  </p>
+                </div>
+                <span
+                  className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-bold shrink-0 ${
+                    tx.status === 'CREDITED'
+                      ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300'
+                      : tx.status === 'FAILED'
+                        ? 'bg-rose-50 dark:bg-rose-950/60 text-rose-800 dark:text-rose-300'
+                        : 'bg-amber-50 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300'
+                  }`}
+                >
+                  {tx.status === 'CREDITED' ? (
+                    <CheckCircle2 className="h-3 w-3" />
+                  ) : (
+                    <Clock className="h-3 w-3" />
+                  )}
+                  {tx.status === 'PENDING_VERIFICATION' ? 'VERIFYING' : tx.status}
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
 
       {/* Recent Cash Deposit History */}
       <section className="overflow-hidden rounded-3xl border border-neutral-200 dark:border-white/10 bg-white dark:bg-[#161b19]">

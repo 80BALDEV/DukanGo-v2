@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Banknote, CheckCircle2, CloudRain, Loader2, LocateFixed, MapPin, QrCode, ShoppingCart, Smartphone, Ticket, X } from 'lucide-react';
+import { Banknote, CheckCircle2, CloudRain, CreditCard, Loader2, LocateFixed, MapPin, QrCode, ShoppingCart, Smartphone, Ticket, X } from 'lucide-react';
 import { useToast } from '../../context/ToastContext';
+import { useAuth } from '../../firebase/AuthContext';
 import { buildCartItemKey } from '../../constants/catalogTree';
 import { createPrepaidOrder, evaluateCouponDiscount } from '../../firebase/firestoreService';
 import { CartItem, PaymentMode, RateCardConfig } from '../../types/domain';
@@ -8,6 +9,7 @@ import { CouponDoc, CustomerProfileDoc, OrderDoc, ServiceCityDoc, ShopDoc } from
 import { COD_DISABLED_THRESHOLD } from '../../utils/distanceFee';
 import { calcDistanceKm, formatINR } from '../../utils/format';
 import { calculateOrderSplit } from '../../utils/orderSplit';
+import { openRazorpayCheckout } from '../../utils/razorpay';
 import {
   buildServiceCityKey,
   INDIAN_STATES,
@@ -62,10 +64,16 @@ export const CustomerCheckout: React.FC<CustomerCheckoutProps> = ({
   onBrowseShops,
 }) => {
   const { notify } = useToast();
+  const { user } = useAuth();
   const { t } = useLanguage();
-  const [paymentMode, setPaymentMode] = useState<PaymentMode>('UPI');
+  const [paymentMode, setPaymentMode] = useState<PaymentMode>('RAZORPAY');
   const [upiId, setUpiId] = useState('');
   const [paymentState, setPaymentState] = useState<CheckoutPaymentState>('IDLE');
+  const [razorpayPayment, setRazorpayPayment] = useState<{
+    razorpay_payment_id: string;
+    razorpay_order_id?: string;
+    verified: boolean;
+  } | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const submittingRef = useRef(false);
   const paymentLockRef = useRef(false);
@@ -91,6 +99,7 @@ export const CustomerCheckout: React.FC<CustomerCheckoutProps> = ({
   const isPaymentBusy = paymentState === 'PENDING' || paymentState === 'PROCESSING';
   const setIsPaymentConfirmed = (confirmed: boolean) => {
     setPaymentState(confirmed ? 'CONFIRMED' : 'IDLE');
+    if (!confirmed) setRazorpayPayment(null);
   };
 
   const cartSubtotal = cart.reduce((sum, item) => sum + item.price * item.quantity, 0);
@@ -298,41 +307,16 @@ export const CustomerCheckout: React.FC<CustomerCheckoutProps> = ({
       return;
     }
     setPaymentMode(mode);
+    setRazorpayPayment(null);
     setPaymentState(mode === 'COD' ? 'CONFIRMED' : 'IDLE');
   };
 
-  const handleConfirmPayment = async () => {
-    if (paymentLockRef.current || isPaymentBusy || submitting) {
-      notify('Payment is already processing. Please do not tap twice.', 'info');
-      return;
-    }
-    if (paymentMode === 'UPI') {
-      const trimmed = upiId.trim();
-      if (trimmed.length < 5 || !trimmed.includes('@')) {
-        notify('Please enter a valid UPI ID (e.g. name@okaxis).', 'error');
-        return;
-      }
-    }
-    paymentLockRef.current = true;
-    setPaymentState('PROCESSING');
-    try {
-      await new Promise((resolve) => window.setTimeout(resolve, 450));
-      setPaymentState('CONFIRMED');
-      notify(`${formatINR(total)} verified via ${paymentMode}. Tap Place Order to finish.`, 'success');
-    } catch {
-      setPaymentState('IDLE');
-      notify('Could not verify payment. Please try again.', 'error');
-    } finally {
-      paymentLockRef.current = false;
-    }
-  };
-
-  const handlePlaceOrder = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (submittingRef.current || paymentLockRef.current || isPaymentBusy) {
-      return;
-    }
-    if (!canSubmit) return;
+  const persistOrder = async (rzp?: {
+    razorpay_payment_id: string;
+    razorpay_order_id?: string;
+    verified: boolean;
+  }) => {
+    if (submittingRef.current) return;
     if (geofenceBlockedReason) {
       notify(geofenceBlockedReason, 'error');
       return;
@@ -359,6 +343,7 @@ export const CustomerCheckout: React.FC<CustomerCheckoutProps> = ({
     submittingRef.current = true;
     setSubmitting(true);
     try {
+      const activeRzp = rzp || razorpayPayment || undefined;
       const order = await createPrepaidOrder({
         shop: cartShop,
         customerUid: profile.uid,
@@ -390,6 +375,13 @@ export const CustomerCheckout: React.FC<CustomerCheckoutProps> = ({
         couponCode: appliedCouponCode,
         couponDiscount: couponDiscount > 0 ? couponDiscount : undefined,
         paymentMode,
+        ...(activeRzp
+          ? {
+              razorpay_payment_id: activeRzp.razorpay_payment_id,
+              razorpay_order_id: activeRzp.razorpay_order_id,
+              razorpay_verified: activeRzp.verified,
+            }
+          : {}),
         rateCard,
         idempotencyKey: activeKey,
       });
@@ -399,20 +391,146 @@ export const CustomerCheckout: React.FC<CustomerCheckoutProps> = ({
         // Ignore storage failures
       }
       idempotencyKeyRef.current = null;
+      setRazorpayPayment(null);
       onClearCart();
       notify(
         isCod
           ? `Order ${order.orderNumber} placed with Cash on Delivery!`
-          : `Order ${order.orderNumber} placed & paid online!`,
+          : activeRzp
+            ? `Order ${order.orderNumber} paid via Razorpay (${activeRzp.razorpay_payment_id})!`
+            : `Order ${order.orderNumber} placed & paid online!`,
         'success'
       );
       onOrderPlaced(order);
     } catch (err) {
-      notify(err instanceof Error ? err.message : 'Could not place order. Please try again.', 'error');
+      notify(
+        err instanceof Error
+          ? err.message
+          : rzp
+            ? 'Payment succeeded, but saving the order failed. Tap Place Order to retry without paying again.'
+            : 'Could not place order. Please try again.',
+        'error'
+      );
     } finally {
       submittingRef.current = false;
       setSubmitting(false);
     }
+  };
+
+  const handleConfirmPayment = async () => {
+    if (paymentLockRef.current || isPaymentBusy || submitting) {
+      notify('Payment is already processing. Please do not tap twice.', 'info');
+      return;
+    }
+
+    if (paymentMode === 'RAZORPAY') {
+      if (geofenceBlockedReason) {
+        notify(geofenceBlockedReason, 'error');
+        return;
+      }
+      if (!cartShop.isOpen) {
+        notify(`${cartShop.name} is closed right now.`, 'error');
+        return;
+      }
+      if (split.minOrderBlocked) {
+        notify(
+          `Minimum order ${formatINR(split.minOrderRequired)} required for deliveries over ${rateCard.deliveryTier2MaxKm || 5} km.`,
+          'error'
+        );
+        return;
+      }
+      if (customerPhone.trim().length < 6) {
+        notify('Please enter a valid phone number before paying.', 'error');
+        return;
+      }
+
+      paymentLockRef.current = true;
+      setPaymentState('PROCESSING');
+      try {
+        let authToken: string | undefined;
+        try {
+          authToken = user ? await user.getIdToken() : undefined;
+        } catch {
+          authToken = undefined;
+        }
+
+        const activeKey = idempotencyKeyRef.current || createIdempotencyKey();
+        idempotencyKeyRef.current = activeKey;
+
+        const result = await openRazorpayCheckout({
+          amountInr: total,
+          description: `Order payment — ${cartShop.name}`,
+          receipt: activeKey,
+          prefill: {
+            name: customerName.trim() || profile.name,
+            contact: user?.phoneNumber || customerPhone.trim(),
+            email: user?.email || undefined,
+          },
+          notes: {
+            portal: 'customer',
+            shopId: cartShop.id,
+            customerUid: profile.uid,
+          },
+          authToken,
+        });
+
+        if (result.status === 'success') {
+          const rzpData = {
+            razorpay_payment_id: result.razorpay_payment_id,
+            razorpay_order_id: result.razorpay_order_id,
+            verified: result.verified,
+          };
+          setRazorpayPayment(rzpData);
+          setPaymentState('CONFIRMED');
+          paymentLockRef.current = false;
+          await persistOrder(rzpData);
+          return;
+        }
+
+        if (result.status === 'cancelled') {
+          setPaymentState('IDLE');
+          notify('Payment cancelled. No order was placed.', 'info');
+        } else {
+          setPaymentState('IDLE');
+          notify(result.error || 'Payment failed. Please try again.', 'error');
+        }
+      } catch {
+        setPaymentState('IDLE');
+        notify('Could not open Razorpay checkout. Please try again.', 'error');
+      } finally {
+        paymentLockRef.current = false;
+      }
+      return;
+    }
+
+    if (paymentMode === 'UPI') {
+      const trimmed = upiId.trim();
+      if (trimmed.length < 5 || !trimmed.includes('@')) {
+        notify('Please enter a valid UPI ID (e.g. name@okaxis).', 'error');
+        return;
+      }
+    }
+    paymentLockRef.current = true;
+    setPaymentState('PROCESSING');
+    try {
+      await new Promise((resolve) => window.setTimeout(resolve, 450));
+      setPaymentState('CONFIRMED');
+      notify(`${formatINR(total)} verified via ${paymentMode}. Tap Place Order to finish.`, 'success');
+    } catch {
+      setPaymentState('IDLE');
+      notify('Could not verify payment. Please try again.', 'error');
+    } finally {
+      paymentLockRef.current = false;
+    }
+  };
+
+  const handlePlaceOrder = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (submittingRef.current || paymentLockRef.current || isPaymentBusy) {
+      return;
+    }
+    if (!canSubmit) return;
+    await persistOrder();
   };
 
   const handleApplyCoupon = (rawCode?: string) => {
@@ -696,9 +814,10 @@ export const CustomerCheckout: React.FC<CustomerCheckoutProps> = ({
             </span>
           </div>
 
-          <div className="mt-4 grid grid-cols-3 gap-2">
+          <div className="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-4">
             {(
               [
+                { id: 'RAZORPAY', label: 'Razorpay', sub: 'UPI · Card · Bank', icon: CreditCard, disabled: false },
                 { id: 'UPI', label: t('checkout.upi'), sub: 'GPay / PhonePe', icon: Smartphone, disabled: false },
                 { id: 'QR', label: t('checkout.scanQr'), sub: 'Instant QR', icon: QrCode, disabled: false },
                 {
@@ -750,6 +869,15 @@ export const CustomerCheckout: React.FC<CustomerCheckoutProps> = ({
             </p>
           )}
 
+          {paymentMode === 'RAZORPAY' && (
+            <div className="mt-4 rounded-2xl border border-orange-200 bg-orange-50/70 p-3.5 text-xs text-neutral-800 dark:border-orange-500/30 dark:bg-orange-500/10 dark:text-zinc-200">
+              <p className="font-bold text-neutral-950 dark:text-white">DukanGo Secure Checkout (Razorpay)</p>
+              <p className="mt-0.5 text-neutral-600 dark:text-zinc-300">
+                Pay {formatINR(total)} securely with UPI, Debit/Credit Cards, Wallets, or Netbanking. Your payment ID is saved straight to your order.
+              </p>
+            </div>
+          )}
+
           {paymentMode === 'UPI' && (
             <div className="mt-4 space-y-3">
               <label className="block">
@@ -795,23 +923,26 @@ export const CustomerCheckout: React.FC<CustomerCheckoutProps> = ({
             <div className="mt-4 border-t border-neutral-100 dark:border-white/10 pt-4">
               {isPaymentConfirmed ? (
                 <div className="dg-pop flex items-center justify-between gap-3 rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-emerald-900 dark:border-emerald-500/30 dark:bg-emerald-500/15 dark:text-emerald-200">
-                  <div className="flex items-center gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
                     <CheckCircle2 className="h-5 w-5 shrink-0 text-emerald-700 dark:text-emerald-400" />
-                    <div>
+                    <div className="min-w-0">
                       <p className="text-sm font-bold">Paid (Prepaid)</p>
-                      <p className="text-xs text-emerald-800 dark:text-emerald-300">
+                      <p className="text-xs text-emerald-800 dark:text-emerald-300 truncate">
                         {formatINR(total)} confirmed via {paymentMode}
+                        {razorpayPayment ? ` · ${razorpayPayment.razorpay_payment_id}` : ''}
                       </p>
                     </div>
                   </div>
-                  <button
-                    type="button"
-                    disabled={submitting || isPaymentBusy}
-                    onClick={() => setIsPaymentConfirmed(false)}
-                    className="text-xs font-semibold text-emerald-800 dark:text-emerald-300 underline disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
-                  >
-                    Change
-                  </button>
+                  {!razorpayPayment && (
+                    <button
+                      type="button"
+                      disabled={submitting || isPaymentBusy}
+                      onClick={() => setIsPaymentConfirmed(false)}
+                      className="text-xs font-semibold text-emerald-800 dark:text-emerald-300 underline disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer shrink-0"
+                    >
+                      Change
+                    </button>
+                  )}
                 </div>
               ) : (
                 <button
@@ -824,9 +955,11 @@ export const CustomerCheckout: React.FC<CustomerCheckoutProps> = ({
                   <span>
                     {isPaymentBusy
                       ? 'Processing Payment...'
-                      : paymentMode === 'UPI'
-                        ? `Confirm ${formatINR(total)} Paid via UPI`
-                        : `Mark ${formatINR(total)} Paid via QR`}
+                      : paymentMode === 'RAZORPAY'
+                        ? `Pay ${formatINR(total)} with Razorpay`
+                        : paymentMode === 'UPI'
+                          ? `Confirm ${formatINR(total)} Paid via UPI`
+                          : `Mark ${formatINR(total)} Paid via QR`}
                   </span>
                 </button>
               )}

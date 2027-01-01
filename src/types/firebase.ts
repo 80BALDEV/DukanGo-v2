@@ -211,6 +211,9 @@ export interface OrderDoc {
   pickupDistanceKm?: number;
   paymentMode: PaymentMode;
   paymentStatus: 'PAID' | 'COD_PENDING';
+  razorpay_payment_id?: string;
+  razorpay_order_id?: string;
+  razorpay_verified?: boolean;
   idempotencyKey?: string;
   status: OrderStatus;
   prepTimeMinutes?: number;
@@ -261,6 +264,21 @@ export interface CashDepositDoc {
   upiId: string;
   status: CashDepositStatus;
   note?: string;
+  createdAt?: Timestamp | null;
+  updatedAt?: Timestamp | null;
+}
+
+export type RiderWalletTopupStatus = 'PENDING_VERIFICATION' | 'CREDITED' | 'FAILED';
+
+export interface RiderWalletTopupDoc {
+  id: string;
+  riderId: string;
+  riderName: string;
+  amount: number;
+  razorpay_payment_id: string;
+  razorpay_order_id?: string;
+  verified?: boolean;
+  status: RiderWalletTopupStatus;
   createdAt?: Timestamp | null;
   updatedAt?: Timestamp | null;
 }

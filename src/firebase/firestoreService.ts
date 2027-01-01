@@ -40,6 +40,7 @@ import {
   RiderApprovalStatus,
   RiderDoc,
   RiderKycDoc,
+  RiderWalletTopupDoc,
   ServiceCityDoc,
   ShopApprovalStatus,
   ShopDoc,
@@ -1469,6 +1470,9 @@ export async function createPrepaidOrder(input: {
   couponCode?: string;
   couponDiscount?: number;
   paymentMode: PaymentMode;
+  razorpay_payment_id?: string;
+  razorpay_order_id?: string;
+  razorpay_verified?: boolean;
   rateCard: RateCardConfig;
   idempotencyKey?: string;
 }): Promise<OrderDoc> {
@@ -1530,13 +1534,17 @@ export async function createPrepaidOrder(input: {
   const orderNumber = `DG-${Math.floor(1000 + Math.random() * 9000)}`;
   const nowIso = new Date().toISOString();
   const isCod = input.paymentMode === 'COD';
+  const cleanRzpPaymentId = clampStr((input.razorpay_payment_id || '').trim(), 80);
+  const cleanRzpOrderId = clampStr((input.razorpay_order_id || '').trim(), 80);
   const initialTimeline: OrderTimelineEvent[] = [
     {
       status: 'PLACED',
       timestamp: nowIso,
       note: isCod
         ? `Placed via Cash on Delivery (COD)`
-        : `Placed & paid via ${input.paymentMode} (Prepaid)`,
+        : cleanRzpPaymentId
+          ? `Placed & paid via Razorpay (${cleanRzpPaymentId})`
+          : `Placed & paid via ${input.paymentMode} (Prepaid)`,
     },
   ];
 
@@ -1596,6 +1604,9 @@ export async function createPrepaidOrder(input: {
     pickupDistanceKm: 0,
     paymentMode: input.paymentMode,
     paymentStatus: (isCod ? 'COD_PENDING' : 'PAID') as 'PAID' | 'COD_PENDING',
+    ...(cleanRzpPaymentId ? { razorpay_payment_id: cleanRzpPaymentId } : {}),
+    ...(cleanRzpOrderId ? { razorpay_order_id: cleanRzpOrderId } : {}),
+    ...(cleanRzpPaymentId ? { razorpay_verified: Boolean(input.razorpay_verified) } : {}),
     status: 'PLACED' as const,
     pickupOtp: generateOtp4(),
     deliveryOtp: generateOtp4(),
@@ -2163,6 +2174,86 @@ export async function createCashDepositRequest(input: {
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
   }
+}
+
+// ------------------------------------------------------------------
+// Rider Razorpay Wallet Top-Ups (/rider_wallets/{txId})
+// ------------------------------------------------------------------
+export async function createRiderWalletTopup(input: {
+  rider: RiderDoc;
+  amount: number;
+  razorpay_payment_id: string;
+  razorpay_order_id?: string;
+  verified?: boolean;
+}): Promise<RiderWalletTopupDoc> {
+  const cleanAmount = Math.round(Number(input.amount));
+  if (!Number.isFinite(cleanAmount) || cleanAmount < 1 || cleanAmount > 100000) {
+    throw new Error('Enter a valid top-up amount between ₹1 and ₹1,00,000.');
+  }
+  const cleanPaymentId = clampStr((input.razorpay_payment_id || '').trim(), 80);
+  if (cleanPaymentId.length < 6) {
+    throw new Error('Invalid Razorpay payment ID.');
+  }
+  const cleanOrderId = clampStr((input.razorpay_order_id || '').trim(), 80);
+
+  // Use sanitized payment ID as doc ID so retries never duplicate the same payment record
+  const safeDocKey = cleanPaymentId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64);
+  const id = `rwt_${safeDocKey}`;
+  const path = `rider_wallets/${id}`;
+  const payload = {
+    id,
+    riderId: input.rider.uid,
+    riderName: clampStr(input.rider.name, 100),
+    amount: cleanAmount,
+    razorpay_payment_id: cleanPaymentId,
+    ...(cleanOrderId ? { razorpay_order_id: cleanOrderId } : {}),
+    verified: Boolean(input.verified),
+    // Server Cloud Function verifies signature & credits riders/{uid}.pocketBalance
+    status: 'PENDING_VERIFICATION' as const,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+
+  try {
+    const txRef = doc(db, 'rider_wallets', id);
+    const existing = await runTransaction(db, async (tx) => {
+      const snap = await tx.get(txRef);
+      if (snap.exists()) return snap.data() as RiderWalletTopupDoc;
+      tx.set(txRef, payload);
+      return null;
+    });
+    if (existing) return existing;
+    return { ...payload, createdAt: null, updatedAt: null };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export function subscribeMyRiderWalletTopups(
+  riderId: string,
+  onChange: (topups: RiderWalletTopupDoc[]) => void,
+  onError?: (err: unknown) => void
+): Unsubscribe {
+  const q = query(
+    collection(db, 'rider_wallets'),
+    where('riderId', '==', riderId),
+    limit(40)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const sorted = snap.docs
+        .map((d) => {
+          const data = d.data() as RiderWalletTopupDoc;
+          return { ...data, id: data.id || d.id };
+        })
+        .sort((a, b) => (b.createdAt?.toMillis?.() ?? 0) - (a.createdAt?.toMillis?.() ?? 0));
+      onChange(sorted);
+    },
+    (error) => {
+      logListenerError(error, OperationType.LIST, 'rider_wallets', onError);
+    }
+  );
 }
 
 export function subscribeMyCashDeposits(

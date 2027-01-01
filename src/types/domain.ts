@@ -32,7 +32,7 @@ export interface ProductVariant {
   color?: string;
 }
 
-export type PaymentMode = 'UPI' | 'QR' | 'COD';
+export type PaymentMode = 'UPI' | 'QR' | 'RAZORPAY' | 'COD';
 
 export type OrderStatus =
   | 'PLACED'

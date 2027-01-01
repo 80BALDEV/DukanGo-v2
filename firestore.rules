@@ -197,6 +197,24 @@ service cloud.firestore {
       allow delete: if isAdmin();
     }
 
+    match /rider_wallets/{txId} {
+      allow get: if isSignedIn() && isValidId(txId) && (isAdmin() || (resource != null && resource.data.riderId == request.auth.uid));
+      allow list: if isSignedIn() && (isAdmin() || resource.data.riderId == request.auth.uid);
+      allow create: if isVerified() && isValidId(txId) &&
+        request.resource.data.id == txId && request.resource.data.riderId == request.auth.uid &&
+        request.resource.data.status == 'PENDING_VERIFICATION' &&
+        request.resource.data.amount is number && request.resource.data.amount >= 1 && request.resource.data.amount <= 100000 &&
+        request.resource.data.razorpay_payment_id is string && request.resource.data.razorpay_payment_id.size() >= 6 &&
+        request.resource.data.createdAt == request.time && request.resource.data.updatedAt == request.time;
+      allow update: if isAdmin() && isValidId(txId) &&
+        request.resource.data.riderId == resource.data.riderId &&
+        request.resource.data.amount == resource.data.amount &&
+        request.resource.data.razorpay_payment_id == resource.data.razorpay_payment_id &&
+        request.resource.data.status in ['PENDING_VERIFICATION', 'CREDITED', 'FAILED'] &&
+        request.resource.data.updatedAt == request.time;
+      allow delete: if isAdmin();
+    }
+
     match /support_tickets/{ticketId} {
       allow get: if isSignedIn() && isValidId(ticketId) && (isAdmin() || (resource != null && resource.data.customerId == request.auth.uid));
       allow list: if isSignedIn() && (isAdmin() || resource.data.customerId == request.auth.uid);
@@ -375,7 +393,7 @@ service cloud.firestore {
       allow create: if isVerified() && isValidId(orderId) &&
         request.resource.data.id == orderId && request.resource.data.customerId == request.auth.uid &&
         request.resource.data.status == 'PLACED' &&
-        ((request.resource.data.paymentMode in ['UPI', 'QR'] && request.resource.data.paymentStatus == 'PAID') ||
+        ((request.resource.data.paymentMode in ['UPI', 'QR', 'RAZORPAY'] && request.resource.data.paymentStatus == 'PAID') ||
          (request.resource.data.paymentMode == 'COD' && request.resource.data.paymentStatus == 'COD_PENDING' && request.resource.data.subtotal < 1500)) &&
         request.resource.data.subtotal is number && request.resource.data.subtotal > 0 &&
         request.resource.data.totalAmount is number && request.resource.data.totalAmount > 0 &&
