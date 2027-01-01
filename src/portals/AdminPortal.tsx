@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { AnimatePresence, motion, MotionConfig } from 'framer-motion';
 import {
+  Activity,
   ArrowUpRight,
   BarChart3,
   Bell,
@@ -29,7 +30,10 @@ import {
   Sparkles,
   Store,
   Sun,
+  Tag,
   Ticket,
+  TrendingDown,
+  TrendingUp,
   UserCircle2,
   Users,
   Volume2,
@@ -131,11 +135,9 @@ import { AdminTeamView } from '../components/admin/AdminTeamView';
 import { MasterRateCardSettings } from '../components/admin/MasterRateCardSettings';
 import {
   BreakdownDonutChart,
-  CategorySalesBreakdown,
-  FulfillmentGauge,
-  HourlySalesChart,
-  OrderAnalyticsBars,
-  ShiftTimerCard,
+  MonthlyGoalRingCard,
+  OrderTrendGlassBars,
+  RevenueAndOrderAreaChart,
   ThroughputAreaChart,
 } from '../components/admin/AdminWidgets';
 import {
@@ -219,8 +221,6 @@ const GENERAL_ITEMS: {
   { id: 'reports', label: 'Reports & Staff', shortLabel: 'Reports', icon: FileSpreadsheet },
   { id: 'settings', label: 'Settings', shortLabel: 'Settings', icon: Settings },
 ];
-
-const TABLET_NAV_ITEMS = [...MENU_ITEMS, ...DIRECTORY_ITEMS, ...GENERAL_ITEMS];
 
 const MOBILE_DOCK_ITEMS: {
   id: AdminTab;
@@ -373,7 +373,7 @@ export const AdminPortal: React.FC = () => {
       }
     };
     const onKey = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'f') {
+      if ((e.metaKey || e.ctrlKey) && (e.key.toLowerCase() === 'f' || e.key.toLowerCase() === 'k')) {
         e.preventDefault();
         setSearchOpen(true);
         window.setTimeout(() => searchInputRef.current?.focus(), 40);
@@ -640,24 +640,61 @@ export const AdminPortal: React.FC = () => {
     const todayStart = new Date();
     todayStart.setHours(0, 0, 0, 0);
     const todayStartMs = todayStart.getTime();
+    const thisWeekStartMs = todayStartMs - 6 * 24 * 60 * 60 * 1000;
+    const lastWeekStartMs = thisWeekStartMs - 7 * 24 * 60 * 60 * 1000;
+
     let todayGmv = 0;
     let todayOrdersCount = 0;
+    let thisWeekGmv = 0;
+    let lastWeekGmv = 0;
+    let thisWeekOrders = 0;
+    let lastWeekOrders = 0;
+    const categorySalesMap = new Map<string, { category: string; sales: number; orders: number }>();
     const unpaidShopIds = new Set<string>();
     const unpaidRiderIds = new Set<string>();
 
     for (const o of orders) {
-      if (o.status !== 'REJECTED' && o.status !== 'CANCELLED_BY_CUSTOMER') {
-        const dt = toJsDate(o.createdAt)?.getTime() || 0;
+      const dt = toJsDate(o.createdAt)?.getTime() || 0;
+      const isValidSale = o.status !== 'REJECTED' && o.status !== 'CANCELLED_BY_CUSTOMER';
+      if (isValidSale) {
         if (dt >= todayStartMs) {
           todayGmv += o.totalAmount || 0;
           todayOrdersCount += 1;
         }
+        if (dt >= thisWeekStartMs) {
+          thisWeekGmv += o.totalAmount || 0;
+          thisWeekOrders += 1;
+        } else if (dt >= lastWeekStartMs && dt < thisWeekStartMs) {
+          lastWeekGmv += o.totalAmount || 0;
+          lastWeekOrders += 1;
+        }
+        const cat = o.shopCategory || 'General Store';
+        const prevCat = categorySalesMap.get(cat) || { category: cat, sales: 0, orders: 0 };
+        prevCat.sales += o.totalAmount || 0;
+        prevCat.orders += 1;
+        categorySalesMap.set(cat, prevCat);
       }
       if (o.status === 'DELIVERED') {
         if (!o.shopPayoutSettled) unpaidShopIds.add(o.shopId);
         if (o.riderId && !o.riderPayoutSettled) unpaidRiderIds.add(o.riderId);
       }
     }
+
+    const gmvDeltaPct =
+      lastWeekGmv > 0
+        ? Math.round(((thisWeekGmv - lastWeekGmv) / lastWeekGmv) * 100)
+        : thisWeekGmv > 0
+          ? 100
+          : 0;
+    const ordersDeltaPct =
+      lastWeekOrders > 0
+        ? Math.round(((thisWeekOrders - lastWeekOrders) / lastWeekOrders) * 100)
+        : thisWeekOrders > 0
+          ? 100
+          : 0;
+    const topCategories = Array.from(categorySalesMap.values())
+      .sort((a, b) => b.sales - a.sales)
+      .slice(0, 4);
 
     const openOrUnreadTickets = supportTickets.filter(
       (t) => t.status === 'OPEN' || t.unreadByAdmin
@@ -673,6 +710,11 @@ export const AdminPortal: React.FC = () => {
       totalRevenue,
       todayGmv,
       todayOrdersCount,
+      thisWeekGmv,
+      thisWeekOrders,
+      gmvDeltaPct,
+      ordersDeltaPct,
+      topCategories,
       avgOrder,
       completionRate,
       totalShops: shops.length,
@@ -797,10 +839,6 @@ export const AdminPortal: React.FC = () => {
         : GENERAL_ITEMS,
     [hideSensitiveFinance]
   );
-  const visibleTabletNavItems = useMemo(
-    () => [...MENU_ITEMS, ...DIRECTORY_ITEMS, ...visibleGeneralItems],
-    [visibleGeneralItems]
-  );
 
   const handleExportCsv = () => {
     const header = ['Order #', 'Shop', 'Customer', 'Rider', 'Status', 'Subtotal (INR)', 'Total (INR)'];
@@ -888,76 +926,38 @@ export const AdminPortal: React.FC = () => {
     cachedShell?.email ||
     'Verifying session...';
 
-  // Top 5 mixed roster for Overview "Team & Partners" card
-  const overviewRoster: {
-    id: string;
-    name: string;
-    subtitle: string;
-    status: string;
-    tone: 'emerald' | 'amber' | 'slate' | 'rose';
-    avatar: string;
-    target: ProfileDrawerTarget;
-  }[] = [
-    ...riders.slice(0, 3).map((r) => ({
-      id: `ov-r-${r.uid}`,
-      name: r.name,
-      subtitle: `Rider · ${r.vehicle}`,
-      status:
-        r.approvalStatus === 'PENDING_KYC'
-          ? 'Pending'
-          : onTheWayRiderIds.has(r.uid)
-            ? 'On Trip'
-            : r.approvalStatus === 'APPROVED' && r.isOnline
-              ? 'Online'
-              : 'Offline',
-      tone:
-        r.approvalStatus === 'PENDING_KYC'
-          ? ('amber' as const)
-          : r.approvalStatus === 'APPROVED' && r.isOnline
-            ? ('emerald' as const)
-            : r.approvalStatus === 'BLOCKED' || r.approvalStatus === 'REJECTED'
-              ? ('rose' as const)
-              : ('slate' as const),
-      avatar: sanitizeUrl(riderKycMap[r.uid]?.profilePhotoUrl || r.photoUrl),
-      target: { kind: 'rider' as const, data: r },
-    })),
-    ...shops.slice(0, 2).map((s) => ({
-      id: `ov-s-${s.id}`,
-      name: s.name,
-      subtitle: `Shop · ${s.category}`,
-      status:
-        s.approvalStatus === 'PENDING_KYC'
-          ? 'Pending'
-          : s.approvalStatus === 'APPROVED' && s.isOpen
-            ? 'Open'
-            : s.approvalStatus === 'PAUSED'
-              ? 'Paused'
-              : 'Closed',
-      tone:
-        s.approvalStatus === 'PENDING_KYC' || s.approvalStatus === 'PAUSED'
-          ? ('amber' as const)
-          : s.approvalStatus === 'APPROVED' && s.isOpen
-            ? ('emerald' as const)
-            : s.approvalStatus === 'REJECTED'
-              ? ('rose' as const)
-              : ('slate' as const),
-      avatar: sanitizeUrl(shopKycMap[s.id]?.profilePhotoUrl || s.image),
-      target: { kind: 'shop' as const, data: s },
-    })),
-  ].slice(0, 4);
+  const adminFirstName =
+    adminEmail.toLowerCase() === 'gamingdev80@gmail.com'
+      ? 'Baldev'
+      : adminDisplay.split(' ')[0] || 'Admin';
+
+  // Suppress unused helper references cleanly when overview uses live activity
+  void onTheWayRiderIds;
+  void getAvatarTone;
 
   return (
     <MotionConfig reducedMotion="user">
       <div className={isDark ? 'dark' : ''}>
         <div
           data-admin-accent={accent}
-          className="dg-admin-root dg-admin-canvas flex h-[100dvh] w-full overflow-hidden text-slate-900 dark:text-white"
+          className="dg-admin-root dg-admin-canvas relative flex h-[100dvh] w-full overflow-hidden text-slate-900 dark:text-white"
         >
+          {/* Ambient Blurred Radial Glow Spheres (Desktop / Tablet md+ ONLY) */}
+          <div
+            aria-hidden="true"
+            className="hidden md:block pointer-events-none absolute inset-0 overflow-hidden z-0"
+          >
+            <div className="absolute -top-32 -right-24 h-[520px] w-[520px] rounded-full bg-cyan-400/20 dark:bg-[#00d2ff]/18 blur-[130px]" />
+            <div className="absolute -bottom-36 -left-24 h-[500px] w-[500px] rounded-full bg-sky-500/15 dark:bg-[#0ea5e9]/16 blur-[140px]" />
+            <div className="absolute top-1/3 left-1/2 -translate-x-1/2 h-[420px] w-[620px] rounded-full bg-indigo-500/10 dark:bg-blue-700/15 blur-[150px]" />
+            <div className="absolute bottom-8 right-12 h-[300px] w-[300px] rounded-full bg-amber-400/10 dark:bg-amber-500/10 blur-[120px]" />
+          </div>
+
           {/* ================================================================ */}
-          {/* DESKTOP ONLY (lg+): Left Vertical Sidebar (matching video)       */}
+          {/* DESKTOP & TABLET (md+): Single Fixed Frosted Glass Left Sidebar  */}
           {/* ================================================================ */}
-          <aside className="hidden lg:flex w-60 xl:w-64 shrink-0 flex-col justify-between border-r border-slate-200/80 bg-white/95 px-4 py-5 backdrop-blur-xl dark:border-white/10 dark:bg-[#090b10]/85 overflow-y-auto no-scrollbar">
-            <div className="space-y-6">
+          <aside className="hidden md:flex relative z-10 w-60 xl:w-64 shrink-0 flex-col justify-between dg-ceo-sidebar px-3.5 py-5 overflow-y-auto no-scrollbar">
+            <div className="space-y-5">
               {/* Brand */}
               <button
                 type="button"
@@ -966,18 +966,36 @@ export const AdminPortal: React.FC = () => {
               >
                 <DukanGoLogo size="sm" variant="admin" />
                 <div className="min-w-0">
-                  <p className="text-lg font-extrabold tracking-tight text-slate-900 dark:text-white leading-none">
-                    Dukan<span className="dg-admin-accent-text">Go</span>
+                  <p className="text-lg font-bold tracking-tight text-slate-900 dark:text-white leading-none">
+                    Dukan<span className="text-cyan-600 dark:text-cyan-400">Go</span>
                   </p>
-                  <p className="mt-0.5 text-[11px] font-medium text-slate-400">
-                    Admin · Rewari
+                  <p className="mt-0.5 text-[10px] font-medium uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                    Executive · Rewari
                   </p>
                 </div>
               </button>
 
+              {/* Sidebar ⌘K Search Shortcut */}
+              <button
+                type="button"
+                onClick={() => {
+                  setSearchOpen(true);
+                  window.setTimeout(() => searchInputRef.current?.focus(), 40);
+                }}
+                className="flex h-9 w-full items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50/80 px-3 text-xs text-slate-500 transition hover:border-cyan-400/40 dark:border-white/10 dark:bg-white/[0.04] dark:text-slate-400 dark:hover:text-white cursor-pointer"
+              >
+                <span className="inline-flex items-center gap-2 truncate">
+                  <Search className="h-3.5 w-3.5 shrink-0" />
+                  <span className="truncate">Quick search...</span>
+                </span>
+                <kbd className="rounded-md border border-slate-200 bg-white px-1.5 py-0.5 font-mono text-[10px] font-semibold text-slate-500 dark:border-white/10 dark:bg-white/10 dark:text-slate-300 shrink-0">
+                  ⌘K
+                </kbd>
+              </button>
+
               {/* MENU */}
               <div className="space-y-1">
-                <p className="px-3 pb-1 text-[10px] font-bold tracking-wider text-slate-400 uppercase">
+                <p className="px-3 pb-1 text-[10px] font-semibold tracking-wider text-slate-400 dark:text-slate-500 uppercase">
                   Menu
                 </p>
                 {MENU_ITEMS.map((item) => {
@@ -994,34 +1012,27 @@ export const AdminPortal: React.FC = () => {
                       key={item.id}
                       type="button"
                       onClick={() => setTab(item.id)}
-                      className={`relative flex w-full items-center justify-between rounded-xl px-3 py-2.5 text-sm font-semibold transition cursor-pointer ${
+                      className={`relative flex w-full items-center justify-between rounded-xl px-3 py-2 text-[13px] font-medium transition cursor-pointer ${
                         active
-                          ? 'text-slate-900 dark:text-white font-bold'
-                          : 'text-slate-500 hover:bg-slate-50 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-white/5 dark:hover:text-white'
+                          ? 'text-cyan-700 dark:text-cyan-300 font-semibold'
+                          : 'text-slate-600 hover:bg-slate-100/70 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-white/[0.05] dark:hover:text-white'
                       }`}
                     >
                       {active && (
                         <motion.span
                           layoutId="dg-sidebar-active-bg"
                           transition={{ type: 'spring', stiffness: 420, damping: 32 }}
-                          className="absolute inset-0 rounded-xl bg-[var(--dg-accent-soft)]"
+                          className="absolute inset-0 rounded-xl dg-ceo-nav-active"
                         />
                       )}
-                      {active && (
-                        <motion.span
-                          layoutId="dg-sidebar-active-bar"
-                          transition={{ type: 'spring', stiffness: 420, damping: 32 }}
-                          className="absolute -left-4 top-2 bottom-2 w-1 rounded-r-full dg-admin-accent-bg"
-                        />
-                      )}
-                      <span className="relative z-10 flex items-center gap-3">
+                      <span className="relative z-10 flex items-center gap-2.5 min-w-0">
                         <Icon
-                          className={`h-[18px] w-[18px] ${active ? 'dg-admin-accent-text' : ''}`}
+                          className={`h-4 w-4 shrink-0 ${active ? 'text-cyan-600 dark:text-cyan-300' : ''}`}
                         />
-                        {item.label}
+                        <span className="truncate">{item.label}</span>
                       </span>
                       {badge > 0 && (
-                        <span className="relative z-10 rounded-md px-1.5 py-0.5 text-[10px] font-bold dg-admin-accent-bg tabular-nums">
+                        <span className="relative z-10 rounded-full bg-cyan-500/20 border border-cyan-400/30 px-1.5 py-0.5 text-[10px] font-semibold text-cyan-700 dark:text-cyan-200 tabular-nums">
                           {badge}
                         </span>
                       )}
@@ -1030,10 +1041,10 @@ export const AdminPortal: React.FC = () => {
                 })}
               </div>
 
-              {/* DIRECTORY / USERS */}
+              {/* DIRECTORY */}
               <div className="space-y-1">
-                <p className="px-3 pb-1 text-[10px] font-bold tracking-wider text-slate-400 uppercase">
-                  Directory / Users
+                <p className="px-3 pb-1 text-[10px] font-semibold tracking-wider text-slate-400 dark:text-slate-500 uppercase">
+                  Directory
                 </p>
                 {DIRECTORY_ITEMS.map((item) => {
                   const Icon = item.icon;
@@ -1053,34 +1064,27 @@ export const AdminPortal: React.FC = () => {
                       key={item.id}
                       type="button"
                       onClick={() => setTab(item.id)}
-                      className={`relative flex w-full items-center justify-between rounded-xl px-3 py-2.5 text-sm font-semibold transition cursor-pointer ${
+                      className={`relative flex w-full items-center justify-between rounded-xl px-3 py-2 text-[13px] font-medium transition cursor-pointer ${
                         active
-                          ? 'text-slate-900 dark:text-white font-bold'
-                          : 'text-slate-500 hover:bg-slate-50 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-white/5 dark:hover:text-white'
+                          ? 'text-cyan-700 dark:text-cyan-300 font-semibold'
+                          : 'text-slate-600 hover:bg-slate-100/70 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-white/[0.05] dark:hover:text-white'
                       }`}
                     >
                       {active && (
                         <motion.span
                           layoutId="dg-sidebar-active-bg"
                           transition={{ type: 'spring', stiffness: 420, damping: 32 }}
-                          className="absolute inset-0 rounded-xl bg-[var(--dg-accent-soft)]"
+                          className="absolute inset-0 rounded-xl dg-ceo-nav-active"
                         />
                       )}
-                      {active && (
-                        <motion.span
-                          layoutId="dg-sidebar-active-bar"
-                          transition={{ type: 'spring', stiffness: 420, damping: 32 }}
-                          className="absolute -left-4 top-2 bottom-2 w-1 rounded-r-full dg-admin-accent-bg"
-                        />
-                      )}
-                      <span className="relative z-10 flex items-center gap-3 min-w-0">
+                      <span className="relative z-10 flex items-center gap-2.5 min-w-0">
                         <Icon
-                          className={`h-[18px] w-[18px] shrink-0 ${active ? 'dg-admin-accent-text' : ''}`}
+                          className={`h-4 w-4 shrink-0 ${active ? 'text-cyan-600 dark:text-cyan-300' : ''}`}
                         />
                         <span className="truncate">{item.label}</span>
                       </span>
                       {!showDataSkeleton && (
-                        <span className="relative z-10 ml-1 rounded-md bg-slate-100 px-1.5 py-0.5 text-[10px] font-bold text-slate-600 tabular-nums dark:bg-white/10 dark:text-slate-300">
+                        <span className="relative z-10 ml-1 rounded-full bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-600 tabular-nums dark:bg-white/[0.08] dark:text-slate-300">
                           {badge}
                         </span>
                       )}
@@ -1091,7 +1095,7 @@ export const AdminPortal: React.FC = () => {
 
               {/* GENERAL */}
               <div className="space-y-1">
-                <p className="px-3 pb-1 text-[10px] font-bold tracking-wider text-slate-400 uppercase">
+                <p className="px-3 pb-1 text-[10px] font-semibold tracking-wider text-slate-400 dark:text-slate-500 uppercase">
                   General
                 </p>
                 {visibleGeneralItems.map((item) => {
@@ -1108,86 +1112,80 @@ export const AdminPortal: React.FC = () => {
                       key={item.id}
                       type="button"
                       onClick={() => setTab(item.id)}
-                      className={`relative flex w-full items-center justify-between rounded-xl px-3 py-2.5 text-sm font-semibold transition cursor-pointer ${
+                      className={`relative flex w-full items-center justify-between rounded-xl px-3 py-2 text-[13px] font-medium transition cursor-pointer ${
                         active
-                          ? 'text-slate-900 dark:text-white font-bold'
-                          : 'text-slate-500 hover:bg-slate-50 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-white/5 dark:hover:text-white'
+                          ? 'text-cyan-700 dark:text-cyan-300 font-semibold'
+                          : 'text-slate-600 hover:bg-slate-100/70 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-white/[0.05] dark:hover:text-white'
                       }`}
                     >
                       {active && (
                         <motion.span
                           layoutId="dg-sidebar-active-bg"
                           transition={{ type: 'spring', stiffness: 420, damping: 32 }}
-                          className="absolute inset-0 rounded-xl bg-[var(--dg-accent-soft)]"
+                          className="absolute inset-0 rounded-xl dg-ceo-nav-active"
                         />
                       )}
-                      {active && (
-                        <motion.span
-                          layoutId="dg-sidebar-active-bar"
-                          transition={{ type: 'spring', stiffness: 420, damping: 32 }}
-                          className="absolute -left-4 top-2 bottom-2 w-1 rounded-r-full dg-admin-accent-bg"
-                        />
-                      )}
-                      <span className="relative z-10 flex items-center gap-3">
+                      <span className="relative z-10 flex items-center gap-2.5 min-w-0">
                         <Icon
-                          className={`h-[18px] w-[18px] ${active ? 'dg-admin-accent-text' : ''}`}
+                          className={`h-4 w-4 shrink-0 ${active ? 'text-cyan-600 dark:text-cyan-300' : ''}`}
                         />
-                        {item.label}
+                        <span className="truncate">{item.label}</span>
                       </span>
                       {badge > 0 && (
-                        <span className="relative z-10 rounded-md bg-amber-500 px-1.5 py-0.5 text-[10px] font-bold text-white tabular-nums">
+                        <span className="relative z-10 rounded-full bg-amber-500/20 border border-amber-400/35 px-1.5 py-0.5 text-[10px] font-semibold text-amber-700 dark:text-amber-300 tabular-nums">
                           {badge}
                         </span>
                       )}
                     </button>
                   );
                 })}
-                <button
-                  type="button"
-                  onClick={() => void signOutUser()}
-                  className="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-semibold text-slate-500 transition hover:bg-rose-50 hover:text-rose-600 dark:text-slate-400 dark:hover:bg-rose-950/30 dark:hover:text-rose-400 cursor-pointer"
-                >
-                  <LogOut className="h-[18px] w-[18px]" />
-                  Logout
-                </button>
               </div>
             </div>
 
-            {/* Bottom Dark Promo Card (matching video bottom-left card) */}
-            <div className="dg-admin-timer-card relative mt-6 overflow-hidden rounded-2xl p-4 space-y-3">
-              <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-white/15">
-                <Smartphone className="h-4 w-4 text-white" />
-              </div>
-              <div>
-                <p className="text-xs font-bold leading-snug text-white">
-                  Push DukanGo APK Updates
-                </p>
-                <p className="mt-0.5 text-[11px] text-white/70">
-                  Sync GitHub builds to all 4 apps
-                </p>
+            {/* Bottom Compact Logged-In Admin Profile Card + Logout */}
+            <div className="mt-5 space-y-2 border-t border-slate-200/70 pt-4 dark:border-white/10">
+              <div className="flex items-center gap-2.5 rounded-xl border border-slate-200/80 bg-white/70 p-2.5 dark:border-white/10 dark:bg-white/[0.04]">
+                {adminAvatar ? (
+                  <img
+                    src={adminAvatar}
+                    alt={adminDisplay}
+                    referrerPolicy="no-referrer"
+                    className="h-8 w-8 rounded-full object-cover shrink-0 ring-1 ring-cyan-400/40"
+                  />
+                ) : (
+                  <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-cyan-500/20 border border-cyan-400/35 text-[11px] font-bold text-cyan-700 dark:text-cyan-300">
+                    {getInitials(adminDisplay)}
+                  </div>
+                )}
+                <div className="min-w-0 flex-1 leading-tight">
+                  <p className="truncate text-xs font-semibold text-slate-900 dark:text-white">
+                    {adminDisplay}
+                  </p>
+                  <p className="truncate text-[10px] text-slate-500 dark:text-slate-400">
+                    {adminEmail}
+                  </p>
+                </div>
               </div>
               <button
                 type="button"
-                onClick={() => {
-                  setSettingsSubTab('releases');
-                  setTab('settings');
-                }}
-                className="keep-light w-full rounded-xl bg-white py-2 text-xs font-extrabold text-slate-900 transition hover:bg-slate-100 cursor-pointer"
+                onClick={() => void signOutUser()}
+                className="flex w-full items-center justify-center gap-2 rounded-xl border border-transparent px-3 py-2 text-xs font-semibold text-slate-500 transition hover:border-rose-400/30 hover:bg-rose-500/10 hover:text-rose-500 dark:text-slate-400 cursor-pointer"
               >
-                Open Releases
+                <LogOut className="h-3.5 w-3.5" />
+                Logout
               </button>
             </div>
           </aside>
 
           {/* ================================================================ */}
-          {/* RIGHT CONTENT COLUMN (Header + Tablet Nav + Scrollable Main)     */}
+          {/* RIGHT CONTENT COLUMN (Header + Scrollable Main)                  */}
           {/* ================================================================ */}
-          <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
+          <div className="relative z-10 flex min-w-0 flex-1 flex-col overflow-hidden">
             {/* Top Utility Header */}
-            <header className="shrink-0 border-b border-slate-200/70 dg-admin-header-edge px-4 sm:px-6 backdrop-blur-xl dark:border-white/10 pt-safe z-30">
+            <header className="shrink-0 dg-admin-header-edge border-b border-slate-200/70 px-4 sm:px-6 dark:border-white/[0.08] pt-safe z-30">
               <div className="mx-auto flex h-16 max-w-[1440px] items-center justify-between gap-2 sm:gap-3">
-                {/* Mobile / Tablet drawer trigger + brand */}
-                <div className="flex lg:hidden items-center gap-2 shrink-0">
+                {/* Mobile ONLY (< md): drawer trigger + brand */}
+                <div className="flex md:hidden items-center gap-2 shrink-0">
                   <button
                     type="button"
                     onClick={() => setMobileDrawerOpen(true)}
@@ -1208,23 +1206,15 @@ export const AdminPortal: React.FC = () => {
                   </button>
                 </div>
 
-                {/* Desktop pill search bar */}
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSearchOpen(true);
-                    window.setTimeout(() => searchInputRef.current?.focus(), 40);
-                  }}
-                  className="hidden lg:flex h-10 w-full max-w-sm items-center justify-between gap-2 rounded-full border border-slate-200 bg-slate-50/80 px-3.5 text-xs text-slate-400 transition hover:border-slate-300 dark:border-white/10 dark:bg-white/[0.04] cursor-pointer"
-                >
-                  <span className="inline-flex items-center gap-2">
-                    <Search className="h-4 w-4" />
-                    Search riders, shops, orders...
-                  </span>
-                  <kbd className="rounded-md border border-slate-200 bg-white px-1.5 py-0.5 font-mono text-[10px] font-bold text-slate-500 dark:border-white/10 dark:bg-white/10 dark:text-slate-300">
-                    ⌘F
-                  </kbd>
-                </button>
+                {/* Desktop & Tablet (md+): Minimal Greeting Header */}
+                <div className="hidden md:block min-w-0">
+                  <p className="truncate text-lg font-semibold tracking-tight text-slate-900 dark:text-white leading-tight">
+                    Goodmorning, {adminFirstName}
+                  </p>
+                  <p className="truncate text-[11px] text-slate-500 dark:text-slate-400">
+                    Live overview for DukanGo Rewari operations
+                  </p>
+                </div>
 
                 {/* Right controls */}
                 <div className="flex items-center gap-2 shrink-0">
@@ -1235,7 +1225,7 @@ export const AdminPortal: React.FC = () => {
                       window.setTimeout(() => searchInputRef.current?.focus(), 40);
                     }}
                     aria-label="Search"
-                    className="flex lg:hidden h-9 w-9 items-center justify-center rounded-full border border-slate-200 bg-white text-slate-600 dark:border-white/10 dark:bg-white/5 dark:text-slate-300 cursor-pointer"
+                    className="flex h-9 w-9 items-center justify-center rounded-full border border-slate-200 bg-white text-slate-600 transition hover:border-cyan-400/40 dark:border-white/10 dark:bg-white/[0.05] dark:text-slate-300 cursor-pointer"
                   >
                     <Search className="h-4 w-4" />
                   </button>
@@ -1244,7 +1234,7 @@ export const AdminPortal: React.FC = () => {
                     type="button"
                     onClick={toggleTheme}
                     aria-label={isDark ? 'Switch to light mode' : 'Switch to dark mode'}
-                    className="flex h-9 w-9 items-center justify-center rounded-full border border-slate-200 bg-white text-slate-600 transition hover:bg-slate-50 dark:border-white/10 dark:bg-white/5 dark:text-slate-300 cursor-pointer"
+                    className="flex h-9 w-9 items-center justify-center rounded-full border border-slate-200 bg-white text-slate-600 transition hover:bg-slate-50 dark:border-white/10 dark:bg-white/[0.05] dark:text-slate-300 cursor-pointer"
                   >
                     {isDark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
                   </button>
@@ -1573,44 +1563,12 @@ export const AdminPortal: React.FC = () => {
             </header>
 
             {/* ============================================================== */}
-            {/* TABLET ONLY (md to <lg): Single Top Sliding Pill Bar           */}
-            {/* ============================================================== */}
-            <nav className="hidden md:flex lg:hidden shrink-0 justify-center px-4 pt-3">
-              <div className="inline-flex items-center gap-1 overflow-x-auto no-scrollbar rounded-full border border-slate-200 bg-white p-1 shadow-sm dark:border-white/10 dark:bg-[#131720]/90">
-                {visibleTabletNavItems.map((item) => {
-                  const active = tab === item.id;
-                  return (
-                    <button
-                      key={item.id}
-                      type="button"
-                      onClick={() => setTab(item.id)}
-                      className={`relative whitespace-nowrap rounded-full px-3.5 py-1.5 text-xs font-bold transition cursor-pointer ${
-                        active
-                          ? 'text-white'
-                          : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
-                      }`}
-                    >
-                      {active && (
-                        <motion.span
-                          layoutId="dg-tablet-pill"
-                          transition={{ type: 'spring', stiffness: 420, damping: 32 }}
-                          className="absolute inset-0 rounded-full dg-admin-accent-bg"
-                        />
-                      )}
-                      <span className="relative z-10">{item.label}</span>
-                    </button>
-                  );
-                })}
-              </div>
-            </nav>
-
-            {/* ============================================================== */}
             {/* MAIN SCROLLABLE VIEWPORT                                       */}
             {/* ============================================================== */}
             <main className="dg-scroll-body px-4 sm:px-6 lg:px-8 pt-5 pb-[calc(88px+env(safe-area-inset-bottom))] md:pb-8 lg:pb-10">
               <div className="mx-auto max-w-[1440px]">
                 <AnimatePresence mode="wait">
-                  {/* ---------------------- 1. DASHBOARD OVERVIEW ---------------------- */}
+                  {/* ---------------------- 1. CEO BENTO DASHBOARD ---------------------- */}
                   {tab === 'overview' && (
                     <motion.div
                       key="tab-overview"
@@ -1620,33 +1578,28 @@ export const AdminPortal: React.FC = () => {
                       transition={{ duration: 0.24, ease: [0.16, 1, 0.3, 1] }}
                       className="space-y-5"
                     >
-                      {/* Title & Actions Row */}
+                      {/* Title & Quick Actions Row */}
                       <div className="flex flex-wrap items-center justify-between gap-3">
-                        <div>
-                          <div className="flex flex-wrap items-center gap-2">
-                            <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-slate-900 dark:text-white">
-                              Dashboard
-                            </h1>
-                            {!hideSensitiveFinance && profitGuardConfig.mode === 'safe_bounds' && (
-                              <button
-                                type="button"
-                                onClick={() => setTab('finance')}
-                                className="inline-flex items-center gap-1 rounded-full border border-amber-400/40 bg-amber-500/15 px-2.5 py-0.5 text-[11px] font-bold text-amber-300 cursor-pointer"
-                              >
-                                <ShieldAlert className="h-3 w-3" /> Profit-Guard Active
-                              </button>
-                            )}
-                          </div>
-                          <p className="mt-0.5 text-sm text-slate-500 dark:text-slate-400">
-                            Monitor live Rewari orders, riders, shops &amp; KYC at a glance.
-                          </p>
+                        <div className="flex flex-wrap items-center gap-2.5">
+                          <h1 className="text-2xl sm:text-3xl font-semibold tracking-tight text-slate-900 dark:text-white">
+                            Executive Overview
+                          </h1>
+                          {!hideSensitiveFinance && profitGuardConfig.mode === 'safe_bounds' && (
+                            <button
+                              type="button"
+                              onClick={() => setTab('finance')}
+                              className="inline-flex items-center gap-1 rounded-full border border-amber-400/40 bg-amber-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-amber-700 dark:text-amber-300 cursor-pointer"
+                            >
+                              <ShieldAlert className="h-3 w-3" /> Profit-Guard Active
+                            </button>
+                          )}
                         </div>
 
-                        <div className="flex items-center gap-2.5">
+                        <div className="flex items-center gap-2">
                           <button
                             type="button"
                             onClick={() => setTab(metrics.pendingKyc > 0 ? 'kyc' : 'orders')}
-                            className="dg-admin-btn-primary inline-flex min-h-[40px] items-center gap-1.5 rounded-full px-4 text-xs font-bold cursor-pointer"
+                            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-full border border-cyan-400/35 bg-cyan-500/15 px-4 text-xs font-semibold text-cyan-700 dark:text-cyan-200 transition hover:bg-cyan-500/25 shadow-[0_0_16px_rgba(6,182,212,0.18)] cursor-pointer"
                           >
                             <ShieldCheck className="h-3.5 w-3.5" />
                             {metrics.pendingKyc > 0
@@ -1657,7 +1610,7 @@ export const AdminPortal: React.FC = () => {
                             type="button"
                             disabled={isSyncing}
                             onClick={handleExportCsv}
-                            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-full border border-slate-200 bg-white px-4 text-xs font-bold text-slate-800 transition hover:bg-slate-50 disabled:opacity-50 disabled:cursor-not-allowed dark:border-white/10 dark:bg-[#131c18] dark:text-white dark:hover:bg-white/5 cursor-pointer"
+                            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-full border border-slate-200 bg-white/80 px-4 text-xs font-semibold text-slate-700 transition hover:bg-slate-50 disabled:opacity-50 dark:border-white/10 dark:bg-white/[0.04] dark:text-slate-200 dark:hover:bg-white/[0.08] cursor-pointer"
                           >
                             <Download className="h-3.5 w-3.5" />
                             Export CSV
@@ -1665,402 +1618,402 @@ export const AdminPortal: React.FC = () => {
                         </div>
                       </div>
 
-                      {/* 4 KPI Bento Row (Today's GMV, Active Orders, Online Riders, Active Partner Stores) */}
-                      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
-                        <button
-                          type="button"
-                          onClick={() => setTab(hideSensitiveFinance ? 'orders' : 'reports')}
-                          className="dg-admin-hero-card group rounded-3xl p-5 text-left transition hover:scale-[1.01] cursor-pointer"
-                        >
-                          <div className="flex items-start justify-between">
-                            <span className="text-sm font-semibold text-white/90">
-                              Today&apos;s GMV / Sales
-                            </span>
-                            <span className="keep-light flex h-8 w-8 items-center justify-center rounded-full bg-white text-slate-900 transition group-hover:rotate-12">
-                              <ArrowUpRight className="h-4 w-4" />
-                            </span>
-                          </div>
-                          {showDataSkeleton ? (
-                            <div className="mt-4 space-y-2.5">
-                              <Skeleton variant="hero" className="h-9 w-24 rounded-xl" />
-                              <Skeleton variant="hero" className="h-3.5 w-32 rounded-md" />
-                            </div>
-                          ) : (
-                            <>
-                              <p className="mt-4 text-3xl sm:text-4xl font-extrabold tracking-tight font-mono tabular-nums leading-none">
-                                {hideSensitiveFinance ? '••••' : formatINR(metrics.todayGmv)}
-                              </p>
-                              <p className="mt-3 text-xs font-medium text-white/85 tabular-nums">
-                                {metrics.todayOrdersCount} orders today · {metrics.totalOrders} total
-                              </p>
-                            </>
-                          )}
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={() => setTab('orders')}
-                          className="dg-admin-surface group rounded-3xl p-5 text-left transition hover:border-slate-300 dark:hover:border-white/20 cursor-pointer"
-                        >
-                          <div className="flex items-start justify-between">
-                            <span className="text-sm font-semibold text-slate-700 dark:text-slate-300">
-                              Active Orders
-                            </span>
-                            <span className="flex h-8 w-8 items-center justify-center rounded-full border border-slate-200 text-slate-700 transition group-hover:bg-slate-50 dark:border-white/15 dark:text-white">
-                              <ArrowUpRight className="h-4 w-4" />
-                            </span>
-                          </div>
-                          {showDataSkeleton ? (
-                            <div className="mt-4 space-y-2.5">
-                              <Skeleton className="h-9 w-16 rounded-xl" />
-                              <Skeleton className="h-3.5 w-28 rounded-md" />
-                            </div>
-                          ) : (
-                            <>
-                              <p className="mt-4 text-4xl font-extrabold tracking-tight text-slate-900 dark:text-white tabular-nums leading-none">
-                                {metrics.activeOrders}
-                              </p>
-                              <p className="mt-3 text-xs font-medium text-slate-500 dark:text-slate-400 tabular-nums">
-                                {metrics.placedPending} new · {metrics.inProgressOrders} in pipeline
-                              </p>
-                            </>
-                          )}
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={() => setTab('riders')}
-                          className="dg-admin-surface group rounded-3xl p-5 text-left transition hover:border-slate-300 dark:hover:border-white/20 cursor-pointer"
-                        >
-                          <div className="flex items-start justify-between">
-                            <span className="text-sm font-semibold text-slate-700 dark:text-slate-300">
-                              Online Riders
-                            </span>
-                            <span className="flex h-8 w-8 items-center justify-center rounded-full border border-slate-200 text-slate-700 transition group-hover:bg-slate-50 dark:border-white/15 dark:text-white">
-                              <ArrowUpRight className="h-4 w-4" />
-                            </span>
-                          </div>
-                          {showDataSkeleton ? (
-                            <div className="mt-4 space-y-2.5">
-                              <Skeleton className="h-9 w-16 rounded-xl" />
-                              <Skeleton className="h-3.5 w-28 rounded-md" />
-                            </div>
-                          ) : (
-                            <>
-                              <p className="mt-4 text-4xl font-extrabold tracking-tight text-emerald-600 dark:text-emerald-400 tabular-nums leading-none">
-                                {metrics.onlineRiders}
-                              </p>
-                              <p className="mt-3 text-xs font-medium text-slate-500 dark:text-slate-400 tabular-nums">
-                                {metrics.totalRiders} total · {metrics.offlineRiders} offline
-                              </p>
-                            </>
-                          )}
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={() => setTab('shops')}
-                          className="dg-admin-surface group rounded-3xl p-5 text-left transition hover:border-slate-300 dark:hover:border-white/20 cursor-pointer"
-                        >
-                          <div className="flex items-start justify-between">
-                            <span className="text-sm font-semibold text-slate-700 dark:text-slate-300">
-                              Active Partner Stores
-                            </span>
-                            <span className="flex h-8 w-8 items-center justify-center rounded-full border border-slate-200 text-slate-700 transition group-hover:bg-slate-50 dark:border-white/15 dark:text-white">
-                              <ArrowUpRight className="h-4 w-4" />
-                            </span>
-                          </div>
-                          {showDataSkeleton ? (
-                            <div className="mt-4 space-y-2.5">
-                              <Skeleton className="h-9 w-16 rounded-xl" />
-                              <Skeleton className="h-3.5 w-28 rounded-md" />
-                            </div>
-                          ) : (
-                            <>
-                              <p className="mt-4 text-4xl font-extrabold tracking-tight text-slate-900 dark:text-white tabular-nums leading-none">
-                                {metrics.onlineShops}
-                              </p>
-                              <p className="mt-3 text-xs font-medium text-slate-500 dark:text-slate-400 tabular-nums">
-                                {metrics.approvedShopsCount} approved · {metrics.totalShops} total
-                              </p>
-                            </>
-                          )}
-                        </button>
-                      </div>
-
-                      {/* Middle Bento Row (5 / 4 / 3 matching video) */}
-                      <div className="grid grid-cols-1 gap-4 lg:grid-cols-12 items-stretch">
-                        <div className="lg:col-span-5">
-                          {showDataSkeleton ? (
-                            <div className="dg-admin-surface rounded-3xl p-5 h-full min-h-[220px] flex flex-col justify-between gap-4">
-                              <Skeleton className="h-4 w-32 rounded-md" />
-                              <div className="flex items-end gap-2.5 h-32 pt-2">
-                                {[55, 80, 45, 90, 65, 50, 75].map((h, i) => (
-                                  <Skeleton
-                                    key={i}
-                                    style={{ height: `${h}%` }}
-                                    className="flex-1 rounded-t-xl"
-                                  />
-                                ))}
+                      {/* Bento Row 1: Left 8 cols (4 KPI Cards + Wide Revenue/Order Area Chart) | Right 4 cols (Monthly Goal Ring + Order Trend Bars) */}
+                      <div className="grid grid-cols-1 gap-4 lg:grid-cols-12 items-start">
+                        <div className="lg:col-span-8 space-y-4">
+                          {/* 4 Live KPI Glass Cards */}
+                          <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 xl:grid-cols-4">
+                            <button
+                              type="button"
+                              onClick={() => setTab(hideSensitiveFinance ? 'orders' : 'reports')}
+                              className="dg-ceo-kpi group rounded-2xl p-4 text-left cursor-pointer"
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-[11px] font-medium uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                                  Today&apos;s GMV
+                                </span>
+                                <ArrowUpRight className="h-3.5 w-3.5 text-slate-400 transition group-hover:text-cyan-400" />
                               </div>
-                            </div>
-                          ) : (
-                            <OrderAnalyticsBars orders={orders} />
-                          )}
-                        </div>
+                              {showDataSkeleton ? (
+                                <div className="mt-3 space-y-2">
+                                  <Skeleton className="h-8 w-24 rounded-lg" />
+                                  <Skeleton className="h-4 w-20 rounded-full" />
+                                </div>
+                              ) : (
+                                <>
+                                  <p className="mt-2.5 text-2xl xl:text-[28px] font-semibold tracking-tight text-slate-900 dark:text-white tabular-nums leading-none">
+                                    {hideSensitiveFinance ? '••••' : formatINR(metrics.todayGmv)}
+                                  </p>
+                                  <div className="mt-2.5 flex items-center gap-1.5">
+                                    <span
+                                      className={`inline-flex items-center gap-0.5 rounded-full px-1.5 py-0.5 text-[10px] font-semibold tabular-nums ${
+                                        metrics.gmvDeltaPct >= 0
+                                          ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                                          : 'bg-rose-500/15 text-rose-700 dark:text-rose-300'
+                                      }`}
+                                    >
+                                      {metrics.gmvDeltaPct >= 0 ? (
+                                        <TrendingUp className="h-2.5 w-2.5" />
+                                      ) : (
+                                        <TrendingDown className="h-2.5 w-2.5" />
+                                      )}
+                                      {metrics.gmvDeltaPct >= 0 ? '+' : ''}
+                                      {metrics.gmvDeltaPct}%
+                                    </span>
+                                    <span className="text-[10px] text-slate-500 dark:text-slate-400 tabular-nums">
+                                      vs last wk
+                                    </span>
+                                  </div>
+                                </>
+                              )}
+                            </button>
 
-                        {/* Reminders / Priority Action Card */}
-                        <div className="dg-admin-surface rounded-3xl p-5 lg:col-span-4 flex flex-col justify-between">
-                          <div>
-                            <h3 className="text-base font-bold text-slate-900 dark:text-white tracking-tight">
-                              Reminders
-                            </h3>
-                            {showDataSkeleton ? (
-                              <div className="mt-4 space-y-2.5">
-                                <Skeleton className="h-5 w-4/5 rounded-md" />
-                                <Skeleton className="h-3.5 w-3/5 rounded-md" />
-                              </div>
-                            ) : pendingRidersList[0] ? (
-                              <div className="mt-4 space-y-2">
-                                <p className="text-lg font-extrabold leading-snug text-slate-900 dark:text-white">
-                                  Verify Rider KYC: {pendingRidersList[0].name}
-                                </p>
-                                <p className="text-xs text-slate-500 dark:text-slate-400">
-                                  Vehicle: {pendingRidersList[0].vehicle} · {pendingRidersList[0].area}
-                                </p>
-                              </div>
-                            ) : pendingShopsList[0] ? (
-                              <div className="mt-4 space-y-2">
-                                <p className="text-lg font-extrabold leading-snug text-slate-900 dark:text-white">
-                                  Approve Shop KYC: {pendingShopsList[0].name}
-                                </p>
-                                <p className="text-xs text-slate-500 dark:text-slate-400">
-                                  Category: {pendingShopsList[0].category}
-                                </p>
-                              </div>
-                            ) : (
-                              <div className="mt-4 space-y-2">
-                                <p className="text-lg font-extrabold leading-snug text-slate-900 dark:text-white">
-                                  All Partner KYCs Verified
-                                </p>
-                                <p className="text-xs text-slate-500 dark:text-slate-400">
-                                  {metrics.activeOrders} active orders running smoothly right now.
-                                </p>
-                              </div>
-                            )}
-                          </div>
-
-                          <button
-                            type="button"
-                            disabled={showDataSkeleton}
-                            onClick={() => {
-                              if (pendingRidersList[0]) {
-                                openProfile({ kind: 'rider', data: pendingRidersList[0] });
-                              } else if (pendingShopsList[0]) {
-                                openProfile({ kind: 'shop', data: pendingShopsList[0] });
-                              } else {
-                                setTab('calendar');
-                              }
-                            }}
-                            className="dg-admin-btn-primary mt-5 inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-full text-xs font-bold disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
-                          >
-                            {showDataSkeleton
-                              ? 'Syncing...'
-                              : pendingRidersList[0] || pendingShopsList[0]
-                                ? 'Open Profile & Verify'
-                                : 'Open Calendar'}
-                          </button>
-                        </div>
-
-                        {/* Recent Queue Card */}
-                        <div className="dg-admin-surface rounded-3xl p-5 lg:col-span-3 flex flex-col">
-                          <div className="flex items-center justify-between gap-2 mb-3">
-                            <h3 className="text-base font-bold text-slate-900 dark:text-white tracking-tight">
-                              Recent Orders
-                            </h3>
                             <button
                               type="button"
                               onClick={() => setTab('orders')}
-                              className="rounded-full border border-slate-200 px-2.5 py-1 text-[11px] font-bold text-slate-700 hover:bg-slate-50 dark:border-white/10 dark:text-slate-300 cursor-pointer"
+                              className="dg-ceo-kpi group rounded-2xl p-4 text-left cursor-pointer"
                             >
-                              + All
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-[11px] font-medium uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                                  Active Orders
+                                </span>
+                                <ArrowUpRight className="h-3.5 w-3.5 text-slate-400 transition group-hover:text-cyan-400" />
+                              </div>
+                              {showDataSkeleton ? (
+                                <div className="mt-3 space-y-2">
+                                  <Skeleton className="h-8 w-16 rounded-lg" />
+                                  <Skeleton className="h-4 w-24 rounded-full" />
+                                </div>
+                              ) : (
+                                <>
+                                  <p className="mt-2.5 text-2xl xl:text-[28px] font-semibold tracking-tight text-slate-900 dark:text-white tabular-nums leading-none">
+                                    {metrics.activeOrders}
+                                  </p>
+                                  <div className="mt-2.5 flex items-center gap-1.5">
+                                    <span
+                                      className={`inline-flex items-center gap-0.5 rounded-full px-1.5 py-0.5 text-[10px] font-semibold tabular-nums ${
+                                        metrics.ordersDeltaPct >= 0
+                                          ? 'bg-cyan-500/15 text-cyan-700 dark:text-cyan-300'
+                                          : 'bg-rose-500/15 text-rose-700 dark:text-rose-300'
+                                      }`}
+                                    >
+                                      {metrics.ordersDeltaPct >= 0 ? '+' : ''}
+                                      {metrics.ordersDeltaPct}%
+                                    </span>
+                                    <span className="text-[10px] text-slate-500 dark:text-slate-400 tabular-nums">
+                                      {metrics.placedPending} new
+                                    </span>
+                                  </div>
+                                </>
+                              )}
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() => setTab('riders')}
+                              className="dg-ceo-kpi group rounded-2xl p-4 text-left cursor-pointer"
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-[11px] font-medium uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                                  Online Riders
+                                </span>
+                                <ArrowUpRight className="h-3.5 w-3.5 text-slate-400 transition group-hover:text-cyan-400" />
+                              </div>
+                              {showDataSkeleton ? (
+                                <div className="mt-3 space-y-2">
+                                  <Skeleton className="h-8 w-16 rounded-lg" />
+                                  <Skeleton className="h-4 w-24 rounded-full" />
+                                </div>
+                              ) : (
+                                <>
+                                  <p className="mt-2.5 text-2xl xl:text-[28px] font-semibold tracking-tight text-emerald-600 dark:text-emerald-400 tabular-nums leading-none">
+                                    {metrics.onlineRiders}
+                                  </p>
+                                  <p className="mt-2.5 text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                                    {metrics.totalRiders} total · {metrics.offlineRiders} offline
+                                  </p>
+                                </>
+                              )}
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() => setTab('shops')}
+                              className="dg-ceo-kpi group rounded-2xl p-4 text-left cursor-pointer"
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-[11px] font-medium uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                                  Partner Stores
+                                </span>
+                                <ArrowUpRight className="h-3.5 w-3.5 text-slate-400 transition group-hover:text-cyan-400" />
+                              </div>
+                              {showDataSkeleton ? (
+                                <div className="mt-3 space-y-2">
+                                  <Skeleton className="h-8 w-16 rounded-lg" />
+                                  <Skeleton className="h-4 w-24 rounded-full" />
+                                </div>
+                              ) : (
+                                <>
+                                  <p className="mt-2.5 text-2xl xl:text-[28px] font-semibold tracking-tight text-slate-900 dark:text-white tabular-nums leading-none">
+                                    {metrics.onlineShops}
+                                  </p>
+                                  <p className="mt-2.5 text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                                    {metrics.approvedShopsCount} approved · {metrics.totalShops} total
+                                  </p>
+                                </>
+                              )}
                             </button>
                           </div>
 
+                          {/* Wide Glossy Dual-Line Revenue & Order Analytics Chart */}
                           {showDataSkeleton ? (
-                            <div className="space-y-3 flex-1 py-1">
-                              {[0, 1, 2, 3].map((i) => (
-                                <div key={i} className="flex items-center gap-2.5 p-1.5">
-                                  <Skeleton className="h-8 w-8 shrink-0 rounded-lg" />
-                                  <div className="min-w-0 flex-1 space-y-1.5">
-                                    <Skeleton className="h-3 w-3/4 rounded-md" />
-                                    <Skeleton className="h-2.5 w-1/2 rounded-md" />
-                                  </div>
-                                </div>
-                              ))}
-                            </div>
-                          ) : orders.length === 0 ? (
-                            <p className="my-auto text-center text-xs text-slate-400 py-8">
-                              No orders placed yet.
-                            </p>
-                          ) : (
-                            <div className="space-y-2.5 flex-1">
-                              {orders.slice(0, 4).map((o) => (
-                                <button
-                                  key={o.id}
-                                  type="button"
-                                  onClick={() => setTab('orders')}
-                                  className="flex w-full items-center gap-2.5 rounded-xl p-1.5 text-left transition hover:bg-slate-50 dark:hover:bg-white/5 cursor-pointer"
-                                >
-                                  <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg dg-admin-accent-soft">
-                                    <ClipboardList className="h-3.5 w-3.5" />
-                                  </span>
-                                  <div className="min-w-0 flex-1">
-                                    <p className="truncate text-xs font-bold text-slate-900 dark:text-white">
-                                      #{o.orderNumber} · {o.shopName}
-                                    </p>
-                                    <p className="truncate text-[10px] text-slate-500 tabular-nums">
-                                      {formatINR(o.totalAmount)} · {formatTime(o.createdAt)}
-                                    </p>
-                                  </div>
-                                </button>
-                              ))}
-                            </div>
-                          )}
-                        </div>
-                      </div>
-
-                      {/* Hourly Sales Graph & Category-wise Breakdown */}
-                      {!showDataSkeleton && (
-                        <div className="grid grid-cols-1 gap-4 lg:grid-cols-12 items-stretch">
-                          <div className="lg:col-span-7">
-                            <HourlySalesChart orders={orders} />
-                          </div>
-                          <div className="lg:col-span-5">
-                            <CategorySalesBreakdown orders={orders} />
-                          </div>
-                        </div>
-                      )}
-
-                      {/* Bottom Bento Row (5 / 4 / 3 matching video) */}
-                      <div className="grid grid-cols-1 gap-4 lg:grid-cols-12 items-stretch">
-                        {/* Team Collaboration / Partner Roster (clickable → Profile Drawer!) */}
-                        <div className="dg-admin-surface rounded-3xl p-5 lg:col-span-5 flex flex-col">
-                          <div className="flex items-center justify-between gap-2 mb-3.5">
-                            <h3 className="text-base font-bold text-slate-900 dark:text-white tracking-tight">
-                              Team &amp; Partners
-                            </h3>
-                            <div className="flex items-center gap-1.5">
-                              <button
-                                type="button"
-                                onClick={() => setTab('riders')}
-                                className="rounded-full border border-slate-200 px-2.5 py-1 text-[11px] font-bold text-slate-700 hover:bg-slate-50 dark:border-white/10 dark:text-slate-300 cursor-pointer"
-                              >
-                                Riders
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setTab('shops')}
-                                className="rounded-full border border-slate-200 px-2.5 py-1 text-[11px] font-bold text-slate-700 hover:bg-slate-50 dark:border-white/10 dark:text-slate-300 cursor-pointer"
-                              >
-                                Shops
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setTab('customers')}
-                                className="rounded-full border border-slate-200 px-2.5 py-1 text-[11px] font-bold text-slate-700 hover:bg-slate-50 dark:border-white/10 dark:text-slate-300 cursor-pointer"
-                              >
-                                Customers
-                              </button>
-                            </div>
-                          </div>
-
-                          {showDataSkeleton ? (
-                            <div className="divide-y divide-slate-100 dark:divide-white/5 flex-1">
-                              {[0, 1, 2, 3].map((i) => (
-                                <div key={i} className="flex items-center gap-3 py-2.5 px-1.5">
-                                  <Skeleton className="h-9 w-9 shrink-0 rounded-full" />
-                                  <div className="min-w-0 flex-1 space-y-1.5">
-                                    <Skeleton className="h-3.5 w-2/5 rounded-md" />
-                                    <Skeleton className="h-2.5 w-3/5 rounded-md" />
-                                  </div>
-                                  <Skeleton className="h-5 w-14 rounded-full" />
-                                </div>
-                              ))}
-                            </div>
-                          ) : overviewRoster.length === 0 ? (
-                            <p className="my-auto py-8 text-center text-xs text-slate-400">
-                              Registered riders and shops appear here.
-                            </p>
-                          ) : (
-                            <div className="divide-y divide-slate-100 dark:divide-white/5 flex-1">
-                              {overviewRoster.map((item) => (
-                                <button
-                                  key={item.id}
-                                  type="button"
-                                  onClick={() => openProfile(item.target)}
-                                  className="flex w-full items-center gap-3 py-2.5 text-left transition hover:bg-slate-50/70 rounded-xl px-1.5 dark:hover:bg-white/[0.03] cursor-pointer"
-                                >
-                                  {item.avatar ? (
-                                    <img
-                                      src={item.avatar}
-                                      alt={item.name}
-                                      referrerPolicy="no-referrer"
-                                      className="h-9 w-9 rounded-full object-cover shrink-0"
-                                    />
-                                  ) : (
-                                    <div
-                                      className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-xs font-extrabold ${getAvatarTone(item.id)}`}
-                                    >
-                                      {getInitials(item.name)}
-                                    </div>
-                                  )}
-                                  <div className="min-w-0 flex-1">
-                                    <p className="truncate text-sm font-bold text-slate-900 dark:text-white">
-                                      {item.name}
-                                    </p>
-                                    <p className="truncate text-[11px] text-slate-500 dark:text-slate-400">
-                                      {item.subtitle}
-                                    </p>
-                                  </div>
-                                  <span
-                                    className={`shrink-0 rounded-full px-2.5 py-0.5 text-[10px] font-bold ${
-                                      item.tone === 'emerald'
-                                        ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
-                                        : item.tone === 'amber'
-                                          ? 'bg-amber-50 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300'
-                                          : item.tone === 'rose'
-                                            ? 'bg-rose-50 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300'
-                                            : 'bg-slate-100 text-slate-600 dark:bg-white/10 dark:text-slate-300'
-                                    }`}
-                                  >
-                                    {item.status}
-                                  </span>
-                                </button>
-                              ))}
-                            </div>
-                          )}
-                        </div>
-
-                        {/* Semi-circular Order Progress Gauge */}
-                        <div className="lg:col-span-4">
-                          {showDataSkeleton ? (
-                            <div className="dg-admin-surface rounded-3xl p-5 h-full min-h-[220px] flex flex-col items-center justify-center gap-4">
-                              <Skeleton className="h-24 w-44 rounded-t-full" />
-                              <Skeleton className="h-3.5 w-36 rounded-md" />
+                            <div className="dg-ceo-glass rounded-2xl p-6 min-h-[290px] flex flex-col justify-between gap-4">
+                              <Skeleton className="h-5 w-44 rounded-lg" />
+                              <Skeleton className="h-48 w-full rounded-xl" />
                             </div>
                           ) : (
-                            <FulfillmentGauge
-                              delivered={metrics.deliveredOrders}
-                              inProgress={metrics.inProgressOrders}
-                              pending={metrics.placedPending}
+                            <RevenueAndOrderAreaChart
+                              orders={orders}
+                              hideAmounts={hideSensitiveFinance}
                             />
                           )}
                         </div>
 
-                        {/* Dark Wavy Live Shift Time Tracker */}
-                        <div className="lg:col-span-3">
-                          <ShiftTimerCard />
+                        {/* Right 4 cols: Monthly Goal Ring + 7d Order Trend Glass Bars */}
+                        <div className="lg:col-span-4 space-y-4">
+                          {showDataSkeleton ? (
+                            <>
+                              <div className="dg-ceo-glass rounded-2xl p-5 min-h-[260px] flex flex-col items-center justify-center gap-4">
+                                <Skeleton className="h-32 w-32 rounded-full" />
+                                <Skeleton className="h-4 w-28 rounded-md" />
+                              </div>
+                              <div className="dg-ceo-glass rounded-2xl p-5 min-h-[190px] flex flex-col justify-between gap-4">
+                                <Skeleton className="h-4 w-32 rounded-md" />
+                                <Skeleton className="h-24 w-full rounded-xl" />
+                              </div>
+                            </>
+                          ) : (
+                            <>
+                              <MonthlyGoalRingCard
+                                orders={orders}
+                                hideAmounts={hideSensitiveFinance}
+                              />
+                              <OrderTrendGlassBars orders={orders} />
+                            </>
+                          )}
+                        </div>
+                      </div>
+
+                      {/* Bento Row 2: Performance | Top Categories | Recent Activity & Alerts */}
+                      <div className="grid grid-cols-1 gap-4 lg:grid-cols-3 items-stretch">
+                        {/* Performance */}
+                        <div className="dg-ceo-glass rounded-2xl p-5 flex flex-col justify-between">
+                          <div className="flex items-center justify-between gap-2 mb-4">
+                            <div>
+                              <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                                Performance
+                              </p>
+                              <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                                Live fulfillment efficiency
+                              </p>
+                            </div>
+                            <span className="flex h-9 w-9 items-center justify-center rounded-full bg-cyan-500/15 border border-cyan-400/25 text-cyan-600 dark:text-cyan-300">
+                              <Activity className="h-4 w-4" />
+                            </span>
+                          </div>
+
+                          <div className="space-y-3 divide-y divide-slate-200/70 dark:divide-white/[0.08]">
+                            <div className="flex items-center justify-between pt-1">
+                              <span className="text-xs text-slate-500 dark:text-slate-400">
+                                Completion Rate
+                              </span>
+                              <span className="text-sm font-semibold text-emerald-600 dark:text-emerald-400 tabular-nums">
+                                {metrics.completionRate}%
+                              </span>
+                            </div>
+                            <div className="flex items-center justify-between pt-3">
+                              <span className="text-xs text-slate-500 dark:text-slate-400">
+                                Avg Order Value
+                              </span>
+                              <span className="text-sm font-semibold text-slate-900 dark:text-white tabular-nums">
+                                {hideSensitiveFinance ? '••••' : formatINR(metrics.avgOrder)}
+                              </span>
+                            </div>
+                            <div className="flex items-center justify-between pt-3">
+                              <span className="text-xs text-slate-500 dark:text-slate-400">
+                                Total Lifetime GMV
+                              </span>
+                              <span className="text-sm font-semibold text-cyan-700 dark:text-cyan-300 tabular-nums">
+                                {hideSensitiveFinance ? '••••' : formatINR(metrics.totalRevenue)}
+                              </span>
+                            </div>
+                            <div className="flex items-center justify-between pt-3">
+                              <span className="text-xs text-slate-500 dark:text-slate-400">
+                                Delivered / Issues
+                              </span>
+                              <span className="text-sm font-semibold text-slate-900 dark:text-white tabular-nums">
+                                {metrics.deliveredOrders} /{' '}
+                                <span className="text-rose-500">{metrics.cancelledOrReturned}</span>
+                              </span>
+                            </div>
+                          </div>
+                        </div>
+
+                        {/* Top Categories */}
+                        <div className="dg-ceo-glass rounded-2xl p-5 flex flex-col">
+                          <div className="flex items-center justify-between gap-2 mb-4">
+                            <div>
+                              <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                                Top Categories
+                              </p>
+                              <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                                Share of live store sales
+                              </p>
+                            </div>
+                            <span className="flex h-9 w-9 items-center justify-center rounded-full bg-sky-500/15 border border-sky-400/25 text-sky-600 dark:text-sky-300">
+                              <Tag className="h-4 w-4" />
+                            </span>
+                          </div>
+
+                          {showDataSkeleton ? (
+                            <div className="space-y-3 flex-1">
+                              {[0, 1, 2, 3].map((i) => (
+                                <Skeleton key={i} className="h-8 w-full rounded-lg" />
+                              ))}
+                            </div>
+                          ) : metrics.topCategories.length === 0 ? (
+                            <p className="my-auto py-8 text-center text-xs text-slate-400">
+                              Category metrics populate live as orders arrive.
+                            </p>
+                          ) : (
+                            <div className="space-y-3.5 flex-1">
+                              {metrics.topCategories.map((cat) => {
+                                const sharePct = Math.round(
+                                  (cat.sales / Math.max(1, metrics.totalRevenue)) * 100
+                                );
+                                return (
+                                  <div key={cat.category} className="space-y-1.5">
+                                    <div className="flex items-center justify-between gap-2 text-xs">
+                                      <span className="truncate font-medium text-slate-900 dark:text-white">
+                                        {cat.category}
+                                      </span>
+                                      <span className="shrink-0 font-semibold text-slate-700 dark:text-cyan-300 tabular-nums">
+                                        {hideSensitiveFinance ? `${sharePct}%` : formatINR(cat.sales)}
+                                      </span>
+                                    </div>
+                                    <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-200/80 dark:bg-white/[0.08]">
+                                      <div
+                                        className="h-full rounded-full bg-gradient-to-r from-sky-500 to-cyan-300 transition-all duration-300"
+                                        style={{ width: `${Math.max(4, sharePct)}%` }}
+                                      />
+                                    </div>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </div>
+
+                        {/* Recent Activity & Alerts */}
+                        <div className="dg-ceo-glass rounded-2xl p-5 flex flex-col">
+                          <div className="flex items-center justify-between gap-2 mb-4">
+                            <div>
+                              <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                                Recent Activity
+                              </p>
+                              <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                                Live orders &amp; KYC queue
+                              </p>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => setTab('orders')}
+                              className="rounded-full border border-slate-200 px-2.5 py-1 text-[10px] font-semibold text-slate-600 hover:border-cyan-400/40 hover:text-cyan-500 dark:border-white/10 dark:text-slate-300 cursor-pointer"
+                            >
+                              View all
+                            </button>
+                          </div>
+
+                          {showDataSkeleton ? (
+                            <div className="space-y-3 flex-1">
+                              {[0, 1, 2, 3].map((i) => (
+                                <Skeleton key={i} className="h-11 w-full rounded-xl" />
+                              ))}
+                            </div>
+                          ) : pendingRidersList.length === 0 &&
+                            pendingShopsList.length === 0 &&
+                            orders.length === 0 ? (
+                            <p className="my-auto py-8 text-center text-xs text-slate-400">
+                              All clear — live activity will appear here.
+                            </p>
+                          ) : (
+                            <div className="space-y-2.5 flex-1">
+                              {pendingRidersList.slice(0, 1).map((r) => (
+                                <button
+                                  key={`act-r-${r.uid}`}
+                                  type="button"
+                                  onClick={() => openProfile({ kind: 'rider', data: r })}
+                                  className="flex w-full items-center gap-3 rounded-xl border border-amber-400/20 bg-amber-500/10 p-2.5 text-left transition hover:bg-amber-500/15 cursor-pointer"
+                                >
+                                  <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-amber-500/20 text-amber-600 dark:text-amber-300">
+                                    <Bike className="h-4 w-4" />
+                                  </span>
+                                  <div className="min-w-0 flex-1">
+                                    <p className="truncate text-xs font-semibold text-slate-900 dark:text-white">
+                                      Rider KYC: {r.name}
+                                    </p>
+                                    <p className="truncate text-[10px] text-amber-700 dark:text-amber-300">
+                                      Pending verification
+                                    </p>
+                                  </div>
+                                </button>
+                              ))}
+                              {pendingShopsList.slice(0, 1).map((s) => (
+                                <button
+                                  key={`act-s-${s.id}`}
+                                  type="button"
+                                  onClick={() => openProfile({ kind: 'shop', data: s })}
+                                  className="flex w-full items-center gap-3 rounded-xl border border-amber-400/20 bg-amber-500/10 p-2.5 text-left transition hover:bg-amber-500/15 cursor-pointer"
+                                >
+                                  <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-amber-500/20 text-amber-600 dark:text-amber-300">
+                                    <Store className="h-4 w-4" />
+                                  </span>
+                                  <div className="min-w-0 flex-1">
+                                    <p className="truncate text-xs font-semibold text-slate-900 dark:text-white">
+                                      Shop KYC: {s.name}
+                                    </p>
+                                    <p className="truncate text-[10px] text-amber-700 dark:text-amber-300">
+                                      Awaiting approval
+                                    </p>
+                                  </div>
+                                </button>
+                              ))}
+                              {orders.slice(0, 3).map((o) => (
+                                <button
+                                  key={`act-o-${o.id}`}
+                                  type="button"
+                                  onClick={() => setTab('orders')}
+                                  className="flex w-full items-center gap-3 rounded-xl p-2 text-left transition hover:bg-slate-100/70 dark:hover:bg-white/[0.05] cursor-pointer"
+                                >
+                                  <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-cyan-500/15 text-cyan-600 dark:text-cyan-300">
+                                    <ClipboardList className="h-4 w-4" />
+                                  </span>
+                                  <div className="min-w-0 flex-1">
+                                    <p className="truncate text-xs font-semibold text-slate-900 dark:text-white">
+                                      #{o.orderNumber} · {o.shopName}
+                                    </p>
+                                    <p className="truncate text-[10px] text-slate-500 dark:text-slate-400">
+                                      {ORDER_STATUS_LABEL[o.status] || o.status} ·{' '}
+                                      {formatTime(o.createdAt)}
+                                    </p>
+                                  </div>
+                                  <span className="shrink-0 text-xs font-semibold text-slate-900 dark:text-cyan-300 tabular-nums">
+                                    {hideSensitiveFinance ? '••' : formatINR(o.totalAmount)}
+                                  </span>
+                                </button>
+                              ))}
+                            </div>
+                          )}
                         </div>
                       </div>
                     </motion.div>
@@ -3009,11 +2962,11 @@ export const AdminPortal: React.FC = () => {
           </div>
 
           {/* ================================================================ */}
-          {/* MOBILE / TABLET COLLAPSIBLE DRAWER SIDEBAR (< lg)                */}
+          {/* MOBILE COLLAPSIBLE DRAWER SIDEBAR (< md)                         */}
           {/* ================================================================ */}
           <AnimatePresence>
             {mobileDrawerOpen && (
-              <div className="fixed inset-0 z-50 lg:hidden flex">
+              <div className="fixed inset-0 z-50 md:hidden flex">
                 <motion.div
                   initial={{ opacity: 0 }}
                   animate={{ opacity: 1 }}
