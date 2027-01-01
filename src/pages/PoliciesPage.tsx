@@ -129,6 +129,7 @@ export const PoliciesPage: React.FC<PoliciesPageProps> = ({ initialSlug, onClose
 
   const selectTab = (slug: PolicySlug) => {
     setActive(slug);
+    document.title = `${POLICY_META[slug].title} — DukanGo`;
     try {
       window.history.pushState({ policy: slug }, '', POLICY_META[slug].path);
     } catch {

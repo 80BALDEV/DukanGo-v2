@@ -106,6 +106,14 @@ export default function App() {
     navigateToPath(`/${target}`);
   };
 
+  useEffect(() => {
+    if (policySlug && POLICY_META[policySlug]) {
+      document.title = `${POLICY_META[policySlug].title} — DukanGo`;
+    } else {
+      document.title = 'DukanGo — Rewari Hyperlocal Delivery';
+    }
+  }, [policySlug]);
+
   const handleClosePolicies = () => {
     const fallbackPath = ALLOW_PREVIEW_SHOWCASE
       ? `/${portal}`
@@ -120,35 +128,39 @@ export default function App() {
       <LanguageProvider>
         <ThemeProvider>
           <ToastProvider>
-            {showingShowcase && !policySlug ? (
+            {policySlug ? (
+              <Suspense
+                fallback={
+                  <div className="flex h-[100dvh] w-full items-center justify-center bg-neutral-50 text-neutral-600 dark:bg-[#0b1210] dark:text-slate-300">
+                    <div className="h-8 w-8 animate-spin rounded-full border-2 border-[#ff5a1f] border-t-transparent" />
+                  </div>
+                }
+              >
+                <PoliciesPage initialSlug={policySlug} onClose={handleClosePolicies} />
+              </Suspense>
+            ) : showingShowcase ? (
               <Suspense fallback={<PortalSkeleton portal="customer" />}>
                 <FourAppsShowcase onOpenPortal={handleOpenPortal} />
               </Suspense>
             ) : (
               <AuthProvider>
                 <Suspense fallback={<PortalSkeleton portal={portal} />}>
-                  {policySlug ? (
-                    <PoliciesPage initialSlug={policySlug} onClose={handleClosePolicies} />
-                  ) : (
-                    <>
-                      {portal === 'shopkeeper' && <ShopkeeperPortal />}
-                      {portal === 'rider' && <RiderPortal />}
-                      {portal === 'admin' && <AdminPortal />}
-                      {portal === 'customer' && <CustomerPortal />}
-                      {!embedded && <AppUpdateBanner portal={portal} />}
-                      {!embedded && <DailyFunnyBanner portal={portal} />}
-                      {ALLOW_PREVIEW_SHOWCASE && !embedded && (
-                        <button
-                          type="button"
-                          onClick={() => navigateToPath('/')}
-                          className="fixed bottom-4 start-4 z-40 inline-flex items-center gap-1.5 rounded-full border border-neutral-200/90 bg-neutral-950/90 px-3.5 py-2 text-xs font-bold text-white shadow-lg backdrop-blur-md transition-transform hover:scale-105 active:scale-95 cursor-pointer dark:border-white/20 dark:bg-white/95 dark:text-neutral-950"
-                          title="View all 4 DukanGo apps side by side"
-                        >
-                          <LayoutGrid className="h-3.5 w-3.5" />
-                          <span>4 Apps</span>
-                        </button>
-                      )}
-                    </>
+                  {portal === 'shopkeeper' && <ShopkeeperPortal />}
+                  {portal === 'rider' && <RiderPortal />}
+                  {portal === 'admin' && <AdminPortal />}
+                  {portal === 'customer' && <CustomerPortal />}
+                  {!embedded && <AppUpdateBanner portal={portal} />}
+                  {!embedded && <DailyFunnyBanner portal={portal} />}
+                  {ALLOW_PREVIEW_SHOWCASE && !embedded && (
+                    <button
+                      type="button"
+                      onClick={() => navigateToPath('/')}
+                      className="fixed bottom-4 start-4 z-40 inline-flex items-center gap-1.5 rounded-full border border-neutral-200/90 bg-neutral-950/90 px-3.5 py-2 text-xs font-bold text-white shadow-lg backdrop-blur-md transition-transform hover:scale-105 active:scale-95 cursor-pointer dark:border-white/20 dark:bg-white/95 dark:text-neutral-950"
+                      title="View all 4 DukanGo apps side by side"
+                    >
+                      <LayoutGrid className="h-3.5 w-3.5" />
+                      <span>4 Apps</span>
+                    </button>
                   )}
                 </Suspense>
               </AuthProvider>
