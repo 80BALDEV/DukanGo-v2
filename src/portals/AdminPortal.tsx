@@ -9,7 +9,6 @@ import {
   Bike,
   Bug,
   CalendarDays,
-  Check,
   CheckCircle2,
   ClipboardList,
   Download,
@@ -132,6 +131,16 @@ import { AdminRidersPage } from '../components/admin/AdminRidersPage';
 import { AdminShopkeepersPage } from '../components/admin/AdminShopkeepersPage';
 import { AdminSupportView } from '../components/admin/AdminSupportView';
 import { AdminTeamView } from '../components/admin/AdminTeamView';
+import { AdminThemeStudio } from '../components/admin/AdminThemeStudio';
+import {
+  AdminThemeConfig,
+  buildAdminThemeCssVars,
+  clearAdminThemeToObsidian,
+  loadAdminThemeConfig,
+  loadAdminThemeDefault,
+  saveAdminThemeConfig,
+  saveAdminThemeDefault,
+} from '../components/admin/adminTheme';
 import { MasterRateCardSettings } from '../components/admin/MasterRateCardSettings';
 import {
   BreakdownDonutChart,
@@ -141,7 +150,6 @@ import {
   ThroughputAreaChart,
 } from '../components/admin/AdminWidgets';
 import {
-  ACCENT_PRESETS,
   AdminAccent,
   AdminTab,
   ConfirmActionState,
@@ -242,7 +250,7 @@ export const AdminPortal: React.FC = () => {
   );
 
   const { isDark, toggleTheme } = useTheme();
-  const [accent, setAccent] = useState<AdminAccent>(() => {
+  const [accent] = useState<AdminAccent>(() => {
     try {
       const saved = localStorage.getItem('dukango_admin_accent');
       if (saved === 'forest' || saved === 'ocean' || saved === 'plum' || saved === 'ember') {
@@ -253,6 +261,93 @@ export const AdminPortal: React.FC = () => {
     }
     return 'ember';
   });
+  const [studioTheme, setStudioTheme] = useState<AdminThemeConfig>(() => loadAdminThemeConfig());
+  const [defaultStudioTheme, setDefaultStudioTheme] = useState<AdminThemeConfig>(() =>
+    loadAdminThemeDefault()
+  );
+  const studioRootRef = useRef<HTMLDivElement | null>(null);
+  const studioCssVars = useMemo(() => buildAdminThemeCssVars(studioTheme), [studioTheme]);
+
+  const handleApplyStudioTheme = (next: AdminThemeConfig) => {
+    setStudioTheme(next);
+    saveAdminThemeConfig(next);
+    if (next.isLightPreset && isDark) toggleTheme();
+    if (!next.isLightPreset && !isDark) toggleTheme();
+    notify('Admin theme applied.', 'success');
+  };
+
+  const handleSaveStudioDefault = (next: AdminThemeConfig) => {
+    setStudioTheme(next);
+    setDefaultStudioTheme(next);
+    saveAdminThemeDefault(next);
+    if (next.isLightPreset && isDark) toggleTheme();
+    if (!next.isLightPreset && !isDark) toggleTheme();
+    notify('Saved as default Admin Web theme.', 'success');
+  };
+
+  const handleResetStudioTheme = () => {
+    const clean = clearAdminThemeToObsidian();
+    setStudioTheme(clean);
+    setDefaultStudioTheme(clean);
+    if (!isDark) toggleTheme();
+    notify('Reset to Obsidian Glass default.', 'info');
+  };
+
+  // Desktop-only (md+ fine pointer) subtle click ripple & 3D KPI card tilt
+  useEffect(() => {
+    const root = studioRootRef.current;
+    if (!root || studioTheme.performanceMode) return;
+    if (typeof window === 'undefined' || !window.matchMedia) return;
+    const isDesktopFine = window.matchMedia('(min-width: 768px) and (pointer: fine)').matches;
+    const prefersReduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (!isDesktopFine || prefersReduced) return;
+
+    const handleClick = (e: MouseEvent) => {
+      if (!studioTheme.clickRipple) return;
+      const target = e.target as HTMLElement | null;
+      if (!target?.closest('button, [role="button"]')) return;
+      const ripple = document.createElement('span');
+      ripple.className = 'dg-studio-ripple';
+      ripple.style.left = `${e.clientX}px`;
+      ripple.style.top = `${e.clientY}px`;
+      document.body.appendChild(ripple);
+      window.setTimeout(() => ripple.remove(), 520);
+    };
+
+    let activeTiltEl: HTMLElement | null = null;
+    const resetTilt = () => {
+      if (activeTiltEl) {
+        activeTiltEl.style.transform = '';
+        activeTiltEl = null;
+      }
+    };
+
+    const handlePointerMove = (e: PointerEvent) => {
+      if (!studioTheme.tilt3d || e.pointerType !== 'mouse') return;
+      const el = (e.target as HTMLElement | null)?.closest('.dg-ceo-kpi') as HTMLElement | null;
+      if (!el) {
+        resetTilt();
+        return;
+      }
+      if (activeTiltEl && activeTiltEl !== el) resetTilt();
+      activeTiltEl = el;
+      const rect = el.getBoundingClientRect();
+      const px = (e.clientX - rect.left) / rect.width - 0.5;
+      const py = (e.clientY - rect.top) / rect.height - 0.5;
+      el.style.transform = `perspective(760px) translateY(-2px) rotateX(${(-py * 5.5).toFixed(2)}deg) rotateY(${(px * 6.5).toFixed(2)}deg)`;
+    };
+
+    root.addEventListener('click', handleClick);
+    root.addEventListener('pointermove', handlePointerMove, { passive: true });
+    root.addEventListener('pointerleave', resetTilt);
+    return () => {
+      root.removeEventListener('click', handleClick);
+      root.removeEventListener('pointermove', handlePointerMove);
+      root.removeEventListener('pointerleave', resetTilt);
+      resetTilt();
+    };
+  }, [studioTheme.clickRipple, studioTheme.tilt3d, studioTheme.performanceMode]);
+
   const [weekStart, setWeekStart] = useState<WeekStart>(() => {
     try {
       const saved = localStorage.getItem('dukango_admin_week_start');
@@ -264,15 +359,6 @@ export const AdminPortal: React.FC = () => {
     }
     return 'monday';
   });
-
-  const changeAccent = (next: AdminAccent) => {
-    setAccent(next);
-    try {
-      localStorage.setItem('dukango_admin_accent', next);
-    } catch {
-      // Ignore storage errors
-    }
-  };
 
   const changeWeekStart = (next: WeekStart) => {
     setWeekStart(next);
@@ -936,21 +1022,55 @@ export const AdminPortal: React.FC = () => {
   void getAvatarTone;
 
   return (
-    <MotionConfig reducedMotion="user">
+    <MotionConfig
+      reducedMotion={studioTheme.performanceMode || !studioTheme.smoothTransitions ? 'always' : 'user'}
+    >
       <div className={isDark ? 'dark' : ''}>
         <div
+          ref={studioRootRef}
           data-admin-accent={accent}
+          data-studio-preset={studioTheme.presetId}
+          data-hover-lift={studioTheme.hoverGlowLift ? 'true' : 'false'}
+          data-tilt-3d={studioTheme.tilt3d ? 'true' : 'false'}
+          data-click-ripple={studioTheme.clickRipple ? 'true' : 'false'}
+          data-perf-mode={studioTheme.performanceMode ? 'true' : 'false'}
+          data-smooth-motion={studioTheme.smoothTransitions ? 'true' : 'false'}
+          data-light-studio={studioTheme.isLightPreset ? 'true' : 'false'}
+          style={studioCssVars}
           className="dg-admin-root dg-admin-canvas relative flex h-[100dvh] w-full overflow-hidden text-slate-900 dark:text-white"
         >
           {/* Ambient Blurred Radial Glow Spheres (Desktop / Tablet md+ ONLY) */}
           <div
             aria-hidden="true"
-            className="hidden md:block pointer-events-none absolute inset-0 overflow-hidden z-0"
+            className="dg-studio-orb hidden md:block pointer-events-none absolute inset-0 overflow-hidden z-0"
           >
-            <div className="absolute -top-32 -right-24 h-[520px] w-[520px] rounded-full bg-cyan-400/20 dark:bg-[#00d2ff]/18 blur-[130px]" />
-            <div className="absolute -bottom-36 -left-24 h-[500px] w-[500px] rounded-full bg-sky-500/15 dark:bg-[#0ea5e9]/16 blur-[140px]" />
-            <div className="absolute top-1/3 left-1/2 -translate-x-1/2 h-[420px] w-[620px] rounded-full bg-indigo-500/10 dark:bg-blue-700/15 blur-[150px]" />
-            <div className="absolute bottom-8 right-12 h-[300px] w-[300px] rounded-full bg-amber-400/10 dark:bg-amber-500/10 blur-[120px]" />
+            <div
+              className="absolute -top-32 -right-24 h-[520px] w-[520px] rounded-full blur-[130px]"
+              style={{
+                backgroundColor: 'var(--dg-studio-glow, #06b6d4)',
+                opacity: 'var(--dg-studio-glow-opacity, 0.18)',
+              }}
+            />
+            <div
+              className="absolute -bottom-36 -left-24 h-[500px] w-[500px] rounded-full blur-[140px]"
+              style={{
+                backgroundColor: 'var(--dg-studio-glow-2, #0ea5e9)',
+                opacity: 'var(--dg-studio-glow-2-opacity, 0.16)',
+              }}
+            />
+            <div
+              className="absolute top-1/3 left-1/2 -translate-x-1/2 h-[420px] w-[620px] rounded-full blur-[150px]"
+              style={{
+                backgroundColor: 'var(--dg-studio-glow, #06b6d4)',
+                opacity: 'calc(var(--dg-studio-glow-opacity, 0.18) * 0.48)',
+              }}
+            />
+            <div
+              className="absolute bottom-8 right-12 h-[300px] w-[300px] rounded-full bg-amber-500 blur-[120px]"
+              style={{
+                opacity: 'calc(var(--dg-studio-glow-2-opacity, 0.14) * 0.42)',
+              }}
+            />
           </div>
 
           {/* ================================================================ */}
@@ -2770,7 +2890,7 @@ export const AdminPortal: React.FC = () => {
                         <div className="dg-admin-surface rounded-3xl p-2 lg:col-span-3 flex lg:flex-col gap-1 overflow-x-auto no-scrollbar">
                           {(
                             [
-                              { id: 'appearance', label: 'Appearance', icon: Palette },
+                              { id: 'appearance', label: 'Appearance & Theme Studio', icon: Palette },
                               ...(hideSensitiveFinance
                                 ? []
                                 : [
@@ -2813,98 +2933,19 @@ export const AdminPortal: React.FC = () => {
                         {/* Right Panel */}
                         <div className="lg:col-span-9">
                           {settingsSubTab === 'appearance' && (
-                            <div className="dg-admin-surface rounded-3xl p-6 space-y-6">
-                              <div>
-                                <h2 className="text-lg font-extrabold text-slate-900 dark:text-white">
-                                  Appearance
-                                </h2>
-                                <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-                                  The accent re-tints the entire Admin console and is saved on this device.
-                                </p>
-                              </div>
-
-                              {/* Accent Swatches (matching video 0:25–0:27!) */}
-                              <div className="space-y-2.5">
-                                <p className="text-[11px] font-bold tracking-wider text-slate-400 uppercase">
-                                  Accent
-                                </p>
-                                <div className="flex flex-wrap gap-2.5">
-                                  {ACCENT_PRESETS.map((preset) => {
-                                    const active = accent === preset.id;
-                                    return (
-                                      <button
-                                        key={preset.id}
-                                        type="button"
-                                        onClick={() => changeAccent(preset.id)}
-                                        className={`inline-flex min-h-[44px] items-center gap-2.5 rounded-xl border px-3.5 text-xs font-bold transition cursor-pointer ${
-                                          active
-                                            ? 'border-slate-900 bg-slate-50 text-slate-900 dark:border-white dark:bg-white/10 dark:text-white shadow-sm'
-                                            : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-white/10 dark:bg-white/[0.02] dark:text-slate-300'
-                                        }`}
-                                      >
-                                        <span
-                                          className="flex h-5 w-5 items-center justify-center rounded-md"
-                                          style={{ backgroundColor: preset.swatch }}
-                                        >
-                                          {active && <Check className="h-3 w-3 text-white" />}
-                                        </span>
-                                        {preset.label}
-                                      </button>
-                                    );
-                                  })}
-                                </div>
-                              </div>
-
-                              {/* Week starts on */}
-                              <div className="space-y-2.5">
-                                <p className="text-[11px] font-bold tracking-wider text-slate-400 uppercase">
-                                  Week Starts On
-                                </p>
-                                <div className="inline-flex rounded-full border border-slate-200 bg-slate-50 p-1 dark:border-white/10 dark:bg-white/5">
-                                  {(['sunday', 'monday'] as WeekStart[]).map((day) => (
-                                    <button
-                                      key={day}
-                                      type="button"
-                                      onClick={() => changeWeekStart(day)}
-                                      className={`rounded-full px-4 py-1.5 text-xs font-bold capitalize transition cursor-pointer ${
-                                        weekStart === day
-                                          ? 'dg-admin-accent-bg'
-                                          : 'text-slate-600 dark:text-slate-400'
-                                      }`}
-                                    >
-                                      {day}
-                                    </button>
-                                  ))}
-                                </div>
-                              </div>
-
-                              {/* Surface mode */}
-                              <div className="space-y-2.5 border-t border-slate-100 pt-5 dark:border-white/5">
-                                <p className="text-[11px] font-bold tracking-wider text-slate-400 uppercase">
-                                  Theme Mode
-                                </p>
-                                <div className="inline-flex rounded-full border border-slate-200 bg-slate-50 p-1 dark:border-white/10 dark:bg-white/5">
-                                  <button
-                                    type="button"
-                                    onClick={() => isDark && toggleTheme()}
-                                    className={`inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-xs font-bold transition cursor-pointer ${
-                                      !isDark ? 'dg-admin-accent-bg' : 'text-slate-400'
-                                    }`}
-                                  >
-                                    <Sun className="h-3.5 w-3.5" /> Light
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => !isDark && toggleTheme()}
-                                    className={`inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-xs font-bold transition cursor-pointer ${
-                                      isDark ? 'dg-admin-accent-bg' : 'text-slate-600'
-                                    }`}
-                                  >
-                                    <Moon className="h-3.5 w-3.5" /> Dark
-                                  </button>
-                                </div>
-                              </div>
-                            </div>
+                            <AdminThemeStudio
+                              appliedConfig={studioTheme}
+                              defaultConfig={defaultStudioTheme}
+                              isDark={isDark}
+                              weekStart={weekStart}
+                              soundEnabled={errorChimeEnabled}
+                              onToggleThemeMode={toggleTheme}
+                              onChangeWeekStart={changeWeekStart}
+                              onToggleSound={() => setErrorChimeEnabled((v) => !v)}
+                              onApplyTheme={handleApplyStudioTheme}
+                              onSaveAsDefault={handleSaveStudioDefault}
+                              onResetToObsidian={handleResetStudioTheme}
+                            />
                           )}
 
                           {settingsSubTab === 'rates' && !hideSensitiveFinance && (
