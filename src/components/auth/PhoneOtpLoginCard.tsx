@@ -4,6 +4,7 @@ import { useAuth } from '../../firebase/AuthContext';
 import { DukanGoLogo } from '../DukanGoLogo';
 import { PolicyLinksRow } from '../PolicyLinksRow';
 import { PWAInstallButton } from '../PWAInstallButton';
+import { resolvePolicySlug } from '../../pages/PoliciesPage';
 import { PermissionGateCard } from './PermissionGateCard';
 
 export type PortalBrandKind = 'customer' | 'shopkeeper' | 'rider' | 'admin';
@@ -85,9 +86,11 @@ export const PhoneOtpLoginCard: React.FC<PhoneOtpLoginCardProps> = ({
     otpPhone,
   } = useAuth();
 
+  const isPublicPolicyPath =
+    typeof window !== 'undefined' && resolvePolicySlug(window.location.pathname) !== null;
   const permKey = `dukango_perm_onboarding_${portal}_v1`;
   const [showPermissions, setShowPermissions] = useState<boolean>(() => {
-    if (portal === 'admin') return false;
+    if (portal === 'admin' || isPublicPolicyPath) return false;
     try {
       return localStorage.getItem(permKey) !== 'done';
     } catch {
@@ -145,7 +148,7 @@ export const PhoneOtpLoginCard: React.FC<PhoneOtpLoginCardProps> = ({
     setShowPermissions(false);
   };
 
-  if (showPermissions) {
+  if (showPermissions && !isPublicPolicyPath) {
     return <PermissionGateCard portal={portal} onComplete={handlePermissionsDone} />;
   }
 
