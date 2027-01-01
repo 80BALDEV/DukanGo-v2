@@ -10,6 +10,7 @@ import {
   Sparkles,
   X,
 } from 'lucide-react';
+import { Capacitor } from '@capacitor/core';
 import {
   APP_PORTAL_META,
   CURRENT_APP_VERSION,
@@ -18,6 +19,7 @@ import {
   isSafeHttpsUrl,
 } from '../config/appRelease';
 import { subscribeAppReleases } from '../firebase/firestoreService';
+import { resolvePolicySlug } from '../pages/PoliciesPage';
 import { UserRole } from '../types/domain';
 import { AppReleaseEntry } from '../types/firebase';
 import { DukanGoLogo } from './DukanGoLogo';
@@ -79,8 +81,23 @@ export const AppUpdateBanner: React.FC<AppUpdateBannerProps> = ({ portal }) => {
     message: '',
   });
 
-  // Listen to live per-app APK releases published in Firestore (/settings/appReleases)
+  const isNativeAndroid = (() => {
+    try {
+      return Capacitor.isNativePlatform() === true;
+    } catch {
+      return false;
+    }
+  })();
+  const isPolicyRoute =
+    typeof window !== 'undefined' && resolvePolicySlug(window.location.pathname) !== null;
+  const shouldCheckApkUpdates = isNativeAndroid && !isPolicyRoute;
+
+  // Listen to live per-app APK releases ONLY inside a native Capacitor app (never on web browsers or policy routes)
   useEffect(() => {
+    if (!shouldCheckApkUpdates) {
+      setAvailableApk(null);
+      return;
+    }
     const unsubscribe = subscribeAppReleases((releases) => {
       if (!releases) {
         setAvailableApk(null);
@@ -98,10 +115,11 @@ export const AppUpdateBanner: React.FC<AppUpdateBannerProps> = ({ portal }) => {
       }
     });
     return () => unsubscribe();
-  }, [portal]);
+  }, [portal, shouldCheckApkUpdates]);
 
   // Listen for live progress events emitted by native Android DownloadManager bridge
   useEffect(() => {
+    if (!shouldCheckApkUpdates) return;
     const handleProgress = (evt: Event) => {
       const custom = evt as CustomEvent<{
         state?: string;
@@ -144,7 +162,7 @@ export const AppUpdateBanner: React.FC<AppUpdateBannerProps> = ({ portal }) => {
 
     window.addEventListener('dukango:apk-download', handleProgress);
     return () => window.removeEventListener('dukango:apk-download', handleProgress);
-  }, []);
+  }, [shouldCheckApkUpdates]);
 
   // Listen for live PWA / web bundle updates without disrupting active sessions
   useEffect(() => {
@@ -242,15 +260,17 @@ export const AppUpdateBanner: React.FC<AppUpdateBannerProps> = ({ portal }) => {
   };
 
   const showApkModal =
+    shouldCheckApkUpdates &&
     availableApk !== null &&
     (availableApk.forceUpdate || dismissedCode < availableApk.versionCode);
 
   const showCompactBadge =
+    shouldCheckApkUpdates &&
     availableApk !== null &&
     !availableApk.forceUpdate &&
     dismissedCode >= availableApk.versionCode;
 
-  const hasNativeBridge = getNativeUpdater() !== null;
+  const hasNativeBridge = shouldCheckApkUpdates && getNativeUpdater() !== null;
 
   if (typeof document === 'undefined') return null;
 
