@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { RotateCcw, Wifi } from 'lucide-react';
 import { UserRole } from '../types/domain';
 import { DukanGoLogo } from './DukanGoLogo';
+import { Skeleton } from './Skeleton';
 
 interface PortalSkeletonProps {
   portal: UserRole;
@@ -19,18 +20,13 @@ export const PortalSkeleton: React.FC<PortalSkeletonProps> = ({ portal, isDark =
   }, []);
 
   const isAdmin = portal === 'admin';
-
-  const cardBg = isAdmin
-    ? 'bg-slate-200/70 dark:bg-white/10'
-    : 'bg-neutral-200/75 dark:bg-white/10';
-
-  const containerClass = isAdmin
-    ? `${isDark ? 'dark' : ''}`
-    : '';
+  const containerClass = isAdmin ? `${isDark ? 'dark' : ''}` : '';
 
   return (
     <div className={containerClass}>
       <div
+        role="status"
+        aria-label={`Loading ${portal} portal`}
         className={
           isAdmin
             ? 'dg-admin-root dg-admin-canvas flex h-[100dvh] w-full flex-col overflow-hidden px-4 py-4 pt-safe pb-safe pl-safe pr-safe'
@@ -42,22 +38,22 @@ export const PortalSkeleton: React.FC<PortalSkeletonProps> = ({ portal, isDark =
           <div className="flex items-center gap-2.5 min-w-0">
             <DukanGoLogo size="sm" variant={portal} />
             <div className="space-y-1.5">
-              <div className={`h-3.5 w-28 animate-pulse rounded-md ${cardBg}`} />
-              <div className={`h-2.5 w-20 animate-pulse rounded-md ${cardBg}`} />
+              <Skeleton className="h-3.5 w-28 rounded-md" />
+              <Skeleton className="h-2.5 w-20 rounded-md" />
             </div>
           </div>
-          <div className={`h-9 w-9 shrink-0 animate-pulse rounded-xl ${cardBg}`} />
+          <Skeleton className="h-9 w-9 shrink-0 rounded-xl" />
         </div>
 
         {/* Search / Status bar skeleton */}
         <div className="mx-auto mt-5 w-full max-w-5xl space-y-4">
-          <div className={`h-11 w-full animate-pulse rounded-2xl ${cardBg}`} />
+          <Skeleton className="h-11 w-full rounded-2xl" />
 
           {/* Summary KPI strip */}
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
-            <div className={`h-20 animate-pulse rounded-2xl ${cardBg}`} />
-            <div className={`h-20 animate-pulse rounded-2xl ${cardBg}`} />
-            <div className={`hidden h-20 animate-pulse rounded-2xl sm:block ${cardBg}`} />
+            <Skeleton className="h-20 rounded-2xl" />
+            <Skeleton className="h-20 rounded-2xl" />
+            <Skeleton className="hidden h-20 rounded-2xl sm:block" />
           </div>
 
           {/* Card skeletons */}
@@ -67,15 +63,15 @@ export const PortalSkeleton: React.FC<PortalSkeletonProps> = ({ portal, isDark =
                 key={i}
                 className={
                   isAdmin
-                    ? 'flex items-center gap-3.5 rounded-2xl border border-slate-200/70 bg-white/80 p-3.5 dark:border-white/10 dark:bg-[#131c18]'
+                    ? 'dg-admin-surface flex items-center gap-3.5 rounded-2xl p-3.5'
                     : 'flex items-center gap-3.5 rounded-2xl border border-neutral-200/70 bg-white/85 p-3.5 dark:border-white/10 dark:bg-[#161b19]'
                 }
               >
-                <div className={`h-14 w-14 shrink-0 animate-pulse rounded-xl ${cardBg}`} />
+                <Skeleton className="h-14 w-14 shrink-0 rounded-xl" />
                 <div className="min-w-0 flex-1 space-y-2">
-                  <div className={`h-3.5 w-3/5 animate-pulse rounded-md ${cardBg}`} />
-                  <div className={`h-2.5 w-4/5 animate-pulse rounded-md ${cardBg}`} />
-                  <div className={`h-2.5 w-1/3 animate-pulse rounded-md ${cardBg}`} />
+                  <Skeleton className="h-3.5 w-3/5 rounded-md" />
+                  <Skeleton className="h-2.5 w-4/5 rounded-md" />
+                  <Skeleton className="h-2.5 w-1/3 rounded-md" />
                 </div>
               </div>
             ))}

@@ -15,6 +15,7 @@ import { useToast } from '../../context/ToastContext';
 import { formatINR, getLastActiveInfo, sanitizeUrl } from '../../utils/format';
 import { getDisplayIdCode, isValidIdCode } from '../../utils/idCode';
 import { FullLocation, inferFullLocation } from '../../utils/location';
+import { Skeleton, TableRowSkeletonList } from '../Skeleton';
 import {
   getAvatarTone,
   getInitials,
@@ -321,7 +322,7 @@ export const AdminCustomersPage: React.FC<AdminCustomersPageProps> = ({
         <div className="dg-admin-surface rounded-3xl p-4 sm:p-5">
           <p className="text-xs font-semibold text-slate-500 dark:text-slate-400">Total Customers</p>
           {dataSyncing ? (
-            <div className="mt-2 h-8 w-16 animate-pulse rounded-xl bg-slate-200/80 dark:bg-white/10" />
+            <Skeleton className="mt-2 h-8 w-16 rounded-xl" />
           ) : (
             <p className="mt-1.5 text-3xl font-extrabold text-slate-900 dark:text-white tabular-nums">
               {kpis.total}
@@ -333,7 +334,7 @@ export const AdminCustomersPage: React.FC<AdminCustomersPageProps> = ({
         <div className="dg-admin-surface rounded-3xl p-4 sm:p-5">
           <p className="text-xs font-semibold text-slate-500 dark:text-slate-400">Active Today</p>
           {dataSyncing ? (
-            <div className="mt-2 h-8 w-16 animate-pulse rounded-xl bg-slate-200/80 dark:bg-white/10" />
+            <Skeleton className="mt-2 h-8 w-16 rounded-xl" />
           ) : (
             <p className="mt-1.5 text-3xl font-extrabold text-emerald-700 dark:text-emerald-300 tabular-nums">
               {kpis.activeToday}
@@ -345,7 +346,7 @@ export const AdminCustomersPage: React.FC<AdminCustomersPageProps> = ({
         <div className="dg-admin-surface rounded-3xl p-4 sm:p-5">
           <p className="text-xs font-semibold text-slate-500 dark:text-slate-400">New This Week</p>
           {dataSyncing ? (
-            <div className="mt-2 h-8 w-16 animate-pulse rounded-xl bg-slate-200/80 dark:bg-white/10" />
+            <Skeleton className="mt-2 h-8 w-16 rounded-xl" />
           ) : (
             <p className="mt-1.5 text-3xl font-extrabold text-sky-700 dark:text-sky-300 tabular-nums">
               {kpis.newThisWeek}
@@ -359,7 +360,7 @@ export const AdminCustomersPage: React.FC<AdminCustomersPageProps> = ({
             Locations Covered
           </p>
           {dataSyncing ? (
-            <div className="mt-2 h-8 w-20 animate-pulse rounded-xl bg-slate-200/80 dark:bg-white/10" />
+            <Skeleton className="mt-2 h-8 w-20 rounded-xl" />
           ) : (
             <p className="mt-1.5 text-3xl font-extrabold text-slate-900 dark:text-white tabular-nums">
               {kpis.citiesCount}
@@ -500,14 +501,7 @@ export const AdminCustomersPage: React.FC<AdminCustomersPageProps> = ({
         </div>
 
         {dataSyncing ? (
-          <div className="space-y-2.5">
-            {[0, 1, 2, 3].map((i) => (
-              <div
-                key={i}
-                className="h-16 w-full animate-pulse rounded-2xl bg-slate-200/70 dark:bg-white/5"
-              />
-            ))}
-          </div>
+          <TableRowSkeletonList count={4} heightClass="h-16" />
         ) : filtered.length === 0 ? (
           <div className="rounded-2xl border border-dashed border-slate-200 py-12 text-center text-xs font-medium text-slate-500 dark:border-white/10 dark:text-slate-400">
             No customers match the current search or location filters.

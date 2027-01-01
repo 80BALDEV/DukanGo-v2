@@ -60,10 +60,21 @@ export const HAS_FIXED_PORTAL: boolean =
   ENV_PORTAL_RAW === 'rider' ||
   ENV_PORTAL_RAW === 'admin';
 
+export const IS_ADMIN_HOST: boolean =
+  typeof window !== 'undefined' &&
+  window.location.hostname.toLowerCase().includes('dukango-admin');
+
+export const IS_CUSTOMER_HOST: boolean =
+  typeof window !== 'undefined' &&
+  window.location.hostname.toLowerCase().includes('dukango-customer');
+
 export function resolveIsolatedPortal(): UserRole {
   if (HAS_FIXED_PORTAL) {
     return ENV_PORTAL_RAW as UserRole;
   }
+
+  if (IS_ADMIN_HOST) return 'admin';
+  if (IS_CUSTOMER_HOST) return 'customer';
 
   const path = window.location.pathname.toLowerCase();
   if (path.startsWith('/customer')) return 'customer';

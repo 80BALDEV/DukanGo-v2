@@ -1,6 +1,7 @@
 import React, { useMemo } from 'react';
 import { ChevronRight, MapPin, RotateCcw } from 'lucide-react';
 import { FullLocation } from '../../utils/location';
+import { TableRowSkeletonList } from '../Skeleton';
 
 export type LocationLevel = 'state' | 'district' | 'city' | 'village';
 
@@ -257,14 +258,7 @@ export function LocationDrilldownPanel<T>({
 
       {/* Breakdown List */}
       {dataSyncing ? (
-        <div className="space-y-2">
-          {[0, 1, 2].map((i) => (
-            <div
-              key={i}
-              className="h-12 w-full animate-pulse rounded-2xl bg-slate-200/70 dark:bg-white/5"
-            />
-          ))}
-        </div>
+        <TableRowSkeletonList count={3} heightClass="h-12" />
       ) : rows.length === 0 ? (
         <div className="rounded-2xl border border-dashed border-slate-200 px-4 py-7 text-center text-xs font-medium text-slate-500 dark:border-white/10 dark:text-slate-400">
           No {entityLabel.toLowerCase()} found for this location filter.

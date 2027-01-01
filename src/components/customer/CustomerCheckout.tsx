@@ -9,7 +9,7 @@ import { CouponDoc, CustomerProfileDoc, OrderDoc, ServiceCityDoc, ShopDoc } from
 import { COD_DISABLED_THRESHOLD } from '../../utils/distanceFee';
 import { calcDistanceKm, formatINR } from '../../utils/format';
 import { calculateOrderSplit } from '../../utils/orderSplit';
-import { openRazorpayCheckout } from '../../utils/razorpay';
+import { initiateLockedPayment } from '../../services/paymentGateway';
 import {
   buildServiceCityKey,
   INDIAN_STATES,
@@ -18,7 +18,6 @@ import {
   reverseGeocodeWithRegion,
 } from '../../utils/location';
 import { LocationPickerModal } from '../LocationPickerModal';
-import { SimulatedQR } from '../SimulatedQR';
 import { useLanguage } from '../../i18n/LanguageContext';
 import { getCategoryLabel } from '../../i18n/translations';
 
@@ -457,8 +456,10 @@ export const CustomerCheckout: React.FC<CustomerCheckoutProps> = ({
         const activeKey = idempotencyKeyRef.current || createIdempotencyKey();
         idempotencyKeyRef.current = activeKey;
 
-        const result = await openRazorpayCheckout({
-          amountInr: total,
+        const result = await initiateLockedPayment({
+          purpose: 'customer_order',
+          referenceId: activeKey,
+          expectedAmountInr: total,
           description: `Order payment — ${cartShop.name}`,
           receipt: activeKey,
           prefill: {
@@ -476,8 +477,8 @@ export const CustomerCheckout: React.FC<CustomerCheckoutProps> = ({
 
         if (result.status === 'success') {
           const rzpData = {
-            razorpay_payment_id: result.razorpay_payment_id,
-            razorpay_order_id: result.razorpay_order_id,
+            razorpay_payment_id: result.paymentId,
+            razorpay_order_id: result.orderId,
             verified: result.verified,
           };
           setRazorpayPayment(rzpData);
@@ -503,25 +504,7 @@ export const CustomerCheckout: React.FC<CustomerCheckoutProps> = ({
       return;
     }
 
-    if (paymentMode === 'UPI') {
-      const trimmed = upiId.trim();
-      if (trimmed.length < 5 || !trimmed.includes('@')) {
-        notify('Please enter a valid UPI ID (e.g. name@okaxis).', 'error');
-        return;
-      }
-    }
-    paymentLockRef.current = true;
-    setPaymentState('PROCESSING');
-    try {
-      await new Promise((resolve) => window.setTimeout(resolve, 450));
-      setPaymentState('CONFIRMED');
-      notify(`${formatINR(total)} verified via ${paymentMode}. Tap Place Order to finish.`, 'success');
-    } catch {
-      setPaymentState('IDLE');
-      notify('Could not verify payment. Please try again.', 'error');
-    } finally {
-      paymentLockRef.current = false;
-    }
+    notify('All online payments must use DukanGo Secure Checkout (Razorpay).', 'error');
   };
 
   const handlePlaceOrder = async (e: React.FormEvent) => {
@@ -814,12 +797,10 @@ export const CustomerCheckout: React.FC<CustomerCheckoutProps> = ({
             </span>
           </div>
 
-          <div className="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-4">
+          <div className="mt-4 grid grid-cols-2 gap-2">
             {(
               [
-                { id: 'RAZORPAY', label: 'Razorpay', sub: 'UPI · Card · Bank', icon: CreditCard, disabled: false },
-                { id: 'UPI', label: t('checkout.upi'), sub: 'GPay / PhonePe', icon: Smartphone, disabled: false },
-                { id: 'QR', label: t('checkout.scanQr'), sub: 'Instant QR', icon: QrCode, disabled: false },
+                { id: 'RAZORPAY', label: 'Razorpay', sub: 'Locked UPI · Card · Bank', icon: CreditCard, disabled: false },
                 {
                   id: 'COD',
                   label: t('checkout.cod'),
@@ -878,34 +859,11 @@ export const CustomerCheckout: React.FC<CustomerCheckoutProps> = ({
             </div>
           )}
 
-          {paymentMode === 'UPI' && (
-            <div className="mt-4 space-y-3">
-              <label className="block">
-                <span className="text-xs font-medium text-neutral-600 dark:text-zinc-400">Your UPI ID</span>
-                <input
-                  type="text"
-                  required
-                  value={upiId}
-                  onChange={(e) => {
-                    setUpiId(e.target.value);
-                    setIsPaymentConfirmed(false);
-                  }}
-                  placeholder="name@okaxis"
-                  className="mt-1 min-h-[44px] w-full rounded-xl border border-neutral-300 bg-white px-3.5 font-mono text-base sm:text-sm text-neutral-950 focus:border-neutral-950 focus:outline-none dark:border-white/15 dark:bg-zinc-900 dark:text-zinc-100 dark:focus:border-orange-500"
-                />
-              </label>
-            </div>
-          )}
-
-          {paymentMode === 'QR' && (
-            <div className="mt-4 flex flex-col items-center rounded-2xl bg-neutral-50 py-5 dark:bg-zinc-900/70">
-              <SimulatedQR
-                value={`upi://pay?pa=${encodeURIComponent(cartShop.upiId)}&pn=${encodeURIComponent(cartShop.name)}&am=${total.toFixed(2)}&cu=INR&tn=${encodeURIComponent('DukanGo-' + cartShop.name.slice(0, 12))}`}
-                size={168}
-                label={cartShop.upiId}
-              />
-              <p className="mt-3 text-center text-xs text-neutral-600 dark:text-zinc-400 px-3">
-                Item Subtotal locked: <strong className="font-mono text-neutral-950 dark:text-white">{formatINR(cartSubtotal)}</strong> · Total Payable: <strong className="font-mono text-neutral-950 dark:text-white">{formatINR(total)}</strong>
+          {(paymentMode === 'UPI' || paymentMode === 'QR') && (
+            <div className="mt-4 rounded-2xl border border-orange-200 bg-orange-50/70 p-3.5 text-xs text-neutral-800 dark:border-orange-500/30 dark:bg-orange-500/10 dark:text-zinc-200">
+              <p className="font-bold text-neutral-950 dark:text-white">Amount-Locked Online Payment</p>
+              <p className="mt-0.5 text-neutral-600 dark:text-zinc-300">
+                Direct manual UPI links are disabled to prevent amount tampering. Please select <strong>Razorpay</strong> to pay exact locked {formatINR(total)}.
               </p>
             </div>
           )}

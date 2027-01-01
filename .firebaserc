@@ -1,0 +1,17 @@
+{
+  "projects": {
+    "default": "dukango-rewari-app-ff233"
+  },
+  "targets": {
+    "dukango-rewari-app-ff233": {
+      "hosting": {
+        "customer": [
+          "dukango-customer"
+        ],
+        "admin": [
+          "dukango-admin"
+        ]
+      }
+    }
+  }
+}

@@ -58,7 +58,7 @@ export const SimulatedQR: React.FC<SimulatedQRProps> = ({ value, size = 180, lab
       ) : (
         <div
           style={{ width: size, height: size }}
-          className="animate-pulse rounded-xl bg-neutral-100"
+          className="dg-shimmer rounded-xl"
         />
       )}
       {label && (

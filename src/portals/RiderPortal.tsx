@@ -64,6 +64,7 @@ import { LiveRouteMap } from '../components/LiveRouteMap';
 import { ThemeToggleButton } from '../context/ThemeContext';
 import { DukanGoLogo } from '../components/DukanGoLogo';
 import { PortalSkeleton } from '../components/PortalSkeleton';
+import { OrderCardSkeletonList } from '../components/Skeleton';
 import { LocationPickerModal } from '../components/LocationPickerModal';
 import { PWAInstallButton } from '../components/PWAInstallButton';
 import { TripSummaryModal } from '../components/rider/TripSummaryModal';
@@ -72,6 +73,7 @@ import { useLanguage } from '../i18n/LanguageContext';
 import { LanguageSelector } from '../components/LanguageSelector';
 import { DigitalIdCardModal } from '../components/DigitalIdCardModal';
 import { HelpChatbotPanel } from '../components/support/HelpChatbotPanel';
+import { RefundRequestSection } from '../components/refunds/RefundRequestSection';
 import { getDisplayIdCode } from '../utils/idCode';
 
 const ACTIVE_RIDER_CALL_STATUSES = new Set([
@@ -147,6 +149,7 @@ export const RiderPortal: React.FC = () => {
   const [rateCard, setRateCard] = useState<RateCardConfig>(DEFAULT_MASTER_RATE_CARD);
   const [serviceCities, setServiceCities] = useState<ServiceCityDoc[]>([]);
   const [availableOrders, setAvailableOrders] = useState<OrderDoc[]>([]);
+  const [requestsLoading, setRequestsLoading] = useState(true);
   const [myOrders, setMyOrders] = useState<OrderDoc[]>([]);
   const [tab, setTab] = useState<RiderTab>('requests');
   const [zoneChecking, setZoneChecking] = useState(false);
@@ -322,6 +325,7 @@ export const RiderPortal: React.FC = () => {
     availableInitRef.current = false;
     prevAvailableRef.current = new Set();
 
+    setRequestsLoading(true);
     const u1 = subscribeAvailableOrdersForRider((list) => {
       const prev = prevAvailableRef.current;
       const initialized = availableInitRef.current;
@@ -343,6 +347,7 @@ export const RiderPortal: React.FC = () => {
       prevAvailableRef.current = next;
       availableInitRef.current = true;
       setAvailableOrders(list);
+      setRequestsLoading(false);
     });
     const u2 = subscribeMyRiderOrders(authUid, (list) => {
       const prevRet = prevReturningRef.current;
@@ -1333,7 +1338,7 @@ export const RiderPortal: React.FC = () => {
   return (
     <div className="h-[100dvh] w-full flex flex-col overflow-hidden bg-white dark:bg-[#0d1110] text-neutral-950 dark:text-zinc-100">
       {/* Standalone Rider Header — ZERO links to Customer/Shopkeeper/Admin */}
-      <header className="shrink-0 z-30 border-b border-neutral-200/80 dark:border-white/10 dg-glass-strong pt-safe pl-safe pr-safe">
+      <header className="shrink-0 z-30 border-b border-neutral-200/80 dark:border-white/10 dg-header-edge pt-safe pl-safe pr-safe">
         <div className="mx-auto flex h-14 max-w-6xl items-center justify-between gap-2 px-3 sm:px-6">
           <div className="flex items-center gap-2 min-w-0">
             <DukanGoLogo size="xs" showWordmark wordmarkSuffix="Rider" />
@@ -1518,6 +1523,8 @@ export const RiderPortal: React.FC = () => {
                   Return inside your assigned delivery zone ({rider.city || rider.area || 'service zone'}) to resume alerts automatically.
                 </p>
               </div>
+            ) : requestsLoading && availableOrders.length === 0 ? (
+              <OrderCardSkeletonList count={4} />
             ) : rankedRequests.length === 0 ? (
               <div className="rounded-3xl border border-neutral-200 dark:border-white/10 bg-neutral-50 dark:bg-[#161b19] py-14 text-center px-4">
                 <p className="text-base font-bold text-neutral-900 dark:text-zinc-100">No ready requests right now</p>
@@ -2233,6 +2240,12 @@ export const RiderPortal: React.FC = () => {
               <LifeBuoy className="h-4 w-4" />
               <span>Help &amp; Support Chat</span>
             </button>
+            <RefundRequestSection
+              userId={user.uid}
+              userName={rider.name || user.displayName || 'Rider'}
+              phone={kyc?.phone || user.phoneNumber || ''}
+              role="rider"
+            />
             <LanguageSelector variant="card" />
             <div className="divide-y divide-neutral-100 dark:divide-white/10 text-sm">
               <div className="py-2.5 flex justify-between gap-3">

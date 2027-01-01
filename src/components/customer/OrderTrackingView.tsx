@@ -21,8 +21,8 @@ import { OrderStatus, RateCardConfig } from '../../types/domain';
 import { CustomerProfileDoc, OrderDoc, ShopDoc, SupportTicketDoc } from '../../types/firebase';
 import { formatINR, formatTime } from '../../utils/format';
 import { LiveRouteMap } from '../LiveRouteMap';
-import { SimulatedQR } from '../SimulatedQR';
 import { HelpChatbotPanel } from '../support/HelpChatbotPanel';
+import { RefundRequestSection } from '../refunds/RefundRequestSection';
 import { useLanguage } from '../../i18n/LanguageContext';
 
 const ACTIVE_CALL_STATUSES: ReadonlySet<OrderStatus> = new Set([
@@ -84,12 +84,7 @@ export const OrderTrackingView: React.FC<OrderTrackingViewProps> = ({
 
   const orderTickets = supportTickets.filter((t) => t.orderId === order.id);
 
-  const matchedShop = shops.find((s) => s.id === order.shopId);
-  const shopUpiId = matchedShop?.upiId || '';
   const exactShopAmount = Number(order.subtotal || 0).toFixed(2);
-  const shopUpiUri = shopUpiId
-    ? `upi://pay?pa=${encodeURIComponent(shopUpiId)}&pn=${encodeURIComponent(order.shopName)}&am=${exactShopAmount}&cu=INR&tn=${encodeURIComponent(order.orderNumber)}`
-    : '';
   const riderDistanceKm = order.earningsBreakdown?.totalDistanceKm ?? order.distanceKm;
 
   const currentRank = statusRank(order.status);
@@ -279,26 +274,19 @@ export const OrderTrackingView: React.FC<OrderTrackingViewProps> = ({
                 </span>
               </div>
 
-              {shopUpiUri ? (
-                <div className="flex flex-col items-center gap-3 pt-1">
-                  <SimulatedQR value={shopUpiUri} size={184} label={shopUpiId} />
-                  <a
-                    href={shopUpiUri}
-                    className="inline-flex min-h-[46px] w-full max-w-xs items-center justify-center gap-2 rounded-2xl bg-emerald-700 px-5 text-sm font-bold text-white shadow-lg shadow-emerald-700/20 hover:bg-emerald-800 transition"
-                  >
-                    <ExternalLink className="h-4 w-4" />
-                    Open UPI App · Pay {formatINR(order.subtotal)}
-                  </a>
-                </div>
-              ) : (
-                <p className="rounded-xl bg-white dark:bg-[#161b19] p-3 text-center text-xs font-semibold text-neutral-600 dark:text-zinc-400">
-                  Loading shop merchant UPI QR...
+              <div className="rounded-2xl border border-emerald-300/70 dark:border-emerald-700/60 bg-white dark:bg-[#161b19] p-4 space-y-1.5 text-xs">
+                <p className="font-bold text-neutral-950 dark:text-zinc-100">
+                  {order.paymentMode === 'COD'
+                    ? `Cash on Delivery — Exact Payable: ₹${exactShopAmount} (Shop) + Delivery`
+                    : `Prepaid via ${order.paymentMode} (Amount Locked)`}
                 </p>
-              )}
+                <p className="text-neutral-600 dark:text-zinc-400 leading-relaxed">
+                  Direct editable UPI QR links are disabled to prevent payment tampering. All online order payments are locked securely through DukanGo Checkout.
+                </p>
+              </div>
 
               <p className="rounded-xl border border-amber-300/70 dark:border-amber-700/60 bg-amber-50 dark:bg-amber-950/50 px-3.5 py-2.5 text-[11px] font-semibold text-amber-900 dark:text-amber-200">
-                Note: Yeh QR sirf saman ka bill ({formatINR(order.subtotal)}) hai. Rider ka distance
-                delivery charge Drop OTP verify hone ke baad alag se show hoga.
+                Note: Rider ka distance delivery charge Drop OTP verify hone ke baad alag se summary mein show hoga.
               </p>
             </div>
           )}
@@ -716,6 +704,14 @@ export const OrderTrackingView: React.FC<OrderTrackingViewProps> = ({
               </form>
             )}
           </div>
+
+          <RefundRequestSection
+            userId={profile?.uid || order.customerId}
+            userName={profile?.name || order.customerName}
+            phone={profile?.phone || order.customerPhone || ''}
+            role="customer"
+            order={order}
+          />
         </div>
       </div>
       <HelpChatbotPanel

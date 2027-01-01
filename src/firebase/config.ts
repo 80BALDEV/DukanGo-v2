@@ -81,6 +81,14 @@ export interface FirestoreErrorInfo {
   };
 }
 
+let systemErrorReporter: ((info: FirestoreErrorInfo) => void) | null = null;
+
+export function registerSystemErrorReporter(
+  reporter: (info: FirestoreErrorInfo) => void
+): void {
+  systemErrorReporter = reporter;
+}
+
 export function handleFirestoreError(
   error: unknown,
   operationType: OperationType,
@@ -103,7 +111,22 @@ export function handleFirestoreError(
     operationType,
     path,
   };
-  console.error('Firestore Error:', JSON.stringify(errInfo));
+  console.error(
+    'Firestore Error:',
+    JSON.stringify({
+      error: errInfo.error,
+      operationType: errInfo.operationType,
+      path: errInfo.path,
+      userId: errInfo.authInfo.userId || null,
+    })
+  );
+  try {
+    if (systemErrorReporter && !(path && path.startsWith('system_errors'))) {
+      systemErrorReporter(errInfo);
+    }
+  } catch {
+    // Never mask original Firestore error
+  }
   throw new Error(JSON.stringify(errInfo));
 }
 

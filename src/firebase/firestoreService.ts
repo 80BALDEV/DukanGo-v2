@@ -48,11 +48,24 @@ import {
   ShopApprovalStatus,
   ShopDoc,
   ShopKycDoc,
+  BankVerificationStatus,
+  DEFAULT_REFUND_PENDING_MESSAGE,
+  FinanceLedgerDoc,
+  ManualPayoutMode,
+  ProfitGuardConfigDoc,
+  RateAuditLogDoc,
+  RefundInternalLogDoc,
+  RefundRequestDoc,
+  ShopPayoutBankDoc,
+  ShopSubscriptionPaymentDoc,
   StaffMemberDoc,
   StaffRoleType,
   SupportTicketDoc,
   SupportTicketMessageDoc,
   SupportUserRole,
+  SystemErrorDoc,
+  WeeklyPayoutDoc,
+  WeeklyPayoutStatus,
 } from '../types/firebase';
 import {
   calculatePickupBonus,
@@ -93,7 +106,8 @@ import {
   computeRiderPocketSnapshot,
   isCodAllowedForSubtotal,
 } from '../utils/orderSplit';
-import { db, handleFirestoreError, OperationType } from './config';
+import { WEEKLY_PAYOUT_ENDPOINT } from '../services/paymentGateway';
+import { auth, db, handleFirestoreError, OperationType } from './config';
 
 // Helper to ensure valid non-NaN coordinates within WGS84 bounds
 function safeLat(v: number): number {
@@ -1613,7 +1627,8 @@ export async function createPrepaidOrder(input: {
     paymentStatus: (isCod ? 'COD_PENDING' : 'PAID') as 'PAID' | 'COD_PENDING',
     ...(cleanRzpPaymentId ? { razorpay_payment_id: cleanRzpPaymentId } : {}),
     ...(cleanRzpOrderId ? { razorpay_order_id: cleanRzpOrderId } : {}),
-    ...(cleanRzpPaymentId ? { razorpay_verified: Boolean(input.razorpay_verified) } : {}),
+    // Client cannot self-mark razorpay_verified = true; only server-side verification may confirm it
+    ...(cleanRzpPaymentId ? { razorpay_verified: false } : {}),
     status: 'PLACED' as const,
     pickupOtp: generateOtp4(),
     deliveryOtp: generateOtp4(),
@@ -3399,6 +3414,756 @@ export async function adminAssignSingleIdCode(
     tx.update(targetRef, { idCode: code, updatedAt: serverTimestamp() });
     return code;
   });
+}
+
+// ------------------------------------------------------------------
+// 11. Privacy-First Manual Refund Workflow
+// ------------------------------------------------------------------
+export async function submitRefundRequest(input: {
+  orderId: string;
+  orderNumber?: string;
+  userId: string;
+  userName: string;
+  phone: string;
+  role: SupportUserRole;
+  amount: number;
+  reason: string;
+  description: string;
+}): Promise<string> {
+  const requestId = generateDocId('ref');
+  const cleanAmount = Math.max(1, Math.min(500000, Number(input.amount) || 0));
+  const payload = {
+    requestId,
+    orderId: clampStr(input.orderId, 128),
+    orderNumber: clampStr(input.orderNumber || input.orderId, 40),
+    userId: input.userId,
+    userName: clampStr(input.userName || 'DukanGo User', 120),
+    phone: clampStr(input.phone || '', 30),
+    role: input.role,
+    amount: Number(cleanAmount.toFixed(2)),
+    reason: clampStr(input.reason || 'Order Issue', 120),
+    description: clampStr(input.description || '', 800),
+    publicStatus: 'pending' as const,
+    publicNote: DEFAULT_REFUND_PENDING_MESSAGE,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+  try {
+    await setDoc(doc(db, 'refund_requests', requestId), payload);
+    return requestId;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, `refund_requests/${requestId}`);
+  }
+}
+
+export function subscribeMyRefundRequests(
+  userId: string,
+  onData: (rows: RefundRequestDoc[]) => void,
+  onError?: (err: unknown) => void
+): Unsubscribe {
+  const q = query(
+    collection(db, 'refund_requests'),
+    where('userId', '==', userId),
+    limit(50)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list = snap.docs.map((d) => d.data() as RefundRequestDoc);
+      list.sort((a, b) => (b.createdAt?.toMillis?.() ?? 0) - (a.createdAt?.toMillis?.() ?? 0));
+      onData(list);
+    },
+    (err) => {
+      console.error('subscribeMyRefundRequests error:', err);
+      onError?.(err);
+    }
+  );
+}
+
+export function subscribeAllRefundRequestsAdmin(
+  onData: (rows: RefundRequestDoc[]) => void
+): Unsubscribe {
+  const q = query(collection(db, 'refund_requests'), limit(200));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list = snap.docs.map((d) => d.data() as RefundRequestDoc);
+      list.sort((a, b) => (b.createdAt?.toMillis?.() ?? 0) - (a.createdAt?.toMillis?.() ?? 0));
+      onData(list);
+    },
+    (err) => console.error('subscribeAllRefundRequestsAdmin error:', err)
+  );
+}
+
+export function subscribeAllRefundInternalLogsAdmin(
+  onData: (map: Record<string, RefundInternalLogDoc>) => void
+): Unsubscribe {
+  const q = query(collection(db, 'refund_internal_logs'), limit(200));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const out: Record<string, RefundInternalLogDoc> = {};
+      for (const d of snap.docs) {
+        const row = d.data() as RefundInternalLogDoc;
+        out[row.requestId || d.id] = row;
+      }
+      onData(out);
+    },
+    (err) => console.error('subscribeAllRefundInternalLogsAdmin error:', err)
+  );
+}
+
+/** Step 1 (Internal only): Marks bank credit received while keeping user-facing publicStatus strictly 'pending'. */
+export async function markRefundBankCreditReceived(input: {
+  requestId: string;
+  gatewaySource: 'razorpay' | 'cashfree';
+  gatewayPaymentId: string;
+  adminInternalNote: string;
+}): Promise<void> {
+  try {
+    await setDoc(
+      doc(db, 'refund_internal_logs', input.requestId),
+      {
+        requestId: input.requestId,
+        gatewaySource: input.gatewaySource,
+        gatewayPaymentId: clampStr(input.gatewayPaymentId, 128),
+        internalStatus: 'bank_credited_ready_to_pay',
+        bankCreditReceived: true,
+        manualPayoutMode: null,
+        adminInternalNote: clampStr(input.adminInternalNote, 500),
+        updatedAt: serverTimestamp(),
+      },
+      { merge: true }
+    );
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `refund_internal_logs/${input.requestId}`);
+  }
+}
+
+/** Step 2: ONLY after Admin confirms manual IMPS/NEFT/UPI payout sent does publicStatus become 'completed'. */
+export async function markManualRefundSent(input: {
+  request: RefundRequestDoc;
+  gatewaySource: 'razorpay' | 'cashfree';
+  gatewayPaymentId: string;
+  mode: ManualPayoutMode;
+  refUtr?: string;
+  adminInternalNote?: string;
+}): Promise<void> {
+  const reqId = input.request.requestId;
+  // Strict anti-fraud two-step guard: never allow manual payout completion before bank credit is verified.
+  const logSnap = await getDoc(doc(db, 'refund_internal_logs', reqId));
+  if (!logSnap.exists() || logSnap.data()?.bankCreditReceived !== true) {
+    throw new Error(
+      'Step 1 required: Mark Bank Credit Received before completing a manual customer refund.'
+    );
+  }
+  const ledgerId = generateDocId('led_ref');
+  const batch = writeBatch(db);
+  batch.set(
+    doc(db, 'refund_internal_logs', reqId),
+    {
+      requestId: reqId,
+      gatewaySource: input.gatewaySource,
+      gatewayPaymentId: clampStr(input.gatewayPaymentId, 128),
+      internalStatus: 'manual_payout_done',
+      bankCreditReceived: true,
+      manualPayoutMode: input.mode,
+      manualPayoutRefUtr: clampStr(input.refUtr || '', 80),
+      adminInternalNote: clampStr(input.adminInternalNote || `Manual ${input.mode} refund sent`, 500),
+      updatedAt: serverTimestamp(),
+    },
+    { merge: true }
+  );
+  batch.update(doc(db, 'refund_requests', reqId), {
+    publicStatus: 'completed',
+    publicNote: 'Your refund has been processed and completed.',
+    updatedAt: serverTimestamp(),
+  });
+  batch.set(doc(db, 'finance_ledger', ledgerId), {
+    id: ledgerId,
+    type: 'MANUAL_REFUND_PAYOUT',
+    referenceId: reqId,
+    gateway: 'manual_bank',
+    grossAmount: -Math.abs(input.request.amount),
+    netAmount: -Math.abs(input.request.amount),
+    settledInBank: true,
+    note: `Manual refund via ${input.mode}${input.refUtr ? ` (${input.refUtr})` : ''}`,
+    createdAt: serverTimestamp(),
+  });
+  try {
+    await batch.commit();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `refund_requests/${reqId}`);
+  }
+}
+
+export async function rejectRefundRequest(input: {
+  requestId: string;
+  publicReason: string;
+  adminInternalNote?: string;
+  gatewaySource?: 'razorpay' | 'cashfree';
+  gatewayPaymentId?: string;
+}): Promise<void> {
+  const batch = writeBatch(db);
+  batch.update(doc(db, 'refund_requests', input.requestId), {
+    publicStatus: 'rejected',
+    publicNote: clampStr(input.publicReason || 'Refund request could not be approved.', 300),
+    updatedAt: serverTimestamp(),
+  });
+  batch.set(
+    doc(db, 'refund_internal_logs', input.requestId),
+    {
+      requestId: input.requestId,
+      gatewaySource: input.gatewaySource || 'razorpay',
+      gatewayPaymentId: clampStr(input.gatewayPaymentId || '', 128),
+      internalStatus: 'rejected',
+      bankCreditReceived: false,
+      manualPayoutMode: null,
+      adminInternalNote: clampStr(input.adminInternalNote || input.publicReason, 500),
+      updatedAt: serverTimestamp(),
+    },
+    { merge: true }
+  );
+  try {
+    await batch.commit();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `refund_requests/${input.requestId}`);
+  }
+}
+
+// ------------------------------------------------------------------
+// 12. Shopkeeper Payout Bank Account Details (/shops/{shopId}/payout_details/bank)
+// ------------------------------------------------------------------
+export async function saveShopPayoutBankDetails(
+  shopId: string,
+  input: {
+    accountHolderName: string;
+    bankName: string;
+    accountNumber: string;
+    ifscCode: string;
+    upiId?: string;
+  }
+): Promise<void> {
+  const cleanAcct = input.accountNumber.replace(/\s+/g, '');
+  const cleanIfsc = input.ifscCode.trim().toUpperCase();
+  if (input.accountHolderName.trim().length < 2) {
+    throw new Error('Enter valid Account Holder Name.');
+  }
+  if (input.bankName.trim().length < 2) {
+    throw new Error('Enter valid Bank Name.');
+  }
+  if (!/^\d{9,18}$/.test(cleanAcct)) {
+    throw new Error('Account number must be 9 to 18 digits.');
+  }
+  if (!/^[A-Z]{4}0[A-Z0-9]{6}$/.test(cleanIfsc)) {
+    throw new Error('Enter a valid 11-character IFSC code (e.g. HDFC0001234).');
+  }
+  try {
+    await setDoc(doc(db, 'shops', shopId, 'payout_details', 'bank'), {
+      shopId,
+      accountHolderName: clampStr(input.accountHolderName.trim(), 120),
+      bankName: clampStr(input.bankName.trim(), 120),
+      accountNumber: cleanAcct,
+      ifscCode: cleanIfsc,
+      upiId: clampStr((input.upiId || '').trim(), 100),
+      verificationStatus: 'pending_verification' as BankVerificationStatus,
+      adminNote: '',
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `shops/${shopId}/payout_details/bank`);
+  }
+}
+
+export function subscribeShopPayoutBank(
+  shopId: string,
+  onData: (bank: ShopPayoutBankDoc | null) => void
+): Unsubscribe {
+  return onSnapshot(
+    doc(db, 'shops', shopId, 'payout_details', 'bank'),
+    (snap) => {
+      onData(snap.exists() ? (snap.data() as ShopPayoutBankDoc) : null);
+    },
+    (err) => console.error('subscribeShopPayoutBank error:', err)
+  );
+}
+
+export async function getShopPayoutBank(shopId: string): Promise<ShopPayoutBankDoc | null> {
+  try {
+    const snap = await getDoc(doc(db, 'shops', shopId, 'payout_details', 'bank'));
+    return snap.exists() ? (snap.data() as ShopPayoutBankDoc) : null;
+  } catch (err) {
+    console.error('getShopPayoutBank error:', err);
+    return null;
+  }
+}
+
+export async function verifyShopPayoutBankAdmin(
+  shopId: string,
+  status: BankVerificationStatus,
+  adminNote = ''
+): Promise<void> {
+  try {
+    await updateDoc(doc(db, 'shops', shopId, 'payout_details', 'bank'), {
+      verificationStatus: status,
+      adminNote: clampStr(adminNote, 300),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `shops/${shopId}/payout_details/bank`);
+  }
+}
+
+// ------------------------------------------------------------------
+// 13. Shopkeeper Subscription / Platform Fee Payments
+// ------------------------------------------------------------------
+export async function recordShopSubscriptionPayment(input: {
+  shopId: string;
+  ownerUid: string;
+  shopName: string;
+  amount: number;
+  provider: 'razorpay' | 'cashfree';
+  paymentId: string;
+  orderId?: string;
+  verified: boolean;
+}): Promise<string> {
+  const id = generateDocId('sub');
+  try {
+    await setDoc(doc(db, 'shop_subscriptions', id), {
+      id,
+      shopId: input.shopId,
+      ownerUid: input.ownerUid,
+      shopName: clampStr(input.shopName, 120),
+      amount: Math.max(1, Number(input.amount) || 0),
+      provider: input.provider,
+      paymentId: clampStr(input.paymentId, 128),
+      orderId: clampStr(input.orderId || '', 128),
+      verified: Boolean(input.verified),
+      createdAt: serverTimestamp(),
+    } as Partial<ShopSubscriptionPaymentDoc>);
+    return id;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, `shop_subscriptions/${id}`);
+  }
+}
+
+export function subscribeShopSubscriptions(
+  shopId: string,
+  onData: (rows: ShopSubscriptionPaymentDoc[]) => void
+): Unsubscribe {
+  const q = query(
+    collection(db, 'shop_subscriptions'),
+    where('shopId', '==', shopId),
+    limit(20)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list = snap.docs.map((d) => d.data() as ShopSubscriptionPaymentDoc);
+      list.sort((a, b) => (b.createdAt?.toMillis?.() ?? 0) - (a.createdAt?.toMillis?.() ?? 0));
+      onData(list);
+    },
+    (err) => console.error('subscribeShopSubscriptions error:', err)
+  );
+}
+
+// ------------------------------------------------------------------
+// 14. Admin Finance Ledger, Weekly Payouts & Auto Profit-Guard
+// ------------------------------------------------------------------
+export const DEFAULT_PROFIT_GUARD_CONFIG: Omit<ProfitGuardConfigDoc, 'updatedAt'> = {
+  enabled: false,
+  mode: 'normal',
+  gatewayFeePercent: 2.0,
+  gstPercentOnFee: 18.0,
+  defaultCommissionPercent: 8,
+  defaultPlatformFee: 5,
+  defaultRiderPerKmRate: 7,
+  lossTriggerMargin: 0,
+  recoveryTargetMargin: 500,
+  maxCommissionPercent: 15,
+  maxPlatformFee: 15,
+  minRiderPerKmRate: 5,
+  activeCommissionPercent: 8,
+  activePlatformFee: 5,
+  activeRiderPerKmRate: 7,
+  lastEvaluatedNetProfit: 0,
+  lastActionNote: 'Normal fixed rates active.',
+};
+
+export function subscribeFinanceLedgerAdmin(
+  onData: (rows: FinanceLedgerDoc[]) => void
+): Unsubscribe {
+  const q = query(collection(db, 'finance_ledger'), limit(250));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list = snap.docs.map((d) => d.data() as FinanceLedgerDoc);
+      list.sort((a, b) => (b.createdAt?.toMillis?.() ?? 0) - (a.createdAt?.toMillis?.() ?? 0));
+      onData(list);
+    },
+    (err) => console.error('subscribeFinanceLedgerAdmin error:', err)
+  );
+}
+
+export async function recordFinanceLedgerEntry(
+  entry: Omit<FinanceLedgerDoc, 'id' | 'createdAt'>
+): Promise<void> {
+  const id = generateDocId('led');
+  try {
+    await setDoc(doc(db, 'finance_ledger', id), {
+      ...entry,
+      id,
+      createdAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, `finance_ledger/${id}`);
+  }
+}
+
+export function subscribeWeeklyPayoutsAdmin(
+  onData: (rows: WeeklyPayoutDoc[]) => void
+): Unsubscribe {
+  const q = query(collection(db, 'weekly_payouts'), limit(200));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list = snap.docs.map((d) => d.data() as WeeklyPayoutDoc);
+      list.sort((a, b) => (b.updatedAt?.toMillis?.() ?? 0) - (a.updatedAt?.toMillis?.() ?? 0));
+      onData(list);
+    },
+    (err) => console.error('subscribeWeeklyPayoutsAdmin error:', err)
+  );
+}
+
+export async function upsertWeeklyPayoutAdmin(input: {
+  id?: string;
+  weekKey: string;
+  shopId: string;
+  shopName: string;
+  totalSales: number;
+  commissionDeducted: number;
+  refundsDeducted: number;
+  netPayableAmount: number;
+  amountAutomaticallySent?: number;
+  payoutDate?: string | null;
+  provider: 'razorpayx' | 'cashfree';
+  status: WeeklyPayoutStatus;
+  payoutRefUtr?: string;
+  failureReason?: string;
+}): Promise<string> {
+  const id = input.id || `${input.weekKey}_${input.shopId}`.replace(/[^a-zA-Z0-9_-]/g, '_');
+  const ref = doc(db, 'weekly_payouts', id);
+  try {
+    const existing = await getDoc(ref);
+    const payload: Record<string, unknown> = {
+      id,
+      weekKey: input.weekKey,
+      shopId: input.shopId,
+      shopName: clampStr(input.shopName, 120),
+      totalSales: Number(input.totalSales.toFixed(2)),
+      commissionDeducted: Number(input.commissionDeducted.toFixed(2)),
+      refundsDeducted: Number(input.refundsDeducted.toFixed(2)),
+      netPayableAmount: Number(input.netPayableAmount.toFixed(2)),
+      amountAutomaticallySent: Number((input.amountAutomaticallySent ?? 0).toFixed(2)),
+      provider: input.provider,
+      status: input.status,
+      payoutRefUtr: clampStr(input.payoutRefUtr || '', 80),
+      failureReason: clampStr(input.failureReason || '', 300),
+      updatedAt: serverTimestamp(),
+    };
+    if (input.payoutDate !== undefined) {
+      payload.payoutDate = input.payoutDate;
+    }
+    if (!existing.exists()) {
+      payload.createdAt = serverTimestamp();
+    }
+    await setDoc(ref, payload, { merge: true });
+    return id;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `weekly_payouts/${id}`);
+  }
+}
+
+export interface DispatchWeeklyPayoutResult {
+  id: string;
+  status: WeeklyPayoutStatus;
+  amountAutomaticallySent: number;
+  payoutRefUtr: string;
+  payoutDate: string | null;
+  message: string;
+}
+
+/**
+ * Triggers an automated weekly shopkeeper payout via RazorpayX (default) or Cashfree.
+ * NEVER fabricates a paid UTR — if the backend payout endpoint or RazorpayX account secret
+ * is not configured yet, records status as 'scheduled' with amountAutomaticallySent = 0.
+ */
+export async function dispatchAutomatedWeeklyPayout(input: {
+  weekKey: string;
+  shopId: string;
+  shopName: string;
+  totalSales: number;
+  commissionDeducted: number;
+  refundsDeducted: number;
+  netPayableAmount: number;
+  provider: 'razorpayx' | 'cashfree';
+}): Promise<DispatchWeeklyPayoutResult> {
+  const bank = await getShopPayoutBank(input.shopId);
+  if (!bank || bank.verificationStatus !== 'verified') {
+    throw new Error('Payout locked: verify shop bank details before dispatching.');
+  }
+  if (input.netPayableAmount <= 0) {
+    throw new Error('Net payable amount must be greater than ₹0.');
+  }
+
+  const id = `${input.weekKey}_${input.shopId}`.replace(/[^a-zA-Z0-9_-]/g, '_');
+
+  if (!WEEKLY_PAYOUT_ENDPOINT) {
+    await upsertWeeklyPayoutAdmin({
+      ...input,
+      id,
+      amountAutomaticallySent: 0,
+      payoutDate: null,
+      status: 'scheduled',
+      payoutRefUtr: '',
+      failureReason:
+        'Automated payout endpoint (VITE_WEEKLY_PAYOUT_ENDPOINT) not configured yet — queued as scheduled.',
+    });
+    return {
+      id,
+      status: 'scheduled',
+      amountAutomaticallySent: 0,
+      payoutRefUtr: '',
+      payoutDate: null,
+      message: `Queued as scheduled for ${input.shopName} via ${input.provider}. Configure VITE_WEEKLY_PAYOUT_ENDPOINT to execute live transfers.`,
+    };
+  }
+
+  const token = await auth.currentUser?.getIdToken();
+  if (!token) {
+    throw new Error('Admin authentication token missing. Please re-login.');
+  }
+
+  await upsertWeeklyPayoutAdmin({
+    ...input,
+    id,
+    amountAutomaticallySent: 0,
+    status: 'processing',
+    payoutRefUtr: '',
+    failureReason: '',
+  });
+
+  const res = await fetch(WEEKLY_PAYOUT_ENDPOINT, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({
+      payoutId: id,
+      weekKey: input.weekKey,
+      shopId: input.shopId,
+      shopName: input.shopName,
+      totalSales: Number(input.totalSales.toFixed(2)),
+      commissionDeducted: Number(input.commissionDeducted.toFixed(2)),
+      refundsDeducted: Number(input.refundsDeducted.toFixed(2)),
+      netPayableAmount: Number(input.netPayableAmount.toFixed(2)),
+      provider: input.provider,
+    }),
+  });
+
+  const data = (await res.json().catch(() => ({}))) as {
+    status?: WeeklyPayoutStatus;
+    amountAutomaticallySent?: number;
+    payoutRefUtr?: string;
+    payoutDate?: string | null;
+    error?: string;
+    message?: string;
+  };
+
+  if (!res.ok) {
+    const errMsg = data.error || data.message || `Payout request failed (${res.status}).`;
+    const nextStatus: WeeklyPayoutStatus = data.status === 'scheduled' ? 'scheduled' : 'failed';
+    await upsertWeeklyPayoutAdmin({
+      ...input,
+      id,
+      amountAutomaticallySent: 0,
+      payoutDate: null,
+      status: nextStatus,
+      payoutRefUtr: '',
+      failureReason: errMsg,
+    });
+    return {
+      id,
+      status: nextStatus,
+      amountAutomaticallySent: 0,
+      payoutRefUtr: '',
+      payoutDate: null,
+      message: errMsg,
+    };
+  }
+
+  const finalStatus: WeeklyPayoutStatus =
+    data.status === 'paid' || data.status === 'processing' || data.status === 'failed'
+      ? data.status
+      : 'scheduled';
+  const sentAmount =
+    finalStatus === 'paid'
+      ? Number((data.amountAutomaticallySent ?? input.netPayableAmount).toFixed(2))
+      : 0;
+  const utr = data.payoutRefUtr || '';
+  const payoutDate = data.payoutDate || (finalStatus === 'paid' ? new Date().toISOString() : null);
+
+  await upsertWeeklyPayoutAdmin({
+    ...input,
+    id,
+    amountAutomaticallySent: sentAmount,
+    payoutDate,
+    status: finalStatus,
+    payoutRefUtr: utr,
+    failureReason: finalStatus === 'failed' ? data.error || 'Payout failed' : '',
+  });
+
+  if (finalStatus === 'paid') {
+    await recordFinanceLedgerEntry({
+      type: 'WEEKLY_SHOP_PAYOUT',
+      referenceId: id,
+      gateway: input.provider,
+      grossAmount: -Math.abs(sentAmount),
+      netAmount: -Math.abs(sentAmount),
+      settledInBank: true,
+      note: `Automated ${input.provider} weekly payout to ${input.shopName} (${input.weekKey})${utr ? ` · UTR: ${utr}` : ''}`,
+    });
+  }
+
+  return {
+    id,
+    status: finalStatus,
+    amountAutomaticallySent: sentAmount,
+    payoutRefUtr: utr,
+    payoutDate,
+    message:
+      data.message ||
+      (finalStatus === 'paid'
+        ? `Automated ${input.provider} payout sent for ${input.shopName}.`
+        : `Payout status updated to ${finalStatus} for ${input.shopName}.`),
+  };
+}
+
+export function subscribeProfitGuardConfig(
+  onData: (cfg: ProfitGuardConfigDoc) => void
+): Unsubscribe {
+  return onSnapshot(
+    doc(db, 'profit_guard_config', 'active'),
+    (snap) => {
+      if (snap.exists()) {
+        onData({ ...DEFAULT_PROFIT_GUARD_CONFIG, ...(snap.data() as Partial<ProfitGuardConfigDoc>) });
+      } else {
+        onData({ ...DEFAULT_PROFIT_GUARD_CONFIG });
+      }
+    },
+    (err) => console.error('subscribeProfitGuardConfig error:', err)
+  );
+}
+
+export async function saveProfitGuardConfig(
+  cfg: Omit<ProfitGuardConfigDoc, 'updatedAt'>
+): Promise<void> {
+  try {
+    await setDoc(
+      doc(db, 'profit_guard_config', 'active'),
+      {
+        ...cfg,
+        updatedAt: serverTimestamp(),
+      },
+      { merge: true }
+    );
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, 'profit_guard_config/active');
+  }
+}
+
+export function subscribeRateAuditLogs(
+  onData: (rows: RateAuditLogDoc[]) => void
+): Unsubscribe {
+  const q = query(collection(db, 'rate_audit_logs'), limit(100));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list = snap.docs.map((d) => d.data() as RateAuditLogDoc);
+      list.sort((a, b) => (b.createdAt?.toMillis?.() ?? 0) - (a.createdAt?.toMillis?.() ?? 0));
+      onData(list);
+    },
+    (err) => console.error('subscribeRateAuditLogs error:', err)
+  );
+}
+
+export async function logRateAuditChange(
+  entry: Omit<RateAuditLogDoc, 'id' | 'createdAt'>
+): Promise<void> {
+  const id = generateDocId('ral');
+  try {
+    await setDoc(doc(db, 'rate_audit_logs', id), {
+      ...entry,
+      id,
+      createdAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, `rate_audit_logs/${id}`);
+  }
+}
+
+// ------------------------------------------------------------------
+// Real-Time System Error Monitoring (/system_errors/{errorId})
+// ------------------------------------------------------------------
+export function subscribeSystemErrorsAdmin(
+  onData: (errors: SystemErrorDoc[]) => void,
+  onError?: (err: unknown) => void
+): Unsubscribe {
+  const q = query(collection(db, 'system_errors'), limit(150));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list: SystemErrorDoc[] = snap.docs
+        .map((d) => {
+          const data = d.data() as Omit<SystemErrorDoc, 'id'>;
+          return {
+            ...data,
+            id: d.id,
+          };
+        })
+        .sort((a, b) => (b.createdAt?.toMillis?.() ?? 0) - (a.createdAt?.toMillis?.() ?? 0));
+      onData(list);
+    },
+    (err) => {
+      console.error('subscribeSystemErrorsAdmin error:', err);
+      onError?.(err);
+    }
+  );
+}
+
+export async function resolveSystemErrorAdmin(
+  errorId: string,
+  resolvedBy: string,
+  nextStatus: 'resolved' | 'open' = 'resolved'
+): Promise<void> {
+  try {
+    await updateDoc(doc(db, 'system_errors', errorId), {
+      status: nextStatus,
+      resolvedAt: nextStatus === 'resolved' ? serverTimestamp() : null,
+      resolvedBy: nextStatus === 'resolved' ? clampStr(resolvedBy, 120) : '',
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `system_errors/${errorId}`);
+  }
+}
+
+export async function deleteSystemErrorAdmin(errorId: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'system_errors', errorId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `system_errors/${errorId}`);
+  }
 }
 
 

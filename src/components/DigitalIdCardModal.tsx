@@ -222,7 +222,7 @@ const RiderIdCardBody: React.FC<RiderIdCardBodyProps> = ({
 
   return (
     <div className="overflow-hidden rounded-[28px] bg-white text-slate-900 shadow-2xl ring-1 ring-black/10">
-      {/* Zomato-style top brand header */}
+      {/* DukanGo top brand header */}
       <div className="relative bg-gradient-to-br from-[#064e3b] via-[#047857] to-[#059669] px-5 pt-5 pb-14 text-white">
         <div className="flex items-start justify-between gap-2">
           <div className="flex items-center gap-2.5">

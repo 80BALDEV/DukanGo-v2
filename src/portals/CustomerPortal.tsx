@@ -82,6 +82,7 @@ import { OrderTrackingView } from '../components/customer/OrderTrackingView';
 import { ProductDetailSheet } from '../components/customer/ProductDetailSheet';
 import { DukanGoLogo } from '../components/DukanGoLogo';
 import { PortalSkeleton } from '../components/PortalSkeleton';
+import { OrderCardSkeletonList, ShopCardSkeletonGrid } from '../components/Skeleton';
 import { LocationPickerModal } from '../components/LocationPickerModal';
 import { openPolicyPage } from '../components/PolicyLinksRow';
 import { POLICY_LIST, POLICY_META } from '../pages/PoliciesPage';
@@ -132,10 +133,12 @@ export const CustomerPortal: React.FC = () => {
 
   // Live Firestore collections
   const [shops, setShops] = useState<ShopDoc[]>([]);
+  const [shopsLoading, setShopsLoading] = useState(true);
   const [approvedRiders, setApprovedRiders] = useState<RiderDoc[]>([]);
   const [serviceCities, setServiceCities] = useState<ServiceCityDoc[]>([]);
   const [products, setProducts] = useState<ProductDoc[]>([]);
   const [orders, setOrders] = useState<OrderDoc[]>([]);
+  const [ordersLoading, setOrdersLoading] = useState(true);
   const [activeCoupons, setActiveCoupons] = useState<CouponDoc[]>([]);
   const [supportTickets, setSupportTickets] = useState<SupportTicketDoc[]>([]);
   const [rateCard, setRateCard] = useState<RateCardConfig>(DEFAULT_MASTER_RATE_CARD);
@@ -236,7 +239,12 @@ export const CustomerPortal: React.FC = () => {
     ordersInitRef.current = false;
     prevOrderStatusRef.current = {};
 
-    const u1 = subscribeApprovedShops(setShops);
+    setShopsLoading(true);
+    setOrdersLoading(true);
+    const u1 = subscribeApprovedShops((list) => {
+      setShops(list);
+      setShopsLoading(false);
+    });
     const u2 = subscribeAllProducts(setProducts);
     const u3 = subscribeCustomerOrders(authUid, (list) => {
       const prevMap = prevOrderStatusRef.current;
@@ -254,6 +262,7 @@ export const CustomerPortal: React.FC = () => {
       prevOrderStatusRef.current = nextMap;
       ordersInitRef.current = true;
       setOrders(list);
+      setOrdersLoading(false);
       setActiveOrderId((prev) => prev || list[0]?.id || null);
     });
     const u4 = subscribeRateCard(setRateCard);
@@ -998,7 +1007,7 @@ export const CustomerPortal: React.FC = () => {
   return (
     <div className="h-[100dvh] w-full flex flex-col overflow-hidden bg-white text-neutral-950 dark:bg-[#0d1110] dark:text-zinc-100">
       {/* Standalone Customer Header — NO links to other apps */}
-      <header className="shrink-0 z-30 border-b border-neutral-200/80 dark:border-white/10 dg-glass-strong pt-safe pl-safe pr-safe shadow-[0_1px_12px_rgba(10,10,10,0.03)]">
+      <header className="shrink-0 z-30 border-b border-neutral-200/80 dark:border-white/10 dg-header-edge pt-safe pl-safe pr-safe shadow-[0_1px_12px_rgba(10,10,10,0.03)]">
         <div className="mx-auto flex h-14 max-w-6xl items-center justify-between gap-2 sm:gap-3 px-3 sm:px-6">
           <div className="flex items-center gap-2 min-w-0">
             <DukanGoLogo size="xs" showWordmark />
@@ -1083,7 +1092,7 @@ export const CustomerPortal: React.FC = () => {
           </div>
         </div>
 
-        {/* CATEGORY BROWSE (Blinkit-style left sub-category sidebar + 2-col product grid) */}
+        {/* CATEGORY BROWSE (DukanGo split sub-category sidebar + 2-col product grid) */}
         {tab === 'shops' && !selectedShop && selectedMainCategory && (
           <CustomerCategoryView
             key={`${selectedMainCategory}-${selectedSubCategory}`}
@@ -1103,7 +1112,7 @@ export const CustomerPortal: React.FC = () => {
           />
         )}
 
-        {/* SHOPS — Zomato-Style Shop-First Marketplace */}
+        {/* SHOPS — DukanGo Shop-First Local Marketplace */}
         {tab === 'shops' && !selectedShop && !selectedMainCategory && (
           <div className="dg-fade-up space-y-5 sm:space-y-6">
             {/* Strict Pan-India Service Availability Gate */}
@@ -1315,7 +1324,9 @@ export const CustomerPortal: React.FC = () => {
                 </span>
               </div>
 
-              {filteredShops.length === 0 ? (
+              {shopsLoading && shops.length === 0 ? (
+                <ShopCardSkeletonGrid count={6} />
+              ) : filteredShops.length === 0 ? (
                 <div className="dg-fade-up rounded-3xl border border-neutral-200 bg-neutral-50/80 py-14 text-center px-4 dark:border-white/10 dark:bg-[#161b19]">
                   <div className="dg-float mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-white text-orange-600 shadow-sm border border-neutral-100 dark:bg-zinc-900 dark:border-white/10 dark:text-orange-400">
                     <Search className="h-5 w-5" />
@@ -1609,6 +1620,8 @@ export const CustomerPortal: React.FC = () => {
               supportTickets={supportTickets}
               onSelectOrder={(id) => setActiveOrderId(id)}
             />
+          ) : ordersLoading && orders.length === 0 ? (
+            <OrderCardSkeletonList count={2} />
           ) : (
             <div className="dg-fade-up py-16 text-center">
               <div className="dg-float mx-auto mb-3 flex h-14 w-14 items-center justify-center rounded-2xl bg-orange-50 text-orange-600 dark:bg-orange-500/15 dark:text-orange-400">

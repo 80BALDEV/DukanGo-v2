@@ -1,6 +1,7 @@
 import React, { createContext, useContext, useEffect, useState } from 'react';
 import { Moon, Sun } from 'lucide-react';
 import { useLanguage } from '../i18n/LanguageContext';
+import { syncStatusBarTheme } from '../utils/statusBar';
 
 interface ThemeContextValue {
   isDark: boolean;
@@ -28,6 +29,7 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     } catch {
       // Ignore storage errors
     }
+    void syncStatusBarTheme(isDark);
   }, [isDark]);
 
   const toggleTheme = () => setIsDark((prev) => !prev);

@@ -20,6 +20,7 @@ import {
   ServiceCityDoc,
   ShopDoc,
 } from '../../types/firebase';
+import { Skeleton } from '../Skeleton';
 import {
   adminFetchAndSaveCityBoundary,
   adminUpdateShopPromotion,
@@ -467,9 +468,9 @@ export const AdminLocationsView: React.FC<AdminLocationsViewProps> = ({
 
       {/* Expandable State List */}
       {dataSyncing && stateGroups.length === 0 ? (
-        <div className="space-y-3">
+        <div className="space-y-3" role="status" aria-label="Loading locations">
           {[1, 2, 3].map((i) => (
-            <div key={i} className="dg-admin-surface h-20 rounded-2xl animate-pulse" />
+            <Skeleton key={i} className="h-20 w-full rounded-2xl" />
           ))}
         </div>
       ) : filteredGroups.length === 0 ? (

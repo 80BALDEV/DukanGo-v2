@@ -6,6 +6,7 @@ import {
   BarChart3,
   Bell,
   Bike,
+  Bug,
   CalendarDays,
   Check,
   CheckCircle2,
@@ -31,6 +32,8 @@ import {
   Ticket,
   UserCircle2,
   Users,
+  Volume2,
+  VolumeX,
   Wallet,
   X,
 } from 'lucide-react';
@@ -56,6 +59,8 @@ import {
   subscribeAllCustomers,
   subscribeAllOrdersAdmin,
   subscribeAllProductsAdmin,
+  subscribeAllRefundInternalLogsAdmin,
+  subscribeAllRefundRequestsAdmin,
   subscribeAllReturnRequestsAdmin,
   subscribeAllReviewsAdmin,
   subscribeAllRiderKyc,
@@ -64,19 +69,33 @@ import {
   subscribeAllShops,
   subscribeAllSupportTicketsAdmin,
   subscribeAbandonedCartsAdmin,
+  subscribeFinanceLedgerAdmin,
+  subscribeProfitGuardConfig,
+  subscribeRateAuditLogs,
   subscribeRateCard,
   subscribeServiceCities,
   subscribeStaffMembers,
+  subscribeSystemErrorsAdmin,
+  resolveSystemErrorAdmin,
+  deleteSystemErrorAdmin,
+  subscribeWeeklyPayoutsAdmin,
+  DEFAULT_PROFIT_GUARD_CONFIG,
 } from '../firebase/firestoreService';
+import { playErrorAlertChime } from '../services/systemErrorLogger';
 import { MainShopCategory, RateCardConfig } from '../types/domain';
 import {
   AbandonedCartDoc,
   CashDepositDoc,
   CouponDoc,
   CustomerProfileDoc,
+  FinanceLedgerDoc,
   OrderDoc,
   OrderReviewDoc,
   ProductDoc,
+  ProfitGuardConfigDoc,
+  RateAuditLogDoc,
+  RefundInternalLogDoc,
+  RefundRequestDoc,
   ReturnRequestDoc,
   RiderDoc,
   RiderKycDoc,
@@ -86,15 +105,20 @@ import {
   StaffMemberDoc,
   StaffRoleType,
   SupportTicketDoc,
+  SystemErrorDoc,
+  WeeklyPayoutDoc,
 } from '../types/firebase';
 import { formatINR, formatTime, sanitizeUrl } from '../utils/format';
 import { getDisplayIdCode, isValidIdCode } from '../utils/idCode';
+import { Skeleton, TableRowSkeletonList } from '../components/Skeleton';
 import { AdminApprovalsCenter } from '../components/admin/AdminApprovalsCenter';
 import { AdminAuthCard } from '../components/admin/AdminAuthCard';
 import { AdminCalendarView } from '../components/admin/AdminCalendarView';
 import { AdminCouponsManager } from '../components/admin/AdminCouponsManager';
 import { AdminCrmView } from '../components/admin/AdminCrmView';
 import { AdminCustomersPage } from '../components/admin/AdminCustomersPage';
+import { AdminErrorLogDrawer } from '../components/admin/AdminErrorLogDrawer';
+import { AdminFinanceView } from '../components/admin/AdminFinanceView';
 import { AdminLocationsView } from '../components/admin/AdminLocationsView';
 import { AdminNotificationsCard } from '../components/admin/AdminNotificationsCard';
 import { AdminOrdersKanban } from '../components/admin/AdminOrdersKanban';
@@ -189,6 +213,7 @@ const GENERAL_ITEMS: {
   icon: React.ComponentType<{ className?: string }>;
 }[] = [
   { id: 'kyc', label: 'KYC Queue', shortLabel: 'KYC', icon: ShieldCheck },
+  { id: 'finance', label: 'Finance & Settlements', shortLabel: 'Finance', icon: Wallet },
   { id: 'payouts', label: 'Payouts', shortLabel: 'Pay', icon: Wallet },
   { id: 'support', label: 'Support Tickets', shortLabel: 'Help', icon: LifeBuoy },
   { id: 'reports', label: 'Reports & Staff', shortLabel: 'Reports', icon: FileSpreadsheet },
@@ -295,11 +320,40 @@ export const AdminPortal: React.FC = () => {
 
   const [rateCard, setRateCard] = useState<RateCardConfig>(DEFAULT_MASTER_RATE_CARD);
   const [cashDeposits, setCashDeposits] = useState<CashDepositDoc[]>([]);
+  const [refundRequests, setRefundRequests] = useState<RefundRequestDoc[]>([]);
+  const [refundInternalLogs, setRefundInternalLogs] = useState<Record<string, RefundInternalLogDoc>>({});
+  const [financeLedger, setFinanceLedger] = useState<FinanceLedgerDoc[]>([]);
+  const [weeklyPayouts, setWeeklyPayouts] = useState<WeeklyPayoutDoc[]>([]);
+  const [profitGuardConfig, setProfitGuardConfig] = useState<ProfitGuardConfigDoc>({
+    ...DEFAULT_PROFIT_GUARD_CONFIG,
+  });
+  const [rateAuditLogs, setRateAuditLogs] = useState<RateAuditLogDoc[]>([]);
   const [supportTickets, setSupportTickets] = useState<SupportTicketDoc[]>([]);
+  const [systemErrors, setSystemErrors] = useState<SystemErrorDoc[]>([]);
+  const [errorDrawerOpen, setErrorDrawerOpen] = useState(false);
+  const [errorChimeEnabled, setErrorChimeEnabled] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem('dukango_error_chime_enabled');
+      return saved === null ? true : saved === '1';
+    } catch {
+      return true;
+    }
+  });
+  const errorChimeRef = useRef(errorChimeEnabled);
+  const seenOpenErrorIdsRef = useRef<Set<string> | null>(null);
   const [coupons, setCoupons] = useState<CouponDoc[]>([]);
   const [serviceCities, setServiceCities] = useState<ServiceCityDoc[]>([]);
   const [reviewingDepositId, setReviewingDepositId] = useState<string | null>(null);
   const [kycShopCategoryDrafts, setKycShopCategoryDrafts] = useState<Record<string, MainShopCategory>>({});
+
+  useEffect(() => {
+    errorChimeRef.current = errorChimeEnabled;
+    try {
+      localStorage.setItem('dukango_error_chime_enabled', errorChimeEnabled ? '1' : '0');
+    } catch {
+      // Ignore storage errors
+    }
+  }, [errorChimeEnabled]);
 
   const [loadedFlags, setLoadedFlags] = useState({
     orders: false,
@@ -412,6 +466,27 @@ export const AdminPortal: React.FC = () => {
     const u14 = subscribeAbandonedCartsAdmin(setAbandonedCarts);
     const u15 = subscribeAllReviewsAdmin(setReviews);
     const u16 = subscribeAllReturnRequestsAdmin(setReturnRequests);
+    const u17 = subscribeAllRefundRequestsAdmin(setRefundRequests);
+    const u18 = subscribeAllRefundInternalLogsAdmin(setRefundInternalLogs);
+    const u19 = subscribeFinanceLedgerAdmin(setFinanceLedger);
+    const u20 = subscribeWeeklyPayoutsAdmin(setWeeklyPayouts);
+    const u21 = subscribeProfitGuardConfig(setProfitGuardConfig);
+    const u22 = subscribeRateAuditLogs(setRateAuditLogs);
+    seenOpenErrorIdsRef.current = null;
+    const u23 = subscribeSystemErrorsAdmin((rows) => {
+      setSystemErrors(rows);
+      const openIds = rows.filter((r) => r.status === 'open').map((r) => r.id);
+      if (seenOpenErrorIdsRef.current === null) {
+        seenOpenErrorIdsRef.current = new Set(openIds);
+        return;
+      }
+      const prev = seenOpenErrorIdsRef.current;
+      const hasNewOpen = openIds.some((id) => !prev.has(id));
+      seenOpenErrorIdsRef.current = new Set(openIds);
+      if (hasNewOpen && errorChimeRef.current) {
+        playErrorAlertChime();
+      }
+    });
     return () => {
       u1();
       u2();
@@ -429,6 +504,13 @@ export const AdminPortal: React.FC = () => {
       u14();
       u15();
       u16();
+      u17();
+      u18();
+      u19();
+      u20();
+      u21();
+      u22();
+      u23();
     };
   }, [authReady, adminUid, isAdmin]);
 
@@ -672,6 +754,7 @@ export const AdminPortal: React.FC = () => {
   }, [debouncedSearchQuery, orders, shops, riders, customers]);
 
   const pendingDepositsCount = cashDeposits.filter((d) => d.status === 'PENDING').length;
+  const pendingRefundsCount = refundRequests.filter((r) => r.publicStatus === 'pending').length;
 
   const matchedStaffRole = useMemo<StaffRoleType | null>(() => {
     const email = (user?.email || '').trim().toLowerCase();
@@ -691,7 +774,7 @@ export const AdminPortal: React.FC = () => {
       metrics.pendingShops +
       (hideSensitiveFinance
         ? 0
-        : pendingDepositsCount + metrics.unpaidShopCount + metrics.unpaidRiderCount);
+        : pendingDepositsCount + pendingRefundsCount + metrics.unpaidShopCount + metrics.unpaidRiderCount);
   const supportBadge = showDataSkeleton ? 0 : metrics.openTickets;
 
   // Silent visual bell sway when new Approval or Support Ticket arrives (NO audio alerts).
@@ -708,7 +791,10 @@ export const AdminPortal: React.FC = () => {
   }, [approvalsBadge, supportBadge, showDataSkeleton]);
 
   const visibleGeneralItems = useMemo(
-    () => (hideSensitiveFinance ? GENERAL_ITEMS.filter((i) => i.id !== 'payouts') : GENERAL_ITEMS),
+    () =>
+      hideSensitiveFinance
+        ? GENERAL_ITEMS.filter((i) => i.id !== 'payouts' && i.id !== 'finance')
+        : GENERAL_ITEMS,
     [hideSensitiveFinance]
   );
   const visibleTabletNavItems = useMemo(
@@ -1098,7 +1184,7 @@ export const AdminPortal: React.FC = () => {
           {/* ================================================================ */}
           <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
             {/* Top Utility Header */}
-            <header className="shrink-0 border-b border-slate-200/70 bg-white/90 px-4 sm:px-6 backdrop-blur-xl dark:border-white/10 dark:bg-[#090b10]/80 pt-safe z-30">
+            <header className="shrink-0 border-b border-slate-200/70 dg-admin-header-edge px-4 sm:px-6 backdrop-blur-xl dark:border-white/10 pt-safe z-30">
               <div className="mx-auto flex h-16 max-w-[1440px] items-center justify-between gap-2 sm:gap-3">
                 {/* Mobile / Tablet drawer trigger + brand */}
                 <div className="flex lg:hidden items-center gap-2 shrink-0">
@@ -1213,6 +1299,50 @@ export const AdminPortal: React.FC = () => {
                       {supportBadge}
                     </span>
                   </button>
+
+                  {/* System Error Alert Ring Toggle (System Errors ONLY — Approvals Bell remains silent) */}
+                  <button
+                    type="button"
+                    onClick={() => setErrorChimeEnabled((v) => !v)}
+                    aria-label={errorChimeEnabled ? 'Mute system error ring' : 'Enable system error ring'}
+                    title={errorChimeEnabled ? 'System error ring: ON' : 'System error ring: OFF'}
+                    className={`hidden sm:flex h-9 w-9 items-center justify-center rounded-full border transition cursor-pointer ${
+                      errorChimeEnabled
+                        ? 'border-orange-300/60 bg-orange-50/90 text-[#ff5a36] dark:border-[#ff5a36]/40 dark:bg-[#ff5a36]/15 dark:text-[#ff9c82]'
+                        : 'border-slate-200 bg-white text-slate-500 dark:border-white/10 dark:bg-white/5 dark:text-slate-400'
+                    }`}
+                  >
+                    {errorChimeEnabled ? <Volume2 className="h-4 w-4" /> : <VolumeX className="h-4 w-4" />}
+                  </button>
+
+                  {/* System Health / Bug Log Drawer Trigger */}
+                  {(() => {
+                    const openErrCount = systemErrors.filter((e) => e.status === 'open').length;
+                    return (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setErrorDrawerOpen(true);
+                          setNotifOpen(false);
+                          setProfileOpen(false);
+                        }}
+                        aria-label="System Error Log"
+                        title="System Health & Live Error Log"
+                        className={`relative flex h-9 w-9 items-center justify-center rounded-full border transition cursor-pointer ${
+                          openErrCount > 0
+                            ? 'border-rose-300/80 bg-rose-50 text-rose-600 dark:border-rose-500/40 dark:bg-rose-500/15 dark:text-rose-400'
+                            : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50 dark:border-white/10 dark:bg-white/5 dark:text-slate-300'
+                        }`}
+                      >
+                        <Bug className="h-4 w-4" />
+                        {openErrCount > 0 && (
+                          <span className="absolute -top-0.5 -right-0.5 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-rose-500 px-1 text-[9px] font-bold text-white tabular-nums">
+                            {openErrCount > 9 ? '9+' : openErrCount}
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })()}
 
                   {/* Notifications (Silent Visual Bell Sway — NO Audio!) */}
                   <div ref={notifRef} className="relative">
@@ -1493,9 +1623,20 @@ export const AdminPortal: React.FC = () => {
                       {/* Title & Actions Row */}
                       <div className="flex flex-wrap items-center justify-between gap-3">
                         <div>
-                          <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-slate-900 dark:text-white">
-                            Dashboard
-                          </h1>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-slate-900 dark:text-white">
+                              Dashboard
+                            </h1>
+                            {!hideSensitiveFinance && profitGuardConfig.mode === 'safe_bounds' && (
+                              <button
+                                type="button"
+                                onClick={() => setTab('finance')}
+                                className="inline-flex items-center gap-1 rounded-full border border-amber-400/40 bg-amber-500/15 px-2.5 py-0.5 text-[11px] font-bold text-amber-300 cursor-pointer"
+                              >
+                                <ShieldAlert className="h-3 w-3" /> Profit-Guard Active
+                              </button>
+                            )}
+                          </div>
                           <p className="mt-0.5 text-sm text-slate-500 dark:text-slate-400">
                             Monitor live Rewari orders, riders, shops &amp; KYC at a glance.
                           </p>
@@ -1541,8 +1682,8 @@ export const AdminPortal: React.FC = () => {
                           </div>
                           {showDataSkeleton ? (
                             <div className="mt-4 space-y-2.5">
-                              <div className="h-9 w-24 animate-pulse rounded-xl bg-white/25" />
-                              <div className="h-3.5 w-32 animate-pulse rounded-md bg-white/20" />
+                              <Skeleton variant="hero" className="h-9 w-24 rounded-xl" />
+                              <Skeleton variant="hero" className="h-3.5 w-32 rounded-md" />
                             </div>
                           ) : (
                             <>
@@ -1571,8 +1712,8 @@ export const AdminPortal: React.FC = () => {
                           </div>
                           {showDataSkeleton ? (
                             <div className="mt-4 space-y-2.5">
-                              <div className="h-9 w-16 animate-pulse rounded-xl bg-slate-200/80 dark:bg-white/10" />
-                              <div className="h-3.5 w-28 animate-pulse rounded-md bg-slate-200/70 dark:bg-white/10" />
+                              <Skeleton className="h-9 w-16 rounded-xl" />
+                              <Skeleton className="h-3.5 w-28 rounded-md" />
                             </div>
                           ) : (
                             <>
@@ -1601,8 +1742,8 @@ export const AdminPortal: React.FC = () => {
                           </div>
                           {showDataSkeleton ? (
                             <div className="mt-4 space-y-2.5">
-                              <div className="h-9 w-16 animate-pulse rounded-xl bg-slate-200/80 dark:bg-white/10" />
-                              <div className="h-3.5 w-28 animate-pulse rounded-md bg-slate-200/70 dark:bg-white/10" />
+                              <Skeleton className="h-9 w-16 rounded-xl" />
+                              <Skeleton className="h-3.5 w-28 rounded-md" />
                             </div>
                           ) : (
                             <>
@@ -1631,8 +1772,8 @@ export const AdminPortal: React.FC = () => {
                           </div>
                           {showDataSkeleton ? (
                             <div className="mt-4 space-y-2.5">
-                              <div className="h-9 w-16 animate-pulse rounded-xl bg-slate-200/80 dark:bg-white/10" />
-                              <div className="h-3.5 w-28 animate-pulse rounded-md bg-slate-200/70 dark:bg-white/10" />
+                              <Skeleton className="h-9 w-16 rounded-xl" />
+                              <Skeleton className="h-3.5 w-28 rounded-md" />
                             </div>
                           ) : (
                             <>
@@ -1652,13 +1793,13 @@ export const AdminPortal: React.FC = () => {
                         <div className="lg:col-span-5">
                           {showDataSkeleton ? (
                             <div className="dg-admin-surface rounded-3xl p-5 h-full min-h-[220px] flex flex-col justify-between gap-4">
-                              <div className="h-4 w-32 animate-pulse rounded-md bg-slate-200/80 dark:bg-white/10" />
+                              <Skeleton className="h-4 w-32 rounded-md" />
                               <div className="flex items-end gap-2.5 h-32 pt-2">
                                 {[55, 80, 45, 90, 65, 50, 75].map((h, i) => (
-                                  <div
+                                  <Skeleton
                                     key={i}
                                     style={{ height: `${h}%` }}
-                                    className="flex-1 animate-pulse rounded-t-xl bg-slate-200/75 dark:bg-white/10"
+                                    className="flex-1 rounded-t-xl"
                                   />
                                 ))}
                               </div>
@@ -1676,8 +1817,8 @@ export const AdminPortal: React.FC = () => {
                             </h3>
                             {showDataSkeleton ? (
                               <div className="mt-4 space-y-2.5">
-                                <div className="h-5 w-4/5 animate-pulse rounded-md bg-slate-200/80 dark:bg-white/10" />
-                                <div className="h-3.5 w-3/5 animate-pulse rounded-md bg-slate-200/60 dark:bg-white/10" />
+                                <Skeleton className="h-5 w-4/5 rounded-md" />
+                                <Skeleton className="h-3.5 w-3/5 rounded-md" />
                               </div>
                             ) : pendingRidersList[0] ? (
                               <div className="mt-4 space-y-2">
@@ -1750,10 +1891,10 @@ export const AdminPortal: React.FC = () => {
                             <div className="space-y-3 flex-1 py-1">
                               {[0, 1, 2, 3].map((i) => (
                                 <div key={i} className="flex items-center gap-2.5 p-1.5">
-                                  <div className="h-8 w-8 shrink-0 animate-pulse rounded-lg bg-slate-200/80 dark:bg-white/10" />
+                                  <Skeleton className="h-8 w-8 shrink-0 rounded-lg" />
                                   <div className="min-w-0 flex-1 space-y-1.5">
-                                    <div className="h-3 w-3/4 animate-pulse rounded-md bg-slate-200/80 dark:bg-white/10" />
-                                    <div className="h-2.5 w-1/2 animate-pulse rounded-md bg-slate-200/60 dark:bg-white/10" />
+                                    <Skeleton className="h-3 w-3/4 rounded-md" />
+                                    <Skeleton className="h-2.5 w-1/2 rounded-md" />
                                   </div>
                                 </div>
                               ))}
@@ -1838,12 +1979,12 @@ export const AdminPortal: React.FC = () => {
                             <div className="divide-y divide-slate-100 dark:divide-white/5 flex-1">
                               {[0, 1, 2, 3].map((i) => (
                                 <div key={i} className="flex items-center gap-3 py-2.5 px-1.5">
-                                  <div className="h-9 w-9 shrink-0 animate-pulse rounded-full bg-slate-200/80 dark:bg-white/10" />
+                                  <Skeleton className="h-9 w-9 shrink-0 rounded-full" />
                                   <div className="min-w-0 flex-1 space-y-1.5">
-                                    <div className="h-3.5 w-2/5 animate-pulse rounded-md bg-slate-200/80 dark:bg-white/10" />
-                                    <div className="h-2.5 w-3/5 animate-pulse rounded-md bg-slate-200/60 dark:bg-white/10" />
+                                    <Skeleton className="h-3.5 w-2/5 rounded-md" />
+                                    <Skeleton className="h-2.5 w-3/5 rounded-md" />
                                   </div>
-                                  <div className="h-5 w-14 animate-pulse rounded-full bg-slate-200/70 dark:bg-white/10" />
+                                  <Skeleton className="h-5 w-14 rounded-full" />
                                 </div>
                               ))}
                             </div>
@@ -1905,8 +2046,8 @@ export const AdminPortal: React.FC = () => {
                         <div className="lg:col-span-4">
                           {showDataSkeleton ? (
                             <div className="dg-admin-surface rounded-3xl p-5 h-full min-h-[220px] flex flex-col items-center justify-center gap-4">
-                              <div className="h-24 w-44 animate-pulse rounded-t-full bg-slate-200/75 dark:bg-white/10" />
-                              <div className="h-3.5 w-36 animate-pulse rounded-md bg-slate-200/60 dark:bg-white/10" />
+                              <Skeleton className="h-24 w-44 rounded-t-full" />
+                              <Skeleton className="h-3.5 w-36 rounded-md" />
                             </div>
                           ) : (
                             <FulfillmentGauge
@@ -2049,10 +2190,26 @@ export const AdminPortal: React.FC = () => {
                       shops={shops}
                       orders={orders}
                       cashDeposits={cashDeposits}
+                      refundRequests={refundRequests}
+                      refundInternalLogs={refundInternalLogs}
                       riderKycMap={riderKycMap}
                       shopKycMap={shopKycMap}
                       hideSensitiveFinance={hideSensitiveFinance}
                       onOpenProfile={openProfile}
+                    />
+                  )}
+
+                  {/* ---------------------- 2c. FINANCE & SETTLEMENTS ---------------------- */}
+                  {tab === 'finance' && !hideSensitiveFinance && (
+                    <AdminFinanceView
+                      key="tab-finance"
+                      orders={orders}
+                      shops={shops}
+                      refundRequests={refundRequests}
+                      financeLedger={financeLedger}
+                      weeklyPayouts={weeklyPayouts}
+                      profitGuardConfig={profitGuardConfig}
+                      rateAuditLogs={rateAuditLogs}
                     />
                   )}
 
@@ -2158,13 +2315,13 @@ export const AdminPortal: React.FC = () => {
                           {[0, 1].map((i) => (
                             <div key={i} className="dg-admin-surface rounded-3xl p-5 space-y-4">
                               <div className="space-y-2">
-                                <div className="h-3 w-24 animate-pulse rounded-md bg-slate-200/80 dark:bg-white/10" />
-                                <div className="h-5 w-48 animate-pulse rounded-md bg-slate-200/80 dark:bg-white/10" />
-                                <div className="h-3 w-64 animate-pulse rounded-md bg-slate-200/60 dark:bg-white/10" />
+                                <Skeleton className="h-3 w-24 rounded-md" />
+                                <Skeleton className="h-5 w-48 rounded-md" />
+                                <Skeleton className="h-3 w-64 rounded-md" />
                               </div>
                               <div className="flex gap-2">
-                                <div className="h-10 flex-1 animate-pulse rounded-xl bg-slate-200/70 dark:bg-white/10" />
-                                <div className="h-10 flex-1 animate-pulse rounded-xl bg-slate-200/60 dark:bg-white/10" />
+                                <Skeleton className="h-10 flex-1 rounded-xl" />
+                                <Skeleton className="h-10 flex-1 rounded-xl" />
                               </div>
                             </div>
                           ))}
@@ -2411,16 +2568,8 @@ export const AdminPortal: React.FC = () => {
 
                       <div className="dg-admin-surface rounded-3xl overflow-hidden divide-y divide-slate-100 dark:divide-white/5">
                         {showDataSkeleton ? (
-                          <div className="divide-y divide-slate-100 dark:divide-white/5">
-                            {[0, 1, 2, 3].map((i) => (
-                              <div key={i} className="flex items-center justify-between gap-3 p-4 sm:p-5">
-                                <div className="space-y-2 flex-1">
-                                  <div className="h-4 w-40 animate-pulse rounded-md bg-slate-200/80 dark:bg-white/10" />
-                                  <div className="h-3 w-56 animate-pulse rounded-md bg-slate-200/60 dark:bg-white/10" />
-                                </div>
-                                <div className="h-9 w-24 animate-pulse rounded-xl bg-slate-200/70 dark:bg-white/10" />
-                              </div>
-                            ))}
+                          <div className="p-4 sm:p-5">
+                            <TableRowSkeletonList count={4} heightClass="h-14" />
                           </div>
                         ) : payoutSubTab === 'deposits' ? (
                           cashDeposits.length === 0 ? (
@@ -2607,6 +2756,7 @@ export const AdminPortal: React.FC = () => {
                         tickets={supportTickets}
                         adminUid={user?.uid}
                         adminName={adminDisplay}
+                        dataSyncing={showDataSkeleton}
                       />
                     </motion.div>
                   )}
@@ -3228,6 +3378,29 @@ export const AdminPortal: React.FC = () => {
               onClose={() => setLightbox(null)}
             />
           )}
+
+          <AdminErrorLogDrawer
+            open={errorDrawerOpen}
+            onClose={() => setErrorDrawerOpen(false)}
+            errors={systemErrors}
+            chimeEnabled={errorChimeEnabled}
+            onToggleChime={() => setErrorChimeEnabled((v) => !v)}
+            onResolve={async (id, nextStatus) => {
+              await resolveSystemErrorAdmin(
+                id,
+                user?.email || user?.displayName || 'Admin',
+                nextStatus
+              );
+              notify(
+                nextStatus === 'resolved' ? 'Error marked as resolved' : 'Error reopened',
+                'success'
+              );
+            }}
+            onDelete={async (id) => {
+              await deleteSystemErrorAdmin(id);
+              notify('Error log deleted', 'info');
+            }}
+          />
         </div>
       </div>
     </MotionConfig>

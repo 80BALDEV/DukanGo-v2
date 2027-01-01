@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   ClipboardList,
   Clock,
+  CreditCard,
   IdCard,
   KeyRound,
   LifeBuoy,
@@ -42,8 +43,10 @@ import {
   acceptOrderWithPrepTime,
   addProduct,
   getShopKyc,
+  recordShopSubscriptionPayment,
   rejectShopOrder,
   removeProduct,
+  saveShopPayoutBankDetails,
   submitShopRegistration,
   subscribeApprovedRiders,
   subscribeMyShop,
@@ -65,13 +68,20 @@ import { VariantProductEditor } from '../components/partner/VariantProductEditor
 import { ThemeToggleButton } from '../context/ThemeContext';
 import { DukanGoLogo } from '../components/DukanGoLogo';
 import { PortalSkeleton } from '../components/PortalSkeleton';
+import { OrderCardSkeletonList, ProductListSkeleton } from '../components/Skeleton';
 import { LocationPickerModal } from '../components/LocationPickerModal';
 import { PWAInstallButton } from '../components/PWAInstallButton';
-import { SimulatedQR } from '../components/SimulatedQR';
 import { useLanguage } from '../i18n/LanguageContext';
 import { LanguageSelector } from '../components/LanguageSelector';
 import { DigitalIdCardModal } from '../components/DigitalIdCardModal';
 import { HelpChatbotPanel } from '../components/support/HelpChatbotPanel';
+import { RefundRequestSection } from '../components/refunds/RefundRequestSection';
+import {
+  PayoutBankDraft,
+  ShopPayoutBankForm,
+  validatePayoutBankDraft,
+} from '../components/shopkeeper/ShopPayoutBankForm';
+import { initiateLockedPayment } from '../services/paymentGateway';
 import { getDisplayIdCode } from '../utils/idCode';
 import {
   DEFAULT_CITY,
@@ -139,6 +149,16 @@ export const ShopkeeperPortal: React.FC = () => {
   const [drugLicensePhotoUrl, setDrugLicensePhotoUrl] = useState('');
   const [fssaiNumber, setFssaiNumber] = useState('');
   const [fssaiPhotoUrl, setFssaiPhotoUrl] = useState('');
+  const [payoutBankDraft, setPayoutBankDraft] = useState<PayoutBankDraft>({
+    accountHolderName: '',
+    bankName: '',
+    accountNumber: '',
+    confirmAccountNumber: '',
+    ifscCode: '',
+    upiId: '',
+  });
+  const [subscriptionAmount, setSubscriptionAmount] = useState('299');
+  const [payingSubscription, setPayingSubscription] = useState(false);
   const [submittingKyc, setSubmittingKyc] = useState(false);
   const [locating, setLocating] = useState(false);
   const [editingRejected, setEditingRejected] = useState(false);
@@ -152,7 +172,9 @@ export const ShopkeeperPortal: React.FC = () => {
 
   // Operational data
   const [orders, setOrders] = useState<OrderDoc[]>([]);
+  const [ordersLoading, setOrdersLoading] = useState(true);
   const [products, setProducts] = useState<ProductDoc[]>([]);
+  const [productsLoading, setProductsLoading] = useState(true);
   const [approvedRiders, setApprovedRiders] = useState<RiderDoc[]>([]);
   const [serviceCities, setServiceCities] = useState<ServiceCityDoc[]>([]);
   const [tab, setTab] = useState<ShopTab>('incoming');
@@ -310,6 +332,8 @@ export const ShopkeeperPortal: React.FC = () => {
     ordersInitRef.current = false;
     prevPlacedIdsRef.current = new Set();
 
+    setOrdersLoading(true);
+    setProductsLoading(true);
     const u1 = subscribeShopOrders(authUid, (nextOrders) => {
       const prevSet = prevPlacedIdsRef.current;
       const initialized = ordersInitRef.current;
@@ -328,8 +352,12 @@ export const ShopkeeperPortal: React.FC = () => {
       prevPlacedIdsRef.current = nextPlaced;
       ordersInitRef.current = true;
       setOrders(nextOrders);
+      setOrdersLoading(false);
     });
-    const u2 = subscribeShopProducts(authUid, setProducts);
+    const u2 = subscribeShopProducts(authUid, (list) => {
+      setProducts(list);
+      setProductsLoading(false);
+    });
     const u3 = subscribeApprovedRiders(setApprovedRiders);
     const u4 = subscribeServiceCities(setServiceCities);
     return () => {
@@ -449,6 +477,11 @@ export const ShopkeeperPortal: React.FC = () => {
       notify('Bakery / Sweets & Food shops must provide FSSAI License number and photo.', 'error');
       return;
     }
+    const bankValidationError = validatePayoutBankDraft(payoutBankDraft);
+    if (bankValidationError) {
+      notify(bankValidationError, 'error');
+      return;
+    }
 
     setSubmittingKyc(true);
     try {
@@ -492,6 +525,13 @@ export const ShopkeeperPortal: React.FC = () => {
         },
         isResubmit
       );
+      await saveShopPayoutBankDetails(user.uid, {
+        accountHolderName: payoutBankDraft.accountHolderName,
+        bankName: payoutBankDraft.bankName,
+        accountNumber: payoutBankDraft.accountNumber,
+        ifscCode: payoutBankDraft.ifscCode,
+        upiId: payoutBankDraft.upiId || upiId,
+      });
       const savedKyc = await getShopKyc(user.uid);
       if (savedKyc) setKyc(savedKyc);
       setEditingRejected(false);
@@ -899,20 +939,8 @@ export const ShopkeeperPortal: React.FC = () => {
                 className="mt-1 min-h-[44px] w-full rounded-xl border border-neutral-300 dark:border-white/15 bg-white dark:bg-[#0f1412] text-neutral-950 dark:text-zinc-100 px-3.5 font-mono text-sm focus:border-neutral-950 dark:focus:border-orange-500 focus:outline-none"
               />
               <span className="mt-1 block text-[11px] text-neutral-500 dark:text-zinc-400">
-                Jab customer Pickup OTP verify karega, uske phone par exact order bill ka UPI QR isi ID ke liye banega (e.g. ₹100 ke order par sirf ₹100 pay ho sakega).
+                Payout UPI ID reference only. All customer online payments go strictly through DukanGo amount-locked Razorpay Checkout.
               </span>
-              {upiId.includes('@') && upiId.length >= 5 && (
-                <div className="mt-3 flex flex-col items-center rounded-2xl border border-emerald-200 dark:border-emerald-800 bg-emerald-50/70 dark:bg-emerald-950/35 p-4 text-center">
-                  <p className="mb-2 text-xs font-bold text-emerald-800 dark:text-emerald-200">
-                    Live Merchant QR Preview (Test ₹100 locked amount)
-                  </p>
-                  <SimulatedQR
-                    value={`upi://pay?pa=${encodeURIComponent(upiId)}&pn=${encodeURIComponent(shopName || 'DukanGo Shop')}&am=100.00&cu=INR&tn=TEST`}
-                    size={136}
-                    label={upiId}
-                  />
-                </div>
-              )}
             </label>
             <div className="sm:col-span-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
               <button
@@ -1181,6 +1209,12 @@ export const ShopkeeperPortal: React.FC = () => {
             )}
           </div>
 
+          <ShopPayoutBankForm
+            shopId={user.uid}
+            draft={payoutBankDraft}
+            onDraftChange={setPayoutBankDraft}
+          />
+
           <div className="flex flex-wrap gap-3">
             {editingRejected && (
               <button
@@ -1352,7 +1386,7 @@ export const ShopkeeperPortal: React.FC = () => {
   return (
     <div className="h-[100dvh] w-full flex flex-col overflow-hidden bg-white dark:bg-[#0d1110] text-neutral-950 dark:text-zinc-100">
       {/* Standalone Shopkeeper Header — NO links to Customer/Rider/Admin */}
-      <header className="shrink-0 z-30 border-b border-neutral-200/80 dark:border-white/10 dg-glass-strong pt-safe pl-safe pr-safe">
+      <header className="shrink-0 z-30 border-b border-neutral-200/80 dark:border-white/10 dg-header-edge pt-safe pl-safe pr-safe">
         <div className="mx-auto flex h-14 max-w-6xl items-center justify-between gap-2 px-3 sm:px-6">
           <div className="flex items-center gap-2 min-w-0">
             <DukanGoLogo size="xs" showWordmark wordmarkSuffix="Partner" />
@@ -1531,7 +1565,9 @@ export const ShopkeeperPortal: React.FC = () => {
             <h1 className="text-2xl font-extrabold tracking-tight text-neutral-950 dark:text-zinc-100">
               {t('partner.incomingOrders')}
             </h1>
-            {incomingOrders.length === 0 ? (
+            {ordersLoading && orders.length === 0 ? (
+              <OrderCardSkeletonList count={4} />
+            ) : incomingOrders.length === 0 ? (
               <div className="rounded-3xl border border-neutral-200 dark:border-white/10 bg-neutral-50 dark:bg-[#161b19] py-14 text-center px-4">
                 <Store className="mx-auto h-8 w-8 text-neutral-400 dark:text-zinc-500" />
                 <p className="mt-3 text-base font-bold text-neutral-900 dark:text-zinc-100">No incoming alerts yet</p>
@@ -1965,7 +2001,9 @@ export const ShopkeeperPortal: React.FC = () => {
               />
             )}
 
-            {products.length === 0 ? (
+            {productsLoading && products.length === 0 ? (
+              <ProductListSkeleton count={5} />
+            ) : products.length === 0 ? (
               <div className="rounded-3xl border border-neutral-200 dark:border-white/10 bg-neutral-50 dark:bg-[#161b19] py-14 text-center">
                 <p className="text-sm font-semibold text-neutral-700 dark:text-zinc-300">
                   No items added yet. Tap &quot;Add Product&quot; to publish your catalog with pack sizes &amp; variants live to customers.
@@ -2303,6 +2341,104 @@ export const ShopkeeperPortal: React.FC = () => {
                   </>
                 )}
               </div>
+              <ShopPayoutBankForm shopId={shop.id} readOnlyHeader />
+
+              <div className="rounded-2xl border border-orange-200 dark:border-orange-500/30 bg-orange-50/60 dark:bg-orange-500/10 p-4 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <CreditCard className="h-4 w-4 text-orange-600 dark:text-orange-400" />
+                    <h3 className="text-sm font-extrabold text-neutral-950 dark:text-zinc-100">
+                      Subscription / Platform Fee
+                    </h3>
+                  </div>
+                  <span className="text-[10px] font-bold uppercase text-orange-700 dark:text-orange-300">
+                    Razorpay Locked
+                  </span>
+                </div>
+                <p className="text-[11px] text-neutral-600 dark:text-zinc-300">
+                  Pay your shop subscription or platform fee securely via Razorpay Checkout.
+                </p>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="number"
+                    min={1}
+                    max={50000}
+                    value={subscriptionAmount}
+                    onChange={(e) => setSubscriptionAmount(e.target.value)}
+                    aria-label="Subscription Amount INR"
+                    className="min-h-[42px] w-28 rounded-xl border border-neutral-300 dark:border-white/15 bg-white dark:bg-[#0f1412] px-3 font-mono text-sm font-bold text-neutral-950 dark:text-zinc-100"
+                  />
+                  <button
+                    type="button"
+                    disabled={payingSubscription}
+                    onClick={() => {
+                      const amt = Math.max(0, Math.round(Number(subscriptionAmount) || 0));
+                      if (amt < 1) {
+                        notify('Enter a valid amount (minimum ₹1).', 'error');
+                        return;
+                      }
+                      void (async () => {
+                        setPayingSubscription(true);
+                        try {
+                          let authToken: string | undefined;
+                          try {
+                            authToken = await user.getIdToken();
+                          } catch {
+                            authToken = undefined;
+                          }
+                          const res = await initiateLockedPayment({
+                            purpose: 'shop_subscription',
+                            referenceId: shop.id,
+                            expectedAmountInr: amt,
+                            description: `Shop Subscription / Platform Fee — ${shop.name}`,
+                            receipt: `sub_${shop.id.slice(0, 8)}_${Date.now().toString(36)}`,
+                            prefill: {
+                              name: kyc?.ownerName || shop.name,
+                              contact: kyc?.phone || user.phoneNumber || undefined,
+                              email: kyc?.email || user.email || undefined,
+                            },
+                            notes: { portal: 'partner', shopId: shop.id },
+                            authToken,
+                          });
+                          if (res.status === 'success') {
+                            await recordShopSubscriptionPayment({
+                              shopId: shop.id,
+                              ownerUid: user.uid,
+                              shopName: shop.name,
+                              amount: amt,
+                              provider: res.provider,
+                              paymentId: res.paymentId,
+                              orderId: res.orderId,
+                              verified: res.verified,
+                            });
+                            notify(`Payment of ${formatINR(amt)} recorded (${res.paymentId})!`, 'success');
+                          } else if (res.status === 'failed') {
+                            notify(res.error || 'Payment failed.', 'error');
+                          } else {
+                            notify('Payment cancelled.', 'info');
+                          }
+                        } catch (err) {
+                          notify(err instanceof Error ? err.message : 'Payment error.', 'error');
+                        } finally {
+                          setPayingSubscription(false);
+                        }
+                      })();
+                    }}
+                    className="flex min-h-[42px] flex-1 items-center justify-center gap-1.5 rounded-xl bg-gradient-to-r from-[#ff7a3d] to-[#ff5a1f] px-4 text-xs font-bold text-white shadow-sm hover:brightness-105 disabled:opacity-60 cursor-pointer"
+                  >
+                    <CreditCard className="h-3.5 w-3.5" />
+                    <span>{payingSubscription ? 'Opening Razorpay...' : 'Pay via Razorpay'}</span>
+                  </button>
+                </div>
+              </div>
+
+              <RefundRequestSection
+                userId={user.uid}
+                userName={kyc?.ownerName || shop.name}
+                phone={kyc?.phone || user.phoneNumber || ''}
+                role="shopkeeper"
+              />
+
               <button
                 type="button"
                 onClick={() => setHelpOpen(true)}

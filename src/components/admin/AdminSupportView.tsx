@@ -18,11 +18,13 @@ import {
 import { SupportTicketStatus } from '../../types/domain';
 import { SupportTicketDoc, SupportTicketMessageDoc, SupportUserRole } from '../../types/firebase';
 import { formatTime } from '../../utils/format';
+import { ChatListSkeleton, Skeleton } from '../Skeleton';
 
 interface AdminSupportViewProps {
   tickets: SupportTicketDoc[];
   adminUid?: string;
   adminName?: string;
+  dataSyncing?: boolean;
 }
 
 const STATUS_OPTIONS: ('ALL' | SupportTicketStatus)[] = ['ALL', 'OPEN', 'IN_PROGRESS', 'RESOLVED'];
@@ -32,6 +34,7 @@ export const AdminSupportView: React.FC<AdminSupportViewProps> = ({
   tickets,
   adminUid = 'admin',
   adminName = 'DukanGo Admin',
+  dataSyncing = false,
 }) => {
   const { notify } = useToast();
   const [statusFilter, setStatusFilter] = useState<'ALL' | SupportTicketStatus>('ALL');
@@ -195,7 +198,20 @@ export const AdminSupportView: React.FC<AdminSupportViewProps> = ({
         })}
       </div>
 
-      {filtered.length === 0 ? (
+      {dataSyncing && tickets.length === 0 ? (
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+          <div className="lg:col-span-5">
+            <ChatListSkeleton count={5} />
+          </div>
+          <div className="lg:col-span-7 dg-admin-surface rounded-3xl p-5 space-y-4">
+            <Skeleton className="h-6 w-48 rounded-lg" />
+            <Skeleton className="h-16 w-3/4 rounded-2xl" />
+            <Skeleton className="ml-auto h-14 w-2/3 rounded-2xl" />
+            <Skeleton className="h-16 w-3/5 rounded-2xl" />
+            <Skeleton className="mt-8 h-12 w-full rounded-2xl" />
+          </div>
+        </div>
+      ) : filtered.length === 0 ? (
         <div className="dg-admin-surface rounded-3xl py-16 text-center px-4">
           <LifeBuoy className="mx-auto h-9 w-9 text-slate-400" />
           <p className="mt-3 text-base font-bold text-slate-900 dark:text-white">

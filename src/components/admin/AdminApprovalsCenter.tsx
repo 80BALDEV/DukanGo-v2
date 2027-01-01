@@ -11,15 +11,21 @@ import {
 } from 'lucide-react';
 import { useToast } from '../../context/ToastContext';
 import {
+  markManualRefundSent,
   markOrdersRiderPayoutPaid,
   markOrdersShopPayoutPaid,
+  markRefundBankCreditReceived,
+  rejectRefundRequest,
   reviewCashDeposit,
   setRiderApprovalStatus,
   setShopApprovalStatus,
 } from '../../firebase/firestoreService';
 import {
   CashDepositDoc,
+  ManualPayoutMode,
   OrderDoc,
+  RefundInternalLogDoc,
+  RefundRequestDoc,
   RiderDoc,
   RiderKycDoc,
   ShopDoc,
@@ -33,19 +39,23 @@ interface AdminApprovalsCenterProps {
   shops: ShopDoc[];
   orders: OrderDoc[];
   cashDeposits: CashDepositDoc[];
+  refundRequests?: RefundRequestDoc[];
+  refundInternalLogs?: Record<string, RefundInternalLogDoc>;
   riderKycMap: Record<string, RiderKycDoc>;
   shopKycMap: Record<string, ShopKycDoc>;
   hideSensitiveFinance?: boolean;
   onOpenProfile: (target: ProfileDrawerTarget) => void;
 }
 
-type ApprovalFilter = 'ALL' | 'RIDERS' | 'STORES' | 'DEPOSITS' | 'PAYOUTS';
+type ApprovalFilter = 'ALL' | 'RIDERS' | 'STORES' | 'DEPOSITS' | 'PAYOUTS' | 'REFUNDS';
 
 export const AdminApprovalsCenter: React.FC<AdminApprovalsCenterProps> = ({
   riders,
   shops,
   orders,
   cashDeposits,
+  refundRequests = [],
+  refundInternalLogs = {},
   riderKycMap,
   shopKycMap,
   hideSensitiveFinance = false,
@@ -54,6 +64,9 @@ export const AdminApprovalsCenter: React.FC<AdminApprovalsCenterProps> = ({
   const { notify } = useToast();
   const [filter, setFilter] = useState<ApprovalFilter>('ALL');
   const [busyKey, setBusyKey] = useState<string | null>(null);
+  const [refundModeMap, setRefundModeMap] = useState<Record<string, ManualPayoutMode>>({});
+  const [refundUtrMap, setRefundUtrMap] = useState<Record<string, string>>({});
+  const [refundNoteMap, setRefundNoteMap] = useState<Record<string, string>>({});
 
   const pendingRiders = useMemo(
     () => riders.filter((r) => r.approvalStatus === 'PENDING_KYC'),
@@ -99,13 +112,18 @@ export const AdminApprovalsCenter: React.FC<AdminApprovalsCenterProps> = ({
     return Array.from(map.values()).sort((a, b) => b.amount - a.amount);
   }, [orders]);
 
+  const pendingRefunds = useMemo(
+    () => refundRequests.filter((r) => r.publicStatus === 'pending'),
+    [refundRequests]
+  );
+
   const payoutsTotalCount = hideSensitiveFinance
     ? 0
     : shopPayoutGroups.length + riderPayoutGroups.length;
   const totalPending =
     pendingRiders.length +
     pendingShops.length +
-    (hideSensitiveFinance ? 0 : pendingDeposits.length) +
+    (hideSensitiveFinance ? 0 : pendingDeposits.length + pendingRefunds.length) +
     payoutsTotalCount;
 
   const runAction = async (key: string, fn: () => Promise<void>, successMsg: string) => {
@@ -128,6 +146,7 @@ export const AdminApprovalsCenter: React.FC<AdminApprovalsCenterProps> = ({
     ...(hideSensitiveFinance
       ? []
       : [
+          { id: 'REFUNDS' as ApprovalFilter, label: 'Refunds', count: pendingRefunds.length },
           { id: 'DEPOSITS' as ApprovalFilter, label: 'Cash Deposits', count: pendingDeposits.length },
           { id: 'PAYOUTS' as ApprovalFilter, label: 'Payouts', count: payoutsTotalCount },
         ]),
@@ -135,6 +154,7 @@ export const AdminApprovalsCenter: React.FC<AdminApprovalsCenterProps> = ({
 
   const showRiders = filter === 'ALL' || filter === 'RIDERS';
   const showStores = filter === 'ALL' || filter === 'STORES';
+  const showRefunds = !hideSensitiveFinance && (filter === 'ALL' || filter === 'REFUNDS');
   const showDeposits = !hideSensitiveFinance && (filter === 'ALL' || filter === 'DEPOSITS');
   const showPayouts = !hideSensitiveFinance && (filter === 'ALL' || filter === 'PAYOUTS');
 
@@ -457,6 +477,191 @@ export const AdminApprovalsCenter: React.FC<AdminApprovalsCenterProps> = ({
                   >
                     Mark Paid
                   </button>
+                </article>
+              );
+            })}
+          </div>
+        </section>
+      )}
+      {/* Pending Manual Refund Requests (Privacy-First Internal Desk) */}
+      {showRefunds && pendingRefunds.length > 0 && (
+        <section className="space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="inline-flex items-center gap-2 text-sm font-extrabold text-slate-900 dark:text-white">
+              <Banknote className="h-4 w-4 text-rose-400" /> Manual Refund Queue ({pendingRefunds.length})
+            </h2>
+            <span className="text-[11px] text-slate-400">
+              ONLY Customer Refunds are manual (IMPS/NEFT/UPI). Zero automatic gateway refund APIs are called.
+            </span>
+          </div>
+          <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
+            {pendingRefunds.map((req) => {
+              const internal = refundInternalLogs[req.requestId];
+              const isBusy = busyKey === `ref-${req.requestId}`;
+              const mode = refundModeMap[req.requestId] || 'IMPS';
+              const utr = refundUtrMap[req.requestId] || '';
+              const note = refundNoteMap[req.requestId] || '';
+              const bankCredited = Boolean(internal?.bankCreditReceived);
+              const linkedOrder = orders.find((o) => o.id === req.orderId);
+              const gwPaymentId =
+                internal?.gatewayPaymentId || linkedOrder?.razorpay_payment_id || '';
+              return (
+                <article
+                  key={req.requestId}
+                  className="dg-admin-surface rounded-3xl p-4 space-y-3 border border-rose-500/20"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="text-[10px] font-bold uppercase tracking-wider text-rose-400">
+                        {req.role} · {req.orderNumber || req.orderId}
+                      </p>
+                      <p className="font-bold text-slate-900 dark:text-white truncate">
+                        {req.userName} {req.phone ? `· ${req.phone}` : ''}
+                      </p>
+                      <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                        <strong>{req.reason}</strong> — {req.description}
+                      </p>
+                    </div>
+                    <span className="font-mono text-lg font-extrabold text-rose-400 tabular-nums shrink-0">
+                      {formatINR(req.amount)}
+                    </span>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-bold">
+                    <span className="rounded-md bg-amber-500/15 px-2 py-0.5 text-amber-300">
+                      User Sees: PENDING
+                    </span>
+                    <span
+                      className={`rounded-md px-2 py-0.5 ${
+                        bankCredited
+                          ? 'bg-emerald-500/15 text-emerald-300'
+                          : 'bg-slate-500/20 text-slate-300'
+                      }`}
+                    >
+                      Bank Credit: {bankCredited ? 'RECEIVED ✓' : 'AWAITING'}
+                    </span>
+                    {gwPaymentId && (
+                      <span className="rounded-md bg-white/5 px-2 py-0.5 font-mono text-slate-300">
+                        PayID: {gwPaymentId}
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                    <select
+                      aria-label="Manual payout mode"
+                      value={mode}
+                      onChange={(e) =>
+                        setRefundModeMap((prev) => ({
+                          ...prev,
+                          [req.requestId]: e.target.value as ManualPayoutMode,
+                        }))
+                      }
+                      className="min-h-[36px] rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#0f1412] px-2.5 text-xs font-semibold text-slate-900 dark:text-white"
+                    >
+                      <option value="IMPS">IMPS</option>
+                      <option value="NEFT">NEFT</option>
+                      <option value="UPI">UPI</option>
+                      <option value="bank_transfer">Bank Transfer</option>
+                    </select>
+                    <input
+                      type="text"
+                      placeholder="UTR / Ref (Optional)"
+                      value={utr}
+                      onChange={(e) =>
+                        setRefundUtrMap((prev) => ({ ...prev, [req.requestId]: e.target.value }))
+                      }
+                      className="min-h-[36px] rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#0f1412] px-2.5 font-mono text-xs text-slate-900 dark:text-white sm:col-span-2"
+                    />
+                  </div>
+                  <input
+                    type="text"
+                    placeholder="Internal admin note (never visible to user)"
+                    value={note}
+                    onChange={(e) =>
+                      setRefundNoteMap((prev) => ({ ...prev, [req.requestId]: e.target.value }))
+                    }
+                    className="min-h-[36px] w-full rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#0f1412] px-3 text-xs text-slate-900 dark:text-white"
+                  />
+
+                  <div className="flex flex-wrap gap-2">
+                    {!bankCredited && (
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() =>
+                          void runAction(
+                            `ref-${req.requestId}`,
+                            () =>
+                              markRefundBankCreditReceived({
+                                requestId: req.requestId,
+                                gatewaySource: 'razorpay',
+                                gatewayPaymentId: gwPaymentId,
+                                adminInternalNote: note || 'Bank credit confirmed internally.',
+                              }),
+                            'Internal bank credit marked received. User still sees PENDING.'
+                          )
+                        }
+                        className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-xl border border-sky-400/40 bg-sky-500/15 px-3 text-[11px] font-bold text-sky-300 disabled:opacity-60 cursor-pointer"
+                      >
+                        Mark Bank Credit Received
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      disabled={isBusy || !bankCredited}
+                      title={
+                        !bankCredited
+                          ? 'Step 1 required: Mark Bank Credit Received first.'
+                          : 'Confirm manual IMPS/NEFT/UPI refund sent'
+                      }
+                      onClick={() =>
+                        void runAction(
+                          `ref-${req.requestId}`,
+                          () =>
+                            markManualRefundSent({
+                              request: req,
+                              gatewaySource: 'razorpay',
+                              gatewayPaymentId: gwPaymentId,
+                              mode,
+                              refUtr: utr,
+                              adminInternalNote: note,
+                            }),
+                          `Manual ${mode} refund completed for ${req.userName}.`
+                        )
+                      }
+                      className="dg-admin-btn-primary inline-flex min-h-[38px] flex-1 items-center justify-center gap-1.5 rounded-xl px-3 text-[11px] font-bold disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                    >
+                      <CheckCircle2 className="h-3.5 w-3.5" /> Mark Manual Refund Sent
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() =>
+                        void runAction(
+                          `ref-${req.requestId}`,
+                          () =>
+                            rejectRefundRequest({
+                              requestId: req.requestId,
+                              publicReason:
+                                'Your refund request could not be approved after review. Contact support for help.',
+                              adminInternalNote: note || 'Rejected by admin review',
+                              gatewaySource: 'razorpay',
+                              gatewayPaymentId: gwPaymentId,
+                            }),
+                          `Refund request ${req.requestId} rejected.`
+                        )
+                      }
+                      className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-xl border border-rose-300 dark:border-rose-500/30 bg-rose-50 dark:bg-rose-950/40 px-3 text-[11px] font-bold text-rose-700 dark:text-rose-300 disabled:opacity-60 cursor-pointer"
+                    >
+                      <XCircle className="h-3.5 w-3.5" /> Reject
+                    </button>
+                  </div>
+                  {!bankCredited && (
+                    <p className="text-[11px] text-amber-300/90">
+                      Step 1 required: mark bank credit received before sending manual refund.
+                    </p>
+                  )}
                 </article>
               );
             })}

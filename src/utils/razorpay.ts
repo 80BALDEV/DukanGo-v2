@@ -2,13 +2,25 @@
 // SECURITY: Only the public Razorpay Key ID is referenced in frontend code.
 // Never place, import, reference, or log the Razorpay Key Secret in client builds.
 
+import { reportSystemError } from '../services/systemErrorLogger';
+
 export const RAZORPAY_CHECKOUT_SCRIPT_URL = 'https://checkout.razorpay.com/v1/checkout.js';
 export const RAZORPAY_KEY_ID = (
   import.meta.env.VITE_RAZORPAY_KEY_ID || 'rzp_live_UJ9qeTCAVfhuos'
 ).trim();
 
-const ORDER_ENDPOINT = (import.meta.env.VITE_RAZORPAY_ORDER_ENDPOINT || '').trim();
-const VERIFY_ENDPOINT = (import.meta.env.VITE_RAZORPAY_VERIFY_ENDPOINT || '').trim();
+function cleanEndpointUrl(raw: string | undefined): string {
+  const s = (raw || '').trim();
+  if (!s) return '';
+  const mdIdx = s.indexOf('](');
+  if (mdIdx > 0) {
+    return s.slice(0, mdIdx).replace(/^\[/, '').trim();
+  }
+  return s;
+}
+
+const ORDER_ENDPOINT = cleanEndpointUrl(import.meta.env.VITE_RAZORPAY_ORDER_ENDPOINT);
+const VERIFY_ENDPOINT = cleanEndpointUrl(import.meta.env.VITE_RAZORPAY_VERIFY_ENDPOINT);
 
 export interface RazorpaySuccessResponse {
   razorpay_payment_id: string;
@@ -63,6 +75,7 @@ declare global {
 
 export interface OpenRazorpayParams {
   amountInr: number;
+  expectedAmountPaise?: number;
   description: string;
   receipt?: string;
   prefill?: {
@@ -79,6 +92,7 @@ export type RazorpayCheckoutResult =
       status: 'success';
       razorpay_payment_id: string;
       razorpay_order_id?: string;
+      amountPaise: number;
       verified: boolean;
     }
   | {
@@ -87,6 +101,7 @@ export type RazorpayCheckoutResult =
   | {
       status: 'failed';
       error: string;
+      amountMismatch?: boolean;
     };
 
 function normalizeContact(raw?: string | null): string | undefined {
@@ -187,8 +202,8 @@ async function createServerOrderId(params: {
   receipt?: string;
   notes?: Record<string, string>;
   authToken?: string;
-}): Promise<string | undefined> {
-  if (!isSafeHttpsEndpoint(ORDER_ENDPOINT)) return undefined;
+}): Promise<{ orderId?: string; lockedAmountPaise?: number }> {
+  if (!isSafeHttpsEndpoint(ORDER_ENDPOINT)) return {};
   try {
     const res = await fetch(ORDER_ENDPOINT, {
       method: 'POST',
@@ -203,12 +218,39 @@ async function createServerOrderId(params: {
         notes: params.notes,
       }),
     });
-    if (!res.ok) return undefined;
-    const data = (await res.json()) as { orderId?: string; id?: string; order_id?: string };
+    if (!res.ok) {
+      void reportSystemError({
+        errorMessage: `Razorpay order endpoint HTTP ${res.status}`,
+        stackSummary: `POST ${ORDER_ENDPOINT} amount=${params.amountPaise}`,
+        source: 'payment',
+      });
+      return {};
+    }
+    const data = (await res.json()) as {
+      orderId?: string;
+      id?: string;
+      order_id?: string;
+      amountPaise?: number;
+      amount?: number;
+    };
     const id = data.order_id || data.orderId || data.id;
-    return typeof id === 'string' && id.startsWith('order_') ? id : undefined;
-  } catch {
-    return undefined;
+    const lockedAmountPaise =
+      typeof data.amountPaise === 'number'
+        ? data.amountPaise
+        : typeof data.amount === 'number'
+          ? data.amount
+          : undefined;
+    return {
+      orderId: typeof id === 'string' && id.startsWith('order_') ? id : undefined,
+      lockedAmountPaise,
+    };
+  } catch (err) {
+    void reportSystemError({
+      errorMessage: `Razorpay order API failed: ${err instanceof Error ? err.message : String(err)}`,
+      stackSummary: `POST ${ORDER_ENDPOINT}`,
+      source: 'payment',
+    });
+    return {};
   }
 }
 
@@ -216,10 +258,11 @@ async function verifyPaymentOnServer(params: {
   razorpay_payment_id: string;
   razorpay_order_id?: string;
   razorpay_signature?: string;
+  expectedAmountPaise: number;
   authToken?: string;
-}): Promise<boolean> {
-  if (!isSafeHttpsEndpoint(VERIFY_ENDPOINT)) return false;
-  if (!params.razorpay_order_id || !params.razorpay_signature) return false;
+}): Promise<{ verified: boolean; amountMismatch?: boolean; capturedAmountPaise?: number }> {
+  if (!isSafeHttpsEndpoint(VERIFY_ENDPOINT)) return { verified: false };
+  if (!params.razorpay_order_id || !params.razorpay_signature) return { verified: false };
   try {
     const res = await fetch(VERIFY_ENDPOINT, {
       method: 'POST',
@@ -231,13 +274,39 @@ async function verifyPaymentOnServer(params: {
         razorpay_payment_id: params.razorpay_payment_id,
         razorpay_order_id: params.razorpay_order_id,
         razorpay_signature: params.razorpay_signature,
+        expectedAmountPaise: params.expectedAmountPaise,
       }),
     });
-    if (!res.ok) return false;
-    const data = (await res.json()) as { verified?: boolean; ok?: boolean };
-    return Boolean(data.verified || data.ok);
-  } catch {
-    return false;
+    const data = (await res.json().catch(() => ({}))) as {
+      verified?: boolean;
+      ok?: boolean;
+      amountMismatch?: boolean;
+      capturedAmountPaise?: number;
+    };
+    if (!res.ok) {
+      void reportSystemError({
+        errorMessage: `Razorpay verify endpoint HTTP ${res.status}`,
+        stackSummary: `POST ${VERIFY_ENDPOINT} payment=${params.razorpay_payment_id}`,
+        source: 'payment',
+      });
+      return {
+        verified: false,
+        amountMismatch: Boolean(data.amountMismatch),
+        capturedAmountPaise: data.capturedAmountPaise,
+      };
+    }
+    return {
+      verified: Boolean(data.verified || data.ok),
+      amountMismatch: Boolean(data.amountMismatch),
+      capturedAmountPaise: data.capturedAmountPaise,
+    };
+  } catch (err) {
+    void reportSystemError({
+      errorMessage: `Razorpay verify API failed: ${err instanceof Error ? err.message : String(err)}`,
+      stackSummary: `POST ${VERIFY_ENDPOINT} payment=${params.razorpay_payment_id}`,
+      source: 'payment',
+    });
+    return { verified: false };
   }
 }
 
@@ -248,24 +317,53 @@ export async function openRazorpayCheckout(
   if (!Number.isFinite(amountInr) || amountInr < 1) {
     return { status: 'failed', error: 'Amount must be at least ₹1.' };
   }
-  const amountPaise = Math.round(amountInr * 100);
+  const amountPaise =
+    typeof params.expectedAmountPaise === 'number' && params.expectedAmountPaise >= 100
+      ? Math.round(params.expectedAmountPaise)
+      : Math.round(amountInr * 100);
 
   let RazorpayCtor: RazorpayConstructor;
   try {
     RazorpayCtor = await ensureRazorpayLoaded();
   } catch (err) {
+    const message = err instanceof Error ? err.message : 'Unable to load Razorpay checkout.';
+    void reportSystemError({
+      errorMessage: `Razorpay SDK load failed: ${message}`,
+      source: 'payment',
+    });
     return {
       status: 'failed',
-      error: err instanceof Error ? err.message : 'Unable to load Razorpay checkout.',
+      error: message,
     };
   }
 
-  const serverOrderId = await createServerOrderId({
+  const serverOrder = await createServerOrderId({
     amountPaise,
     receipt: params.receipt,
     notes: params.notes,
     authToken: params.authToken,
   });
+
+  if (
+    typeof serverOrder.lockedAmountPaise === 'number' &&
+    serverOrder.lockedAmountPaise > 0 &&
+    serverOrder.lockedAmountPaise !== amountPaise
+  ) {
+    const mismatchMsg = `Locked amount mismatch detected (client ₹${(amountPaise / 100).toFixed(2)} vs server ₹${(serverOrder.lockedAmountPaise / 100).toFixed(2)}). Please refresh and retry.`;
+    void reportSystemError({
+      errorMessage: mismatchMsg,
+      stackSummary: `order_id=${serverOrder.orderId || 'none'}`,
+      source: 'payment',
+    });
+    return {
+      status: 'failed',
+      amountMismatch: true,
+      error: mismatchMsg,
+    };
+  }
+
+  const serverOrderId = serverOrder.orderId;
+  const lockedPaise = serverOrder.lockedAmountPaise || amountPaise;
 
   const contact = normalizeContact(params.prefill?.contact);
   const email = normalizeEmail(params.prefill?.email);
@@ -282,7 +380,7 @@ export async function openRazorpayCheckout(
     try {
       const options: RazorpayCheckoutOptions = {
         key: RAZORPAY_KEY_ID,
-        amount: amountPaise,
+        amount: lockedPaise,
         currency: 'INR',
         name: 'DukanGo',
         description: params.description.slice(0, 200),
@@ -313,13 +411,24 @@ export async function openRazorpayCheckout(
             razorpay_payment_id: paymentId,
             razorpay_order_id: orderId,
             razorpay_signature: signature,
+            expectedAmountPaise: lockedPaise,
             authToken: params.authToken,
-          }).then((verified) => {
+          }).then((verifyRes) => {
+            if (verifyRes.amountMismatch) {
+              done({
+                status: 'failed',
+                amountMismatch: true,
+                error:
+                  'Payment amount did not match the locked order amount. Flagged for admin review.',
+              });
+              return;
+            }
             done({
               status: 'success',
               razorpay_payment_id: paymentId,
               razorpay_order_id: orderId,
-              verified,
+              amountPaise: verifyRes.capturedAmountPaise || lockedPaise,
+              verified: verifyRes.verified,
             });
           });
         },
@@ -331,13 +440,23 @@ export async function openRazorpayCheckout(
           resp?.error?.description ||
           resp?.error?.reason ||
           'Payment failed. No amount was confirmed.';
+        void reportSystemError({
+          errorMessage: `Razorpay payment failed: ${message}`,
+          stackSummary: `code=${resp?.error?.code || 'unknown'} step=${resp?.error?.step || 'unknown'} source=${resp?.error?.source || 'unknown'}`,
+          source: 'payment',
+        });
         done({ status: 'failed', error: message });
       });
       instance.open();
     } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Could not open Razorpay checkout.';
+      void reportSystemError({
+        errorMessage: `Razorpay checkout open failed: ${msg}`,
+        source: 'payment',
+      });
       done({
         status: 'failed',
-        error: err instanceof Error ? err.message : 'Could not open Razorpay checkout.',
+        error: msg,
       });
     }
   });

@@ -15,6 +15,7 @@ export type AdminTab =
   | 'locations'
   | 'kyc'
   | 'payouts'
+  | 'finance'
   | 'support'
   | 'reports'
   | 'settings';

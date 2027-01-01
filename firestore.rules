@@ -44,6 +44,16 @@ service cloud.firestore {
       return resource.data.get('riderId', '') == request.auth.uid;
     }
 
+    function isShopkeeper(shopId) {
+      return isSignedIn() && request.auth.uid == shopId &&
+        exists(/databases/$(database)/documents/shops/$(shopId));
+    }
+
+    function isRider(riderId) {
+      return isSignedIn() && request.auth.uid == riderId &&
+        exists(/databases/$(database)/documents/riders/$(riderId));
+    }
+
     function isOptCustomerIdCode(d) {
       return !('idCode' in d) || (d.idCode is string && d.idCode.matches('^DG-C-[0-9]{4,10}$'));
     }
@@ -84,6 +94,17 @@ service cloud.firestore {
       return r.id == e.id && r.orderNumber == e.orderNumber && r.shopId == e.shopId &&
         r.shopOwnerUid == e.shopOwnerUid && r.customerId == e.customerId &&
         r.subtotal == e.subtotal && r.deliveryFee == e.deliveryFee && r.totalAmount == e.totalAmount &&
+        r.get('platformCommission', 0) == e.get('platformCommission', 0) &&
+        r.get('commissionRatePct', 0) == e.get('commissionRatePct', 0) &&
+        r.get('commissionCap', 0) == e.get('commissionCap', 0) &&
+        r.get('shopPayableAmount', 0) == e.get('shopPayableAmount', 0) &&
+        r.get('platformFee', 0) == e.get('platformFee', 0) &&
+        r.get('handlingFee', 0) == e.get('handlingFee', 0) &&
+        r.get('couponDiscount', 0) == e.get('couponDiscount', 0) &&
+        r.get('shopDiscount', 0) == e.get('shopDiscount', 0) &&
+        r.get('razorpay_payment_id', '') == e.get('razorpay_payment_id', '') &&
+        r.get('razorpay_order_id', '') == e.get('razorpay_order_id', '') &&
+        r.get('razorpay_verified', false) == e.get('razorpay_verified', false) &&
         r.paymentMode == e.paymentMode && r.paymentStatus == e.paymentStatus &&
         r.pickupOtp == e.pickupOtp && r.deliveryOtp == e.deliveryOtp &&
         r.createdAt == e.createdAt && r.updatedAt == request.time;
@@ -324,7 +345,11 @@ service cloud.firestore {
     match /coupons/{couponId} {
       allow get: if isSignedIn() && isValidId(couponId) && (isAdmin() || (resource != null && resource.data.active == true));
       allow list: if isSignedIn() && (isAdmin() || resource.data.active == true);
-      allow create, update: if isAdmin() && isValidId(couponId) && request.resource.data.updatedAt == request.time;
+      allow create, update: if isAdmin() && isValidId(couponId) &&
+        request.resource.data.discountValue is number && request.resource.data.discountValue >= 0 &&
+        request.resource.data.minOrder is number && request.resource.data.minOrder >= 0 &&
+        request.resource.data.maxDiscount is number && request.resource.data.maxDiscount >= 0 &&
+        request.resource.data.updatedAt == request.time;
       allow delete: if isAdmin();
     }
 
@@ -392,6 +417,33 @@ service cloud.firestore {
             request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'category', 'shopCategory', 'address', 'streetNumber', 'landmark', 'pincode', 'state', 'district', 'city', 'village', 'lat', 'lng', 'image', 'upiId', 'etaMinutes', 'approvalStatus', 'updatedAt']))
         );
       allow delete: if isAdmin();
+
+      match /payout_details/{detailId} {
+        allow get: if isSignedIn() && isValidId(shopId) && isValidId(detailId) && (
+          isAdmin() || shopId == request.auth.uid
+        );
+        allow list: if isAdmin() || (isSignedIn() && shopId == request.auth.uid);
+        allow create, update: if isVerified() && isValidId(shopId) && isValidId(detailId) && detailId == 'bank' && (
+          isAdmin() || (
+            isShopkeeper(shopId) &&
+            request.resource.data.shopId == shopId &&
+            request.resource.data.verificationStatus == 'pending_verification' &&
+            request.resource.data.accountHolderName is string &&
+            request.resource.data.accountHolderName.size() >= 2 &&
+            request.resource.data.accountHolderName.size() <= 120 &&
+            request.resource.data.bankName is string &&
+            request.resource.data.bankName.size() >= 2 &&
+            request.resource.data.bankName.size() <= 120 &&
+            request.resource.data.accountNumber is string &&
+            request.resource.data.accountNumber.matches('^[0-9]{9,18}$') &&
+            request.resource.data.ifscCode is string &&
+            request.resource.data.ifscCode.matches('^[A-Z]{4}0[A-Z0-9]{6}$') &&
+            (!('upiId' in request.resource.data) || (request.resource.data.upiId is string && request.resource.data.upiId.size() <= 100)) &&
+            request.resource.data.updatedAt == request.time
+          )
+        );
+        allow delete: if isAdmin();
+      }
     }
 
     match /shopKyc/{shopId} {
@@ -413,7 +465,9 @@ service cloud.firestore {
       allow list: if resource.data.inStock is bool;
       allow create: if isVerified() && isValidId(productId) &&
         request.resource.data.id == productId && request.resource.data.ownerUid == request.auth.uid &&
-        request.resource.data.price is number && request.resource.data.price > 0 &&
+        request.resource.data.name is string && request.resource.data.name.size() >= 1 && request.resource.data.name.size() <= 160 &&
+        request.resource.data.price is number && request.resource.data.price >= 1 && request.resource.data.price <= 500000 &&
+        (!('mrp' in request.resource.data) || (request.resource.data.mrp is number && request.resource.data.mrp >= 0 && request.resource.data.mrp <= 500000)) &&
         request.resource.data.createdAt == request.time && request.resource.data.updatedAt == request.time &&
         exists(/databases/$(database)/documents/shops/$(request.resource.data.shopId)) &&
         get(/databases/$(database)/documents/shops/$(request.resource.data.shopId)).data.ownerUid == request.auth.uid;
@@ -421,7 +475,8 @@ service cloud.firestore {
         request.resource.data.id == resource.data.id && request.resource.data.shopId == resource.data.shopId &&
         request.resource.data.ownerUid == resource.data.ownerUid && request.resource.data.updatedAt == request.time && (
           isAdmin() || (resource.data.ownerUid == request.auth.uid &&
-            request.resource.data.price is number && request.resource.data.price > 0 &&
+            request.resource.data.price is number && request.resource.data.price >= 1 && request.resource.data.price <= 500000 &&
+            (!('mrp' in request.resource.data) || (request.resource.data.mrp is number && request.resource.data.mrp >= 0 && request.resource.data.mrp <= 500000)) &&
             request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'description', 'price', 'mrp', 'unit', 'inStock', 'isPopular', 'veg', 'shopCategory', 'subCategory', 'childCategory', 'color', 'requiresRx', 'isEggless', 'imageUrl', 'variants', 'updatedAt']))
         );
       allow delete: if isVerified() && isValidId(productId) && (resource.data.ownerUid == request.auth.uid || isAdmin());
@@ -445,11 +500,13 @@ service cloud.firestore {
           (isAdmin() && isOptRiderIdCode(request.resource.data)) ||
           (request.auth.uid == riderId && resource.data.approvalStatus == 'APPROVED' &&
             request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'area', 'state', 'district', 'city', 'village', 'vehicle', 'photoUrl', 'isOnline', 'outOfZone', 'lat', 'lng', 'updatedAt'])) ||
-          (request.auth.uid == riderId && resource.data.approvalStatus == 'APPROVED' &&
+          (isRider(riderId) && resource.data.approvalStatus == 'APPROVED' &&
             request.resource.data.diff(resource.data).affectedKeys().hasOnly(['completedOrdersCount', 'pocketBalance', 'maxCashLimit', 'availableCashLimit', 'lastPocketOrderId', 'lastDepositWarning', 'isOnline', 'updatedAt']) &&
             ('lastPocketOrderId' in request.resource.data) &&
             request.resource.data.lastPocketOrderId != resource.data.get('lastPocketOrderId', '') &&
             request.resource.data.completedOrdersCount == resource.data.get('completedOrdersCount', 0) + 1 &&
+            request.resource.data.pocketBalance is number &&
+            request.resource.data.pocketBalance >= -1500 && request.resource.data.pocketBalance <= 100000 &&
             request.resource.data.maxCashLimit >= 0 && request.resource.data.maxCashLimit <= 1500 &&
             getAfter(/databases/$(database)/documents/orders/$(request.resource.data.lastPocketOrderId)).data.status == 'DELIVERED' &&
             getAfter(/databases/$(database)/documents/orders/$(request.resource.data.lastPocketOrderId)).data.riderId == request.auth.uid) ||
@@ -487,10 +544,27 @@ service cloud.firestore {
       allow create: if isVerified() && isValidId(orderId) &&
         request.resource.data.id == orderId && request.resource.data.customerId == request.auth.uid &&
         request.resource.data.status == 'PLACED' &&
-        ((request.resource.data.paymentMode in ['UPI', 'QR', 'RAZORPAY'] && request.resource.data.paymentStatus == 'PAID') ||
-         (request.resource.data.paymentMode == 'COD' && request.resource.data.paymentStatus == 'COD_PENDING' && request.resource.data.subtotal < 1500)) &&
-        request.resource.data.subtotal is number && request.resource.data.subtotal > 0 &&
-        request.resource.data.totalAmount is number && request.resource.data.totalAmount > 0 &&
+        ((request.resource.data.paymentMode in ['UPI', 'QR', 'RAZORPAY'] &&
+          request.resource.data.paymentStatus == 'PAID' &&
+          request.resource.data.razorpay_payment_id is string &&
+          request.resource.data.razorpay_payment_id.size() >= 6 &&
+          request.resource.data.razorpay_payment_id.size() <= 80 &&
+          (!('razorpay_verified' in request.resource.data) || request.resource.data.razorpay_verified == false)) ||
+         (request.resource.data.paymentMode == 'COD' &&
+          request.resource.data.paymentStatus == 'COD_PENDING' &&
+          request.resource.data.subtotal < 1500)) &&
+        request.resource.data.items is list &&
+        request.resource.data.items.size() >= 1 && request.resource.data.items.size() <= 100 &&
+        request.resource.data.subtotal is number && request.resource.data.subtotal >= 1 && request.resource.data.subtotal <= 500000 &&
+        request.resource.data.totalAmount is number && request.resource.data.totalAmount >= 1 && request.resource.data.totalAmount <= 500000 &&
+        request.resource.data.deliveryFee is number && request.resource.data.deliveryFee >= 0 && request.resource.data.deliveryFee <= 5000 &&
+        request.resource.data.get('platformFee', 0) >= 0 && request.resource.data.get('platformFee', 0) <= 500 &&
+        request.resource.data.get('handlingFee', 0) >= 0 && request.resource.data.get('handlingFee', 0) <= 500 &&
+        request.resource.data.get('couponDiscount', 0) >= 0 && request.resource.data.get('couponDiscount', 0) <= request.resource.data.subtotal &&
+        request.resource.data.get('shopDiscount', 0) >= 0 && request.resource.data.get('shopDiscount', 0) <= request.resource.data.subtotal &&
+        request.resource.data.get('riderEarning', 0) >= 0 && request.resource.data.get('riderEarning', 0) <= 5000 &&
+        request.resource.data.get('commissionRatePct', 0) >= 0 && request.resource.data.get('commissionRatePct', 0) <= 50 &&
+        request.resource.data.totalAmount >= (request.resource.data.subtotal - request.resource.data.get('couponDiscount', 0) - request.resource.data.get('shopDiscount', 0)) &&
         request.resource.data.pickupVerified == false && request.resource.data.deliveryVerified == false &&
         request.resource.data.createdAt == request.time && request.resource.data.updatedAt == request.time &&
         exists(/databases/$(database)/documents/shops/$(request.resource.data.shopId)) &&
@@ -502,6 +576,122 @@ service cloud.firestore {
         ))
       );
       allow delete: if isAdmin();
+    }
+
+    // ------------------------------------------------------------------
+    // 8. Privacy-First Manual Refunds & Admin-Only Finance / Profit-Guard
+    // ------------------------------------------------------------------
+    match /refund_requests/{requestId} {
+      allow get: if isSignedIn() && isValidId(requestId) && (
+        isAdmin() || (resource != null && resource.data.userId == request.auth.uid)
+      );
+      allow list: if isSignedIn() && (
+        isAdmin() || resource.data.userId == request.auth.uid
+      );
+      allow create: if isVerified() && isValidId(requestId) &&
+        request.resource.data.requestId == requestId &&
+        request.resource.data.userId == request.auth.uid &&
+        request.resource.data.publicStatus == 'pending' &&
+        request.resource.data.amount is number &&
+        request.resource.data.amount >= 1 &&
+        request.resource.data.amount <= 500000 &&
+        request.resource.data.role in ['customer', 'rider', 'shopkeeper'] &&
+        request.resource.data.keys().hasOnly([
+          'requestId', 'orderId', 'orderNumber', 'userId', 'userName', 'phone',
+          'role', 'amount', 'reason', 'description', 'evidenceUrls',
+          'publicStatus', 'publicNote', 'createdAt', 'updatedAt'
+        ]) &&
+        request.resource.data.createdAt == request.time &&
+        request.resource.data.updatedAt == request.time;
+      allow update: if isAdmin() && isValidId(requestId) &&
+        request.resource.data.userId == resource.data.userId &&
+        request.resource.data.publicStatus in ['pending', 'rejected', 'completed'] &&
+        request.resource.data.updatedAt == request.time;
+      allow delete: if isAdmin();
+    }
+
+    match /refund_internal_logs/{requestId} {
+      allow read, write: if isAdmin();
+    }
+
+    match /shop_subscriptions/{subId} {
+      allow get: if isSignedIn() && isValidId(subId) && (
+        isAdmin() || (resource != null && resource.data.ownerUid == request.auth.uid)
+      );
+      allow list: if isSignedIn() && (
+        isAdmin() || resource.data.ownerUid == request.auth.uid
+      );
+      allow create: if isVerified() && isValidId(subId) &&
+        request.resource.data.id == subId &&
+        request.resource.data.ownerUid == request.auth.uid &&
+        request.resource.data.shopId == request.auth.uid &&
+        request.resource.data.amount is number &&
+        request.resource.data.amount >= 1 &&
+        request.resource.data.provider in ['razorpay', 'cashfree'] &&
+        request.resource.data.paymentId is string &&
+        request.resource.data.paymentId.size() >= 6 &&
+        request.resource.data.createdAt == request.time;
+      allow update, delete: if isAdmin();
+    }
+
+    match /finance_ledger/{entryId} {
+      allow read, write: if isAdmin();
+    }
+
+    match /weekly_payouts/{payoutId} {
+      allow read, write: if isAdmin();
+    }
+
+    match /profit_guard_config/{configId} {
+      allow read, write: if isAdmin();
+    }
+
+    match /admin_settings/{docId} {
+      allow read, write: if isAdmin();
+    }
+
+    match /payout_ledgers/{entryId} {
+      allow read, write: if isAdmin();
+    }
+
+    match /rate_audit_logs/{logId} {
+      allow read, write: if isAdmin();
+    }
+
+    // ------------------------------------------------------------------
+    // 9. Real-Time System Error Monitoring (Admin-only read/update/delete)
+    // ------------------------------------------------------------------
+    match /system_errors/{errorId} {
+      allow read, update, delete: if isAdmin();
+      allow create: if isValidId(errorId) &&
+        request.resource.data.keys().hasOnly([
+          'appName', 'errorMessage', 'stackSummary', 'screenRoute',
+          'deviceInfo', 'viewportSize', 'userId', 'createdAt', 'status'
+        ]) &&
+        request.resource.data.appName in [
+          'dukango-customer', 'dukango-partner', 'dukango-rider', 'dukango-admin'
+        ] &&
+        request.resource.data.status == 'open' &&
+        request.resource.data.errorMessage is string &&
+        request.resource.data.errorMessage.size() <= 500 &&
+        (!('stackSummary' in request.resource.data) || (
+          request.resource.data.stackSummary is string &&
+          request.resource.data.stackSummary.size() <= 1500
+        )) &&
+        request.resource.data.screenRoute is string &&
+        request.resource.data.screenRoute.size() <= 200 &&
+        (!('deviceInfo' in request.resource.data) || (
+          request.resource.data.deviceInfo is string &&
+          request.resource.data.deviceInfo.size() <= 240
+        )) &&
+        (!('viewportSize' in request.resource.data) || (
+          request.resource.data.viewportSize is string &&
+          request.resource.data.viewportSize.size() <= 40
+        )) &&
+        request.resource.data.createdAt == request.time &&
+        (!('userId' in request.resource.data) ||
+          request.resource.data.userId == null ||
+          (request.auth != null && request.resource.data.userId == request.auth.uid));
     }
   }
 }

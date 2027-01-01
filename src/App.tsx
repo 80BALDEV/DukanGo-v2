@@ -8,6 +8,8 @@ import { PortalSkeleton } from './components/PortalSkeleton';
 import { ToastBar } from './components/ToastBar';
 import {
   HAS_FIXED_PORTAL,
+  IS_ADMIN_HOST,
+  IS_CUSTOMER_HOST,
   IS_PACKAGED_APK,
   resolveIsolatedPortal,
 } from './config/appRelease';
@@ -15,6 +17,7 @@ import { LanguageProvider } from './i18n/LanguageContext';
 import { ThemeProvider } from './context/ThemeContext';
 import { ToastProvider } from './context/ToastContext';
 import { AuthProvider } from './firebase/AuthContext';
+import { FourAppsShowcase } from './components/FourAppsShowcase';
 import {
   PoliciesPage,
   POLICY_META,
@@ -22,24 +25,65 @@ import {
   resolvePolicySlug,
 } from './pages/PoliciesPage';
 import { UserRole } from './types/domain';
+import {
+  installGlobalErrorListeners,
+  mapPortalToAppName,
+} from './services/systemErrorLogger';
 
-const FourAppsShowcase = React.lazy(() =>
-  import('./components/FourAppsShowcase').then((m) => ({ default: m.FourAppsShowcase }))
+function lazyWithRetry<T extends React.ComponentType<any>>(
+  factory: () => Promise<{ default: T }>,
+  key: string
+): React.LazyExoticComponent<T> {
+  return React.lazy(async () => {
+    const storageKey = `dg_lazy_retry_${key}`;
+    try {
+      const mod = await factory();
+      try {
+        window.sessionStorage.removeItem(storageKey);
+      } catch {
+        // Ignore storage restrictions
+      }
+      return mod;
+    } catch (err) {
+      let alreadyRetried = false;
+      try {
+        alreadyRetried = window.sessionStorage.getItem(storageKey) === '1';
+      } catch {
+        alreadyRetried = false;
+      }
+      if (!alreadyRetried) {
+        try {
+          window.sessionStorage.setItem(storageKey, '1');
+        } catch {
+          // Ignore storage restrictions
+        }
+        window.location.reload();
+        return new Promise<{ default: T }>(() => {});
+      }
+      throw err;
+    }
+  });
+}
+
+const AdminPortal = lazyWithRetry(
+  () => import('./portals/AdminPortal').then((m) => ({ default: m.AdminPortal })),
+  'admin'
 );
-const AdminPortal = React.lazy(() =>
-  import('./portals/AdminPortal').then((m) => ({ default: m.AdminPortal }))
+const CustomerPortal = lazyWithRetry(
+  () => import('./portals/CustomerPortal').then((m) => ({ default: m.CustomerPortal })),
+  'customer'
 );
-const CustomerPortal = React.lazy(() =>
-  import('./portals/CustomerPortal').then((m) => ({ default: m.CustomerPortal }))
+const RiderPortal = lazyWithRetry(
+  () => import('./portals/RiderPortal').then((m) => ({ default: m.RiderPortal })),
+  'rider'
 );
-const RiderPortal = React.lazy(() =>
-  import('./portals/RiderPortal').then((m) => ({ default: m.RiderPortal }))
-);
-const ShopkeeperPortal = React.lazy(() =>
-  import('./portals/ShopkeeperPortal').then((m) => ({ default: m.ShopkeeperPortal }))
+const ShopkeeperPortal = lazyWithRetry(
+  () => import('./portals/ShopkeeperPortal').then((m) => ({ default: m.ShopkeeperPortal })),
+  'shopkeeper'
 );
 
-const ALLOW_PREVIEW_SHOWCASE = !IS_PACKAGED_APK && !HAS_FIXED_PORTAL;
+const ALLOW_PREVIEW_SHOWCASE =
+  !IS_PACKAGED_APK && !HAS_FIXED_PORTAL && !IS_ADMIN_HOST && !IS_CUSTOMER_HOST;
 
 function isShowcaseRoute(pathname: string): boolean {
   if (!ALLOW_PREVIEW_SHOWCASE) return false;
@@ -63,6 +107,11 @@ export default function App() {
   const embedded = isEmbedMode();
   const showingShowcase = !embedded && isShowcaseRoute(pathname);
   const portal = resolveIsolatedPortal();
+  const activeAppName = mapPortalToAppName(portal);
+
+  useEffect(() => {
+    return installGlobalErrorListeners(activeAppName);
+  }, [activeAppName]);
 
   useEffect(() => {
     const onPopState = () => {
@@ -122,7 +171,7 @@ export default function App() {
   };
 
   return (
-    <ErrorBoundary>
+    <ErrorBoundary appName={activeAppName}>
       <LanguageProvider>
         <ThemeProvider>
           <ToastProvider>

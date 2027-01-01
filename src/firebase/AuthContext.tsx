@@ -154,7 +154,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           setAuthError('Security check element not ready. Please try again.');
           return false;
         }
-        container.innerHTML = '';
+        container.replaceChildren();
 
         const verifier = new RecaptchaVerifier(auth, containerId, {
           size: 'invisible',

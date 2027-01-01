@@ -105,7 +105,7 @@ export const CustomerCategoryView: React.FC<CustomerCategoryViewProps> = ({
         </div>
       </div>
 
-      {/* Blinkit-style Split Layout: Left Scrollable Sub-Category Sidebar + Right 2-Col Product Grid */}
+      {/* DukanGo Split Layout: Left Scrollable Sub-Category Sidebar + Right 2-Col Product Grid */}
       <div className="flex items-start gap-2.5 sm:gap-4">
         {/* Left Sidebar */}
         <aside

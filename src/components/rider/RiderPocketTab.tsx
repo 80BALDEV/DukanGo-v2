@@ -23,8 +23,7 @@ import { CashDepositDoc, RiderDoc, RiderWalletTopupDoc } from '../../types/fireb
 import { DUKANGO_DEPOSIT_UPI_ID } from '../../utils/distanceFee';
 import { formatINR } from '../../utils/format';
 import { computeRiderPocketSnapshot } from '../../utils/orderSplit';
-import { openRazorpayCheckout } from '../../utils/razorpay';
-import { SimulatedQR } from '../SimulatedQR';
+import { initiateLockedPayment } from '../../services/paymentGateway';
 import { useLanguage } from '../../i18n/LanguageContext';
 
 interface RiderPocketTabProps {
@@ -59,7 +58,6 @@ export const RiderPocketTab: React.FC<RiderPocketTabProps> = ({ rider }) => {
   });
 
   const cleanAmount = Math.max(0, Math.round(Number(depositAmount) || 0));
-  const upiUri = `upi://pay?pa=${encodeURIComponent(DUKANGO_DEPOSIT_UPI_ID)}&pn=${encodeURIComponent('DukanGo Rewari')}&am=${cleanAmount > 0 ? cleanAmount.toFixed(2) : '500.00'}&cu=INR&tn=${encodeURIComponent('Pocket-' + rider.uid.slice(0, 8))}`;
 
   const handleDepositSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -107,8 +105,10 @@ export const RiderPocketTab: React.FC<RiderPocketTabProps> = ({ rider }) => {
         authToken = undefined;
       }
 
-      const result = await openRazorpayCheckout({
-        amountInr: cleanAmount,
+      const result = await initiateLockedPayment({
+        purpose: 'rider_wallet_topup',
+        referenceId: rider.uid,
+        expectedAmountInr: cleanAmount,
         description: `Rider Wallet Top-Up — ${rider.name}`,
         receipt: `rwt_${rider.uid.slice(0, 8)}_${Date.now().toString(36)}`,
         prefill: {
@@ -127,12 +127,12 @@ export const RiderPocketTab: React.FC<RiderPocketTabProps> = ({ rider }) => {
         await createRiderWalletTopup({
           rider,
           amount: cleanAmount,
-          razorpay_payment_id: result.razorpay_payment_id,
-          razorpay_order_id: result.razorpay_order_id,
+          razorpay_payment_id: result.paymentId,
+          razorpay_order_id: result.orderId,
           verified: result.verified,
         });
         notify(
-          `Wallet top-up of ${formatINR(cleanAmount)} saved (${result.razorpay_payment_id})! Verification pending.`,
+          `Wallet top-up of ${formatINR(cleanAmount)} saved (${result.paymentId})! Verification pending.`,
           'success'
         );
       } else if (result.status === 'cancelled') {
@@ -240,8 +240,13 @@ export const RiderPocketTab: React.FC<RiderPocketTabProps> = ({ rider }) => {
             </div>
           </div>
 
-          <div className="flex flex-col items-center rounded-2xl bg-neutral-50 dark:bg-[#0f1412] py-4 px-3">
-            <SimulatedQR value={upiUri} size={148} label={DUKANGO_DEPOSIT_UPI_ID} />
+          <div className="rounded-2xl border border-orange-200 dark:border-orange-500/30 bg-orange-50/70 dark:bg-orange-500/10 p-3.5 text-xs text-neutral-800 dark:text-zinc-200 space-y-1">
+            <p className="font-bold text-neutral-950 dark:text-white">
+              Amount-Locked Online Top-Up (Razorpay)
+            </p>
+            <p className="text-[11px] text-neutral-600 dark:text-zinc-300 leading-relaxed">
+              Direct editable UPI links are disabled for security. Use <strong>Top Up via Razorpay</strong> below for instant amount-locked online deposits, or submit a 12-digit UTR only after depositing COD cash at the DukanGo hub.
+            </p>
           </div>
 
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">

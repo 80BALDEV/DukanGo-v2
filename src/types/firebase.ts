@@ -454,3 +454,196 @@ export interface IdCountersDoc {
   riderSeq: number;
   updatedAt?: Timestamp | null;
 }
+
+// ------------------------------------------------------------------
+// Privacy-First Manual Refund Workflow
+// ------------------------------------------------------------------
+export type RefundPublicStatus = 'pending' | 'rejected' | 'completed';
+export type RefundInternalStatus =
+  | 'awaiting_review'
+  | 'awaiting_bank_credit'
+  | 'bank_credited_ready_to_pay'
+  | 'manual_payout_done'
+  | 'rejected';
+export type ManualPayoutMode = 'IMPS' | 'NEFT' | 'UPI' | 'bank_transfer';
+
+export const DEFAULT_REFUND_PENDING_MESSAGE =
+  'Your refund request is pending review. If approved, the amount will be refunded within 5–7 business days as per DukanGo Terms & Conditions.';
+
+/** Public user-facing refund request document (ZERO internal gateway/bank/admin fields). */
+export interface RefundRequestDoc {
+  requestId: string;
+  orderId: string;
+  orderNumber?: string;
+  userId: string;
+  userName: string;
+  phone: string;
+  role: SupportUserRole;
+  amount: number;
+  reason: string;
+  description: string;
+  evidenceUrls?: string[];
+  publicStatus: RefundPublicStatus;
+  publicNote?: string;
+  createdAt?: Timestamp | null;
+  updatedAt?: Timestamp | null;
+}
+
+/** Strictly Admin-only internal refund tracking document (/refund_internal_logs/{requestId}). */
+export interface RefundInternalLogDoc {
+  requestId: string;
+  gatewaySource: 'razorpay' | 'cashfree';
+  gatewayPaymentId: string;
+  internalStatus: RefundInternalStatus;
+  bankCreditReceived: boolean;
+  manualPayoutMode: ManualPayoutMode | null;
+  manualPayoutRefUtr?: string;
+  adminInternalNote: string;
+  updatedAt?: Timestamp | null;
+}
+
+// ------------------------------------------------------------------
+// Shopkeeper Payout Bank Account Details (/shops/{shopId}/payout_details/bank)
+// ------------------------------------------------------------------
+export type BankVerificationStatus = 'pending_verification' | 'verified' | 'rejected';
+
+export interface ShopPayoutBankDoc {
+  shopId: string;
+  accountHolderName: string;
+  bankName: string;
+  accountNumber: string;
+  ifscCode: string;
+  upiId?: string;
+  verificationStatus: BankVerificationStatus;
+  adminNote?: string;
+  updatedAt?: Timestamp | null;
+}
+
+// ------------------------------------------------------------------
+// Shopkeeper Subscription / Platform Fee Payment Record
+// ------------------------------------------------------------------
+export interface ShopSubscriptionPaymentDoc {
+  id: string;
+  shopId: string;
+  ownerUid: string;
+  shopName: string;
+  amount: number;
+  provider: 'razorpay' | 'cashfree';
+  paymentId: string;
+  orderId?: string;
+  verified: boolean;
+  createdAt?: Timestamp | null;
+}
+
+// ------------------------------------------------------------------
+// Admin Finance Ledger, Weekly Payouts & Auto Profit-Guard
+// ------------------------------------------------------------------
+export interface FinanceLedgerDoc {
+  id: string;
+  type:
+    | 'ORDER_SETTLEMENT'
+    | 'MANUAL_REFUND_PAYOUT'
+    | 'WEEKLY_SHOP_PAYOUT'
+    | 'SHOP_SUBSCRIPTION'
+    | 'AMOUNT_MISMATCH_FLAG';
+  referenceId: string;
+  gateway?: 'razorpay' | 'cashfree' | 'razorpayx' | 'cod' | 'manual_bank';
+  grossAmount: number;
+  gatewayFee?: number;
+  gstOnFee?: number;
+  netAmount: number;
+  settledInBank: boolean;
+  note?: string;
+  createdAt?: Timestamp | null;
+}
+
+export type WeeklyPayoutStatus = 'scheduled' | 'processing' | 'paid' | 'failed';
+
+export interface WeeklyPayoutDoc {
+  id: string;
+  weekKey: string;
+  shopId: string;
+  shopName: string;
+  totalSales: number;
+  commissionDeducted: number;
+  refundsDeducted: number;
+  netPayableAmount: number;
+  amountAutomaticallySent: number;
+  payoutDate?: Timestamp | string | null;
+  provider: 'razorpayx' | 'cashfree';
+  status: WeeklyPayoutStatus;
+  payoutRefUtr?: string;
+  failureReason?: string;
+  createdAt?: Timestamp | null;
+  updatedAt?: Timestamp | null;
+}
+
+export interface ProfitGuardConfigDoc {
+  enabled: boolean;
+  mode: 'normal' | 'safe_bounds';
+  gatewayFeePercent: number;
+  gstPercentOnFee: number;
+  defaultCommissionPercent: number;
+  defaultPlatformFee: number;
+  defaultRiderPerKmRate: number;
+  lossTriggerMargin: number;
+  recoveryTargetMargin: number;
+  maxCommissionPercent: number;
+  maxPlatformFee: number;
+  minRiderPerKmRate: number;
+  activeCommissionPercent: number;
+  activePlatformFee: number;
+  activeRiderPerKmRate: number;
+  lastEvaluatedNetProfit?: number;
+  lastActionNote?: string;
+  updatedAt?: Timestamp | null;
+}
+
+export interface RateAuditLogDoc {
+  id: string;
+  trigger: 'LOSS_GUARD_STEP_UP' | 'RECOVERY_REVERT' | 'MANUAL_UPDATE';
+  previousCommissionPercent: number;
+  nextCommissionPercent: number;
+  previousPlatformFee: number;
+  nextPlatformFee: number;
+  previousRiderPerKmRate: number;
+  nextRiderPerKmRate: number;
+  netProfitAtTrigger: number;
+  note: string;
+  createdAt?: Timestamp | null;
+}
+
+// ------------------------------------------------------------------
+// Real-Time System Error Monitoring (/system_errors/{errorId})
+// ------------------------------------------------------------------
+export type SystemErrorAppName =
+  | 'dukango-customer'
+  | 'dukango-partner'
+  | 'dukango-rider'
+  | 'dukango-admin';
+
+export type SystemErrorSource =
+  | 'boundary'
+  | 'onerror'
+  | 'unhandledrejection'
+  | 'firestore'
+  | 'payment';
+
+export type SystemErrorStatus = 'open' | 'resolved';
+
+export interface SystemErrorDoc {
+  id: string;
+  appName: SystemErrorAppName;
+  errorMessage: string;
+  stackSummary: string;
+  screenRoute: string;
+  deviceInfo: string;
+  viewportSize: string;
+  userId?: string;
+  source?: SystemErrorSource;
+  status: SystemErrorStatus;
+  createdAt?: Timestamp | null;
+  resolvedAt?: Timestamp | null;
+  resolvedBy?: string;
+}
+

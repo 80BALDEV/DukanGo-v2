@@ -142,6 +142,47 @@
   -webkit-backdrop-filter: blur(16px);
 }
 
+/* Subtle DukanGo Coral translucent edge-to-edge header gradient (notch/punch-hole friendly) */
+.dg-header-edge {
+  background: linear-gradient(
+    180deg,
+    rgba(255, 90, 54, 0.085) 0%,
+    rgba(255, 255, 255, 0.92) 72%,
+    rgba(255, 255, 255, 0.96) 100%
+  );
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+}
+
+html.dark .dg-header-edge {
+  background: linear-gradient(
+    180deg,
+    rgba(255, 90, 54, 0.11) 0%,
+    rgba(13, 17, 16, 0.88) 72%,
+    rgba(13, 17, 16, 0.94) 100%
+  );
+}
+
+.dg-admin-header-edge {
+  background: linear-gradient(
+    180deg,
+    rgba(255, 90, 54, 0.075) 0%,
+    rgba(255, 255, 255, 0.9) 70%,
+    rgba(255, 255, 255, 0.94) 100%
+  );
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+}
+
+html.dark .dg-admin-header-edge {
+  background: linear-gradient(
+    180deg,
+    rgba(255, 90, 54, 0.11) 0%,
+    rgba(9, 11, 16, 0.84) 72%,
+    rgba(9, 11, 16, 0.9) 100%
+  );
+}
+
 /* Custom DukanGo Animations */
 @keyframes dgFadeUp {
   0% {
@@ -251,13 +292,113 @@
   animation: routePulse 2s cubic-bezier(0.16, 1, 0.3, 1) infinite;
 }
 
+/* GPU-Accelerated DukanGo Left-to-Right Shimmer */
+@keyframes dgShimmer {
+  0% {
+    transform: translate3d(-100%, 0, 0);
+  }
+  100% {
+    transform: translate3d(100%, 0, 0);
+  }
+}
+
+.dg-shimmer,
+.dg-skeleton {
+  position: relative;
+  overflow: hidden;
+  background-color: #eaedf0;
+  isolation: isolate;
+}
+
+.dg-shimmer::after,
+.dg-skeleton::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  transform: translate3d(-100%, 0, 0);
+  background: linear-gradient(
+    90deg,
+    rgba(255, 255, 255, 0) 0%,
+    rgba(255, 255, 255, 0.72) 48%,
+    rgba(255, 255, 255, 0.85) 52%,
+    rgba(255, 255, 255, 0) 100%
+  );
+  animation: dgShimmer 1.35s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+  will-change: transform;
+  pointer-events: none;
+}
+
+html.dark .dg-shimmer,
+html.dark .dg-skeleton,
+.dark .dg-shimmer,
+.dark .dg-skeleton {
+  background-color: rgba(255, 255, 255, 0.065);
+}
+
+html.dark .dg-shimmer::after,
+html.dark .dg-skeleton::after,
+.dark .dg-shimmer::after,
+.dark .dg-skeleton::after {
+  background: linear-gradient(
+    90deg,
+    rgba(148, 163, 184, 0) 0%,
+    rgba(148, 163, 184, 0.11) 46%,
+    rgba(255, 255, 255, 0.14) 52%,
+    rgba(148, 163, 184, 0) 100%
+  );
+}
+
+/* Subtle glossy highlight wave for Coral Dark Glossy Admin panels */
+.dark .dg-admin-root .dg-shimmer,
+.dark .dg-admin-root .dg-skeleton {
+  background-color: rgba(30, 36, 48, 0.72);
+}
+
+.dark .dg-admin-root .dg-shimmer::after,
+.dark .dg-admin-root .dg-skeleton::after {
+  background: linear-gradient(
+    90deg,
+    rgba(100, 116, 139, 0) 0%,
+    rgba(148, 163, 184, 0.12) 45%,
+    rgba(226, 232, 240, 0.14) 52%,
+    rgba(100, 116, 139, 0) 100%
+  );
+}
+
+/* Hero gradient card shimmer variant */
+.dg-shimmer-hero {
+  position: relative;
+  overflow: hidden;
+  background-color: rgba(255, 255, 255, 0.2);
+  isolation: isolate;
+}
+
+.dg-shimmer-hero::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  transform: translate3d(-100%, 0, 0);
+  background: linear-gradient(
+    90deg,
+    rgba(255, 255, 255, 0) 0%,
+    rgba(255, 255, 255, 0.28) 50%,
+    rgba(255, 255, 255, 0) 100%
+  );
+  animation: dgShimmer 1.35s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+  will-change: transform;
+  pointer-events: none;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .animate-route-pulse,
   .dg-fade-up,
   .dg-slide-up,
   .dg-float,
   .dg-pop,
-  .dg-pulse-ring::after {
+  .dg-pulse-ring::after,
+  .dg-shimmer::after,
+  .dg-skeleton::after,
+  .dg-shimmer-hero::after {
     animation: none;
   }
 }
