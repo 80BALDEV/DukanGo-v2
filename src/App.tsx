@@ -16,6 +16,7 @@ import { ThemeProvider } from './context/ThemeContext';
 import { ToastProvider } from './context/ToastContext';
 import { AuthProvider } from './firebase/AuthContext';
 import {
+  PoliciesPage,
   POLICY_META,
   PolicySlug,
   resolvePolicySlug,
@@ -24,9 +25,6 @@ import { UserRole } from './types/domain';
 
 const FourAppsShowcase = React.lazy(() =>
   import('./components/FourAppsShowcase').then((m) => ({ default: m.FourAppsShowcase }))
-);
-const PoliciesPage = React.lazy(() =>
-  import('./pages/PoliciesPage').then((m) => ({ default: m.PoliciesPage }))
 );
 const AdminPortal = React.lazy(() =>
   import('./portals/AdminPortal').then((m) => ({ default: m.AdminPortal }))
@@ -129,15 +127,7 @@ export default function App() {
         <ThemeProvider>
           <ToastProvider>
             {policySlug ? (
-              <Suspense
-                fallback={
-                  <div className="flex h-[100dvh] w-full items-center justify-center bg-neutral-50 text-neutral-600 dark:bg-[#0b1210] dark:text-slate-300">
-                    <div className="h-8 w-8 animate-spin rounded-full border-2 border-[#ff5a1f] border-t-transparent" />
-                  </div>
-                }
-              >
-                <PoliciesPage initialSlug={policySlug} onClose={handleClosePolicies} />
-              </Suspense>
+              <PoliciesPage initialSlug={policySlug} onClose={handleClosePolicies} />
             ) : showingShowcase ? (
               <Suspense fallback={<PortalSkeleton portal="customer" />}>
                 <FourAppsShowcase onOpenPortal={handleOpenPortal} />
