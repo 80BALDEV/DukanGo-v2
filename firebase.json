@@ -1,5 +1,6 @@
 {
   "hosting": {
+    "site": "dukango-customer",
     "public": "dist",
     "ignore": [
       "firebase.json",
