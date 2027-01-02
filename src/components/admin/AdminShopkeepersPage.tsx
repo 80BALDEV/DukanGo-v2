@@ -13,6 +13,11 @@ import {
   X,
 } from 'lucide-react';
 import { setShopApprovalStatus, toggleProductStock } from '../../firebase/firestoreService';
+import {
+  formatUnblockDate,
+  getEffectiveAccountStatus,
+  wasPartnerResubmitted,
+} from '../../utils/accountHelpers';
 import { OrderDoc, ProductDoc, ShopDoc, ShopKycDoc } from '../../types/firebase';
 import { useToast } from '../../context/ToastContext';
 import { formatINR, formatJoinedDate, sanitizeUrl } from '../../utils/format';
@@ -790,19 +795,30 @@ export const AdminShopkeepersPage: React.FC<AdminShopkeepersPageProps> = ({
                         <div className="flex flex-col items-start gap-1">
                           <span
                             className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-[10px] font-bold ${
-                              autoPaused
-                                ? 'bg-amber-100 text-amber-900 border border-amber-300 dark:bg-amber-950/70 dark:text-amber-300 dark:border-amber-600/60'
-                                : s.approvalStatus === 'APPROVED' && s.isOpen
-                                  ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
-                                  : s.approvalStatus === 'PENDING_KYC' || s.approvalStatus === 'PAUSED'
-                                    ? 'bg-amber-50 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300'
-                                    : s.approvalStatus === 'REJECTED'
-                                      ? 'bg-rose-50 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300'
-                                      : 'bg-slate-100 text-slate-600 dark:bg-white/10 dark:text-slate-300'
+                              getEffectiveAccountStatus(s) !== 'active'
+                                ? 'bg-rose-100 text-rose-800 border border-rose-300 dark:bg-rose-950/70 dark:text-rose-300 dark:border-rose-600/60'
+                                : autoPaused
+                                  ? 'bg-amber-100 text-amber-900 border border-amber-300 dark:bg-amber-950/70 dark:text-amber-300 dark:border-amber-600/60'
+                                  : s.approvalStatus === 'APPROVED' && s.isOpen
+                                    ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
+                                    : s.approvalStatus === 'PENDING_KYC' || s.approvalStatus === 'PAUSED'
+                                      ? 'bg-amber-50 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300'
+                                      : s.approvalStatus === 'REJECTED'
+                                        ? 'bg-rose-50 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300'
+                                        : 'bg-slate-100 text-slate-600 dark:bg-white/10 dark:text-slate-300'
                             }`}
                           >
-                            {statusLabel}
+                            {getEffectiveAccountStatus(s) === 'temp_blocked'
+                              ? `Suspended · ${formatUnblockDate(s.blockedUntil)}`
+                              : getEffectiveAccountStatus(s) === 'perm_blocked'
+                                ? 'Perm Blocked'
+                                : statusLabel}
                           </span>
+                          {wasPartnerResubmitted(s, item.kyc) && (
+                            <span className="rounded-md bg-sky-500/15 border border-sky-400/40 px-1.5 py-0.5 text-[9px] font-extrabold text-sky-700 dark:text-sky-300">
+                              Resubmitted
+                            </span>
+                          )}
                           {(s.consecutiveMissedOrders || 0) > 0 && (
                             <span className="text-[10px] font-semibold text-amber-700 dark:text-amber-400">
                               {s.consecutiveMissedOrders} missed order{(s.consecutiveMissedOrders || 0) > 1 ? 's' : ''}

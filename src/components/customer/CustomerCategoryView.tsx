@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { ArrowLeft, Minus, Pill, Plus, Store } from 'lucide-react';
+import { ArrowLeft, Bike, Car, Minus, Pill, Plus, Store, Wrench } from 'lucide-react';
 import { CATEGORY_IMAGES } from '../../constants/categories';
 import {
   buildCartItemKey,
@@ -9,9 +9,11 @@ import {
   getProductVariants,
   getVariantDiscountPct,
 } from '../../constants/catalogTree';
-import { CartItem, MainShopCategory, ProductVariant } from '../../types/domain';
+import { CartItem, MainShopCategory, ProductVariant, SparePartVehicleType } from '../../types/domain';
 import { ProductDoc, ShopDoc } from '../../types/firebase';
+import { parseSparePartMeta } from '../../utils/accountHelpers';
 import { formatINR, sanitizeUrl } from '../../utils/format';
+import { SparePartBadge } from '../partner/SparePartBadge';
 
 interface CustomerCategoryViewProps {
   category: MainShopCategory;
@@ -41,7 +43,9 @@ export const CustomerCategoryView: React.FC<CustomerCategoryViewProps> = ({
   const catConfig = useMemo(() => getMainCategoryConfig(category), [category]);
   const [selectedSub, setSelectedSub] = useState<string>(initialSubCategory || 'ALL');
   const [selectedChild, setSelectedChild] = useState<string>('ALL');
+  const [selectedVehicleType, setSelectedVehicleType] = useState<'ALL' | SparePartVehicleType>('ALL');
   const [selectedVariantByProd, setSelectedVariantByProd] = useState<Record<string, string>>({});
+  const isAutoCategory = category === 'Automobile & Spare Parts';
 
   const shopMap = useMemo(() => new Map(shops.map((s) => [s.id, s])), [shops]);
 
@@ -76,9 +80,15 @@ export const CustomerCategoryView: React.FC<CustomerCategoryViewProps> = ({
       if (selectedChild !== 'ALL' && p.childCategory !== selectedChild) {
         return false;
       }
+      if (isAutoCategory && selectedVehicleType !== 'ALL') {
+        const meta = parseSparePartMeta(p);
+        if (meta.vehicleType !== selectedVehicleType) {
+          return false;
+        }
+      }
       return true;
     });
-  }, [categoryProducts, selectedSub, selectedChild]);
+  }, [categoryProducts, selectedSub, selectedChild, isAutoCategory, selectedVehicleType]);
 
   return (
     <div className="dg-fade-up space-y-3">
@@ -104,6 +114,36 @@ export const CustomerCategoryView: React.FC<CustomerCategoryViewProps> = ({
           </div>
         </div>
       </div>
+
+      {/* Prominent Vehicle Type Filter Pills for Automobile & Spare Parts */}
+      {isAutoCategory && (
+        <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1">
+          {[
+            { id: 'ALL' as const, label: 'All Parts', Icon: null, activeCls: 'bg-neutral-950 text-white dark:bg-white dark:text-neutral-950' },
+            { id: '2-Wheeler (Bike/Scooter)' as const, label: '2-Wheeler', Icon: Bike, activeCls: 'bg-sky-600 text-white border-sky-600' },
+            { id: '4-Wheeler (Car - Compact)' as const, label: '4-Wheeler (Compact)', Icon: Car, activeCls: 'bg-indigo-600 text-white border-indigo-600' },
+            { id: 'Universal (Bike & Car)' as const, label: 'Universal', Icon: Wrench, activeCls: 'bg-amber-600 text-white border-amber-600' },
+          ].map((pill) => {
+            const active = selectedVehicleType === pill.id;
+            const Icon = pill.Icon;
+            return (
+              <button
+                key={pill.id}
+                type="button"
+                onClick={() => setSelectedVehicleType(pill.id)}
+                className={`inline-flex min-h-[36px] shrink-0 items-center gap-1.5 rounded-xl border px-3.5 text-xs font-extrabold transition cursor-pointer ${
+                  active
+                    ? `${pill.activeCls} shadow-sm`
+                    : 'border-neutral-200 dark:border-white/15 bg-white dark:bg-[#161b19] text-neutral-700 dark:text-zinc-300 hover:bg-neutral-50'
+                }`}
+              >
+                {Icon && <Icon className="h-3.5 w-3.5 shrink-0" />}
+                <span>{pill.label}</span>
+              </button>
+            );
+          })}
+        </div>
+      )}
 
       {/* DukanGo Split Layout: Left Scrollable Sub-Category Sidebar + Right 2-Col Product Grid */}
       <div className="flex items-start gap-2.5 sm:gap-4">
@@ -324,6 +364,8 @@ export const CustomerCategoryView: React.FC<CustomerCategoryViewProps> = ({
                           </p>
                         )}
                       </button>
+
+                      {isAutoCategory && <SparePartBadge product={product} compact />}
 
                       {/* Compact Variant Pills */}
                       <div className="flex flex-wrap gap-1 pt-0.5">

@@ -381,7 +381,76 @@ export const MAIN_CATEGORIES: MainCategoryConfig[] = [
       },
     ],
   },
+  {
+    id: 'Automobile & Spare Parts',
+    shortLabel: 'Auto Parts',
+    group: 'Home & Pharmacy',
+    commissionCategory: 'General Store',
+    unitProfile: 'auto',
+    defaultUnits: ['piece', 'set', 'pair', 'bottle', 'ml', 'L', 'pack'],
+    emoji: '🔧',
+    image: CATEGORY_IMAGES['General Store'],
+    tileBg: 'bg-zinc-100 border-zinc-300/80',
+    subCategories: [
+      {
+        name: '2-Wheeler Parts',
+        emoji: '🏍️',
+        thumbTint: 'bg-sky-50',
+        image: CATEGORY_IMAGES['General Store'],
+        childCategories: ['Brake Pads & Shoes', 'Air & Oil Filters', 'Chain & Clutch Cable', 'Mirrors & Levers', 'General Bike Part'],
+      },
+      {
+        name: 'Car Compact Parts',
+        emoji: '🚗',
+        thumbTint: 'bg-indigo-50',
+        image: CATEGORY_IMAGES['General Store'],
+        childCategories: ['Wiper Blades', 'Car Filters & Fuses', 'Compact Brake Pads', 'Car Bulbs & Relays'],
+      },
+      {
+        name: 'Lights, Horn & Electrical',
+        emoji: '💡',
+        thumbTint: 'bg-amber-50',
+        image: CATEGORY_IMAGES['General Store'],
+        childCategories: ['Headlights & Bulbs', 'Indicators & Tail Lights', 'Horn & Electrical', 'Spark Plugs & Fuses'],
+      },
+      {
+        name: 'Oil, Fluids & Accessories',
+        emoji: '🛢️',
+        thumbTint: 'bg-emerald-50',
+        image: CATEGORY_IMAGES['General Store'],
+        childCategories: ['Engine Oil & Fluids', 'Chain Lube & Polish', 'Stickers & Accessories', 'Seat & Handle Grips'],
+      },
+    ],
+  },
 ];
+
+export const SPARE_PART_VEHICLE_TYPES = [
+  '2-Wheeler (Bike/Scooter)',
+  '4-Wheeler (Car - Compact)',
+  'Universal (Bike & Car)',
+] as const;
+
+export const SPARE_PART_GROUPS = [
+  'Brake Pads',
+  'Oil & Air Filters',
+  'Headlights & Bulbs',
+  'Horn & Electrical',
+  'Stickers & Accessories',
+  'Engine Oil & Fluids',
+  'General Bike Part',
+] as const;
+
+export const SPARE_PART_MODEL_SUGGESTIONS = [
+  'Splendor',
+  'Activa',
+  'Pulsar',
+  'Shine',
+  'Apache',
+  'Swift',
+  'WagonR',
+  'Alto',
+  'Universal',
+] as const;
 
 export const MAIN_CATEGORY_LIST: MainShopCategory[] = MAIN_CATEGORIES.map((c) => c.id);
 

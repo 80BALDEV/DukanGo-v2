@@ -51,6 +51,7 @@ import {
   ProductVariant,
   RateCardConfig,
   ShopCategory,
+  SparePartVehicleType,
   SupportTicketStatus,
 } from '../types/domain';
 import {
@@ -62,6 +63,7 @@ import {
   CustomerProfileDoc,
   OrderDoc,
   OrderReviewDoc,
+  PartnerAccountStatus,
   ProductDoc,
   RateCardDoc,
   ReturnRequestDoc,
@@ -96,6 +98,7 @@ import {
   WeeklyPayoutDoc,
   WeeklyPayoutStatus,
 } from '../types/firebase';
+import { encodeSparePartMetaIntoDescription } from '../utils/accountHelpers';
 import {
   buildMasterCatalogDocId,
   buildSearchKeywords,
@@ -563,6 +566,7 @@ export async function submitShopRegistration(
     upiId: string;
     image?: string;
     bannerPhotoUrl?: string;
+    shopPhotos?: string[];
     cardType: string;
     cardNumber: string;
     cardImageUrl?: string;
@@ -584,7 +588,15 @@ export async function submitShopRegistration(
   const shopRef = doc(db, 'shops', uid);
   const kycRef = doc(db, 'shopKyc', uid);
 
-  const safeBanner = sanitizeUrl(input.bannerPhotoUrl || input.image, CATEGORY_IMAGES[input.category], 100000);
+  const safeShopPhotos = (input.shopPhotos || [])
+    .slice(0, 4)
+    .map((u) => sanitizeUrl(u, '', 100000))
+    .filter((u): u is string => Boolean(u));
+  const safeBanner = sanitizeUrl(
+    safeShopPhotos[0] || input.bannerPhotoUrl || input.image,
+    CATEGORY_IMAGES[input.category],
+    100000
+  );
   const safeProfile = sanitizeUrl(input.profilePhotoUrl, '', 90000);
   const safeCardImg = sanitizeUrl(input.cardImageUrl, '', 90000);
   const safeAadhaarImg = sanitizeUrl(input.aadhaarPhotoUrl, '', 90000);
@@ -593,7 +605,7 @@ export async function submitShopRegistration(
   const safeDrugLicImg = sanitizeUrl(input.drugLicensePhotoUrl, '', 90000);
   const safeFssaiImg = sanitizeUrl(input.fssaiPhotoUrl, '', 90000);
 
-  const kycFields = {
+  const kycFields: Record<string, unknown> = {
     ownerName: clampStr(input.ownerName, 100),
     email: clampStr(input.email, 160),
     phone: clampStr(input.phone, 24),
@@ -603,6 +615,7 @@ export async function submitShopRegistration(
     cardImageUrl: safeCardImg || safeShopLicImg,
     profilePhotoUrl: safeProfile,
     bannerPhotoUrl: safeBanner,
+    ...(safeShopPhotos.length > 0 ? { shopPhotos: safeShopPhotos } : {}),
     aadhaarNumber: clampStr(input.aadhaarNumber, 32),
     aadhaarPhotoUrl: safeAadhaarImg,
     panNumber: clampStr(input.panNumber?.toUpperCase(), 24),
@@ -613,6 +626,7 @@ export async function submitShopRegistration(
     drugLicensePhotoUrl: safeDrugLicImg,
     fssaiNumber: clampStr(input.fssaiNumber, 60),
     fssaiPhotoUrl: safeFssaiImg,
+    ...(isResubmit ? { resubmittedAt: serverTimestamp() } : {}),
     updatedAt: serverTimestamp(),
   };
 
@@ -634,6 +648,7 @@ export async function submitShopRegistration(
   const cleanStreet = clampStr(input.streetNumber || input.shopNumber, 120);
 
   if (isResubmit) {
+    // Strictly keep owner resubmit keys within firestore.rules hasOnly(...) list
     batch.update(shopRef, {
       name: clampStr(input.shopName, 120),
       category: resolvedCategory,
@@ -675,6 +690,7 @@ export async function submitShopRegistration(
       lat: safeLat(input.lat),
       lng: safeLng(input.lng),
       image: safeBanner,
+      ...(safeShopPhotos.length > 0 ? { shopPhotos: safeShopPhotos } : {}),
       upiId: clampStr(input.upiId, 100),
       etaMinutes: '20–30 min',
       rating: 4.8,
@@ -684,6 +700,7 @@ export async function submitShopRegistration(
       isFeatured: false,
       subscriptionActive: false,
       approvalStatus: 'PENDING_KYC',
+      accountStatus: 'active',
       joinedAt: serverTimestamp(),
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
@@ -789,16 +806,146 @@ export async function setShopApprovalStatus(
           }
         : {}),
       ...(approvalStatus !== 'APPROVED' ? { isOpen: false } : {}),
+      ...(approvalStatus === 'APPROVED'
+        ? {
+            rejectionReason: '',
+            flaggedFields: [],
+            resubmittedAt: null,
+          }
+        : {}),
       updatedAt: serverTimestamp(),
     };
     if (approvalStatus === 'APPROVED') {
-      const existingSnap = await getDoc(shopRef);
+      const [existingSnap, kycSnap] = await Promise.all([
+        getDoc(shopRef),
+        getDoc(doc(db, 'shopKyc', shopId)).catch(() => null),
+      ]);
       const existing = existingSnap.exists() ? (existingSnap.data() as Partial<ShopDoc>) : null;
       if (!existing?.joinedAt) {
         patch.joinedAt = existing?.createdAt || existing?.registeredAt || serverTimestamp();
       }
+      // Mirror multi-angle shop photos from private shopKyc onto public shop doc for Riders
+      const kycData = kycSnap && kycSnap.exists() ? (kycSnap.data() as Partial<ShopKycDoc>) : null;
+      if (Array.isArray(kycData?.shopPhotos) && kycData.shopPhotos.length > 0) {
+        patch.shopPhotos = kycData.shopPhotos.slice(0, 4);
+        if (kycData.shopPhotos[0]) {
+          patch.image = kycData.shopPhotos[0];
+        }
+      }
     }
     await updateDoc(shopRef, patch);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function updateShopPhotosForOwner(
+  shopId: string,
+  photos: string[]
+): Promise<void> {
+  const safePhotos = photos
+    .slice(0, 4)
+    .map((u) => sanitizeUrl(u, '', 100000))
+    .filter((u): u is string => Boolean(u));
+  if (safePhotos.length === 0) {
+    throw new Error('Please upload at least one valid shop photo.');
+  }
+  const batch = writeBatch(db);
+  batch.update(doc(db, 'shopKyc', shopId), {
+    shopPhotos: safePhotos,
+    bannerPhotoUrl: safePhotos[0],
+    updatedAt: serverTimestamp(),
+  });
+  batch.update(doc(db, 'shops', shopId), {
+    image: safePhotos[0],
+    updatedAt: serverTimestamp(),
+  });
+  try {
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `shopKyc/${shopId}`);
+  }
+}
+
+export async function rejectPartnerWithRemarks(
+  kind: 'shop' | 'rider',
+  id: string,
+  input: {
+    reason: string;
+    flaggedFields?: string[];
+  }
+): Promise<void> {
+  const cleanReason = clampStr(input.reason, 400);
+  if (!cleanReason) {
+    throw new Error('Please enter remarks explaining why this application was rejected.');
+  }
+  const cleanFields = (input.flaggedFields || []).map((f) => clampStr(f, 60)).filter(Boolean).slice(0, 10);
+  const collectionName = kind === 'shop' ? 'shops' : 'riders';
+  const path = `${collectionName}/${id}`;
+  try {
+    await updateDoc(doc(db, collectionName, id), {
+      approvalStatus: 'REJECTED',
+      rejectionReason: cleanReason,
+      rejectedAt: serverTimestamp(),
+      flaggedFields: cleanFields,
+      resubmittedAt: null,
+      ...(kind === 'shop' ? { isOpen: false } : { isOnline: false }),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function updatePartnerAccountStatus(
+  kind: 'shop' | 'rider',
+  id: string,
+  input: {
+    status: PartnerAccountStatus;
+    blockedDays?: number;
+    reason?: string;
+  }
+): Promise<void> {
+  const collectionName = kind === 'shop' ? 'shops' : 'riders';
+  const path = `${collectionName}/${id}`;
+  const cleanReason = clampStr(input.reason || '', 400);
+  const patch: Record<string, unknown> = {
+    accountStatus: input.status,
+    updatedAt: serverTimestamp(),
+  };
+
+  if (input.status === 'active') {
+    patch.blockedUntil = null;
+    patch.blockedDays = null;
+    patch.blockReason = '';
+    patch.blockedAt = null;
+    if (kind === 'rider') {
+      // Restore legacy BLOCKED status back to APPROVED if present
+      const snap = await getDoc(doc(db, 'riders', id)).catch(() => null);
+      if (snap?.exists() && (snap.data() as Partial<RiderDoc>).approvalStatus === 'BLOCKED') {
+        patch.approvalStatus = 'APPROVED';
+      }
+    }
+  } else if (input.status === 'temp_blocked') {
+    if (!cleanReason) throw new Error('Please enter a reason for suspending this account.');
+    const days = Math.max(1, Math.min(3650, Math.round(Number(input.blockedDays) || 7)));
+    const blockedUntilIso = new Date(Date.now() + days * 24 * 60 * 60 * 1000).toISOString();
+    patch.blockedDays = days;
+    patch.blockedUntil = blockedUntilIso;
+    patch.blockReason = cleanReason;
+    patch.blockedAt = serverTimestamp();
+    patch[kind === 'shop' ? 'isOpen' : 'isOnline'] = false;
+  } else {
+    if (!cleanReason) throw new Error('Please enter a reason for permanently blocking this account.');
+    patch.blockedDays = null;
+    patch.blockedUntil = null;
+    patch.blockReason = cleanReason;
+    patch.blockedAt = serverTimestamp();
+    patch[kind === 'shop' ? 'isOpen' : 'isOnline'] = false;
+  }
+
+  try {
+    await updateDoc(doc(db, collectionName, id), patch);
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -1020,6 +1167,9 @@ export async function addProduct(input: {
   imageUrl?: string;
   lowStockThreshold?: number;
   variants?: ProductVariant[];
+  vehicleType?: SparePartVehicleType;
+  partGroup?: string;
+  compatibleModels?: string;
 }): Promise<void> {
   const id = generateDocId('prod');
   const path = `products/${id}`;
@@ -1047,6 +1197,17 @@ export async function addProduct(input: {
     typeof input.lowStockThreshold === 'number' && Number.isFinite(input.lowStockThreshold)
       ? Math.max(0, Math.min(1000, Math.round(input.lowStockThreshold)))
       : 5;
+  const isAutoPart = input.shopCategory === 'Automobile & Spare Parts';
+  const finalDesc = isAutoPart
+    ? clampStr(
+        encodeSparePartMetaIntoDescription(input.description || '', {
+          vehicleType: input.vehicleType,
+          partGroup: input.partGroup,
+          compatibleModels: input.compatibleModels,
+        }),
+        300
+      )
+    : clampStr(input.description, 300);
 
   try {
     await setDoc(doc(db, 'products', id), {
@@ -1056,7 +1217,7 @@ export async function addProduct(input: {
       name: clampStr(input.name, 120),
       ...(cleanBrand ? { brand: cleanBrand } : {}),
       ...(cleanNetQty ? { netQuantity: cleanNetQty } : {}),
-      description: clampStr(input.description, 300),
+      description: finalDesc,
       unit: cleanUnit,
       price: cleanPrice,
       ...(cleanMrp > 0 ? { mrp: cleanMrp } : {}),
@@ -1071,6 +1232,9 @@ export async function addProduct(input: {
       ...(typeof input.veg === 'boolean' ? { veg: input.veg } : {}),
       ...(safeImage ? { imageUrl: safeImage } : {}),
       ...(cleanVariants.length > 0 ? { variants: cleanVariants } : {}),
+      ...(isAutoPart && input.vehicleType ? { vehicleType: input.vehicleType } : {}),
+      ...(isAutoPart && input.partGroup ? { partGroup: clampStr(input.partGroup, 60) } : {}),
+      ...(isAutoPart && input.compatibleModels ? { compatibleModels: clampStr(input.compatibleModels, 140) } : {}),
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
@@ -1100,6 +1264,9 @@ export async function updateProductFull(
     imageUrl?: string;
     lowStockThreshold?: number;
     variants?: ProductVariant[];
+    vehicleType?: SparePartVehicleType;
+    partGroup?: string;
+    compatibleModels?: string;
   }
 ): Promise<void> {
   const path = `products/${productId}`;
@@ -1121,10 +1288,22 @@ export async function updateProductFull(
     ? cleanVariants.some((v) => v.inStock)
     : Boolean(input.inStock);
   const safeImage = input.imageUrl ? sanitizeUrl(input.imageUrl, '', 90000) : '';
+  const isAutoPart = input.shopCategory === 'Automobile & Spare Parts';
+  const finalDesc = isAutoPart
+    ? clampStr(
+        encodeSparePartMetaIntoDescription(input.description || '', {
+          vehicleType: input.vehicleType,
+          partGroup: input.partGroup,
+          compatibleModels: input.compatibleModels,
+        }),
+        300
+      )
+    : clampStr(input.description, 300);
 
+  // Strictly keep keys inside firestore.rules products owner update hasOnly(...) list
   const patch: Record<string, unknown> = {
     name: clampStr(input.name, 120),
-    description: clampStr(input.description, 300),
+    description: finalDesc,
     unit: cleanUnit,
     price: cleanPrice,
     mrp: cleanMrp,
@@ -1350,7 +1529,7 @@ export async function submitRiderRegistration(
   const safeRcImg = sanitizeUrl(input.rcPhotoUrl, '', 90000);
   const safeIdUrl = sanitizeUrl(input.idCardUrl, safeLicenseImg, 90000);
 
-  const kycFields = {
+  const kycFields: Record<string, unknown> = {
     fullName: clampStr(input.fullName, 100),
     email: clampStr(input.email, 160),
     phone: clampStr(input.phone, 24),
@@ -1365,6 +1544,7 @@ export async function submitRiderRegistration(
     licensePhotoUrl: safeLicenseImg,
     rcNumber: clampStr(input.rcNumber?.toUpperCase(), 40),
     rcPhotoUrl: safeRcImg,
+    ...(isResubmit ? { resubmittedAt: serverTimestamp() } : {}),
     updatedAt: serverTimestamp(),
   };
 
@@ -1379,6 +1559,7 @@ export async function submitRiderRegistration(
   });
 
   if (isResubmit) {
+    // Strictly keep owner resubmit keys within firestore.rules hasOnly(...) list
     batch.update(riderRef, {
       name: clampStr(input.fullName, 100),
       area: clampStr(input.area, 160),
@@ -1408,6 +1589,7 @@ export async function submitRiderRegistration(
       photoUrl: safeProfile,
       isOnline: false,
       approvalStatus: 'PENDING_KYC',
+      accountStatus: 'active',
       rating: 4.9,
       lat: safeLat(input.lat ?? REWARI_DEFAULT_COORDS.lat),
       lng: safeLng(input.lng ?? REWARI_DEFAULT_COORDS.lng),
@@ -1509,6 +1691,13 @@ export async function setRiderApprovalStatus(
     const patch: Record<string, unknown> = {
       approvalStatus,
       ...(approvalStatus !== 'APPROVED' ? { isOnline: false } : {}),
+      ...(approvalStatus === 'APPROVED'
+        ? {
+            rejectionReason: '',
+            flaggedFields: [],
+            resubmittedAt: null,
+          }
+        : {}),
       updatedAt: serverTimestamp(),
     };
     if (approvalStatus === 'APPROVED') {
@@ -2966,6 +3155,68 @@ export async function createSupportTicket(input: {
       senderName: cleanName,
       senderRole: role,
       text: cleanMsg,
+      createdAt: serverTimestamp(),
+    });
+    return { ...payload, createdAt: null, updatedAt: null };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function submitAccountAppealTicket(input: {
+  uid: string;
+  name: string;
+  phone?: string;
+  role: 'shopkeeper' | 'rider';
+  partnerIdCode?: string;
+  blockStatus: PartnerAccountStatus;
+  message: string;
+}): Promise<SupportTicketDoc> {
+  const id = generateDocId('appeal');
+  const path = `support_tickets/${id}`;
+  const cleanMsg = clampStr(input.message, 600);
+  if (cleanMsg.length < 5) {
+    throw new Error('Please describe your appeal (at least 5 characters).');
+  }
+  const cleanName = clampStr(input.name, 100) || 'DukanGo Partner';
+  const cleanPhone = clampStr(input.phone || '', 24);
+  const tagLabel = input.blockStatus === 'temp_blocked' ? 'TEMP_BLOCK' : 'PERM_BLOCK';
+  const payload = {
+    id,
+    ticketId: id,
+    orderId: 'account_appeal',
+    orderNumber: clampStr(`APPEAL-${input.partnerIdCode || tagLabel}`, 40),
+    userId: input.uid,
+    userName: cleanName,
+    phone: cleanPhone,
+    role: input.role,
+    customerId: input.uid,
+    customerName: cleanName,
+    customerPhone: cleanPhone,
+    shopId: input.role === 'shopkeeper' ? input.uid : '',
+    shopName: input.role === 'shopkeeper' ? cleanName : '',
+    category: 'Account Block Appeal' as const,
+    ticketCategory: 'ACCOUNT_APPEAL',
+    blockStatus: input.blockStatus,
+    partnerIdCode: clampStr(input.partnerIdCode || input.uid, 60),
+    message: `[${input.role.toUpperCase()} · ${tagLabel} · ID: ${input.partnerIdCode || input.uid}] ${cleanMsg}`,
+    status: 'OPEN' as SupportTicketStatus,
+    resolutionNote: '',
+    unreadByAdmin: true,
+    unreadByUser: false,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+
+  try {
+    await setDoc(doc(db, 'support_tickets', id), payload);
+    const msgId = generateDocId('msg');
+    await setDoc(doc(db, 'support_tickets', id, 'messages', msgId), {
+      id: msgId,
+      senderId: input.uid,
+      senderName: cleanName,
+      senderRole: input.role,
+      text: payload.message,
       createdAt: serverTimestamp(),
     });
     return { ...payload, createdAt: null, updatedAt: null };
@@ -4729,6 +4980,8 @@ function sanitizeCatalogVariantTemplates(
 export async function fetchMasterCatalogByCategory(
   shopCategory: MainShopCategory
 ): Promise<MasterCatalogItemDoc[]> {
+  // Existing firestore.rules allowlist for masterCatalog currently covers the original 8 categories
+  if (shopCategory === 'Automobile & Spare Parts') return [];
   try {
     const q = query(
       collection(db, 'masterCatalog'),
@@ -4760,6 +5013,7 @@ export async function upsertMasterCatalogTemplate(input: {
   imageUrl?: string;
   variants?: ProductVariant[];
 }): Promise<void> {
+  if (input.shopCategory === 'Automobile & Spare Parts') return;
   const cleanName = clampStr(input.name, 120);
   const cleanCategory = clampStr(input.category, 80);
   if (!cleanName || !cleanCategory || !input.shopCategory) return;

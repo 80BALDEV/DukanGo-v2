@@ -5,10 +5,12 @@ import {
   Ban,
   Bike,
   Calendar,
+  CalendarClock,
   Check,
   Clock,
   Copy,
   IdCard,
+  Images,
   Mail,
   MapPin,
   PauseCircle,
@@ -21,16 +23,25 @@ import {
 } from 'lucide-react';
 import {
   pauseRiderOffline,
+  rejectPartnerWithRemarks,
   removeRiderAndKyc,
   removeShopAndKyc,
   setRiderApprovalStatus,
   setShopApprovalStatus,
+  updatePartnerAccountStatus,
 } from '../../firebase/firestoreService';
 import { OrderDoc, RiderKycDoc, ShopKycDoc } from '../../types/firebase';
+import {
+  formatUnblockDate,
+  getEffectiveAccountStatus,
+  getShopPhotoList,
+} from '../../utils/accountHelpers';
 import { useToast } from '../../context/ToastContext';
 import { formatINR, formatJoinedDate, getLastActiveInfo, sanitizeUrl } from '../../utils/format';
 import { EntityRole, getDisplayIdCode, isValidIdCode } from '../../utils/idCode';
 import { inferFullLocation } from '../../utils/location';
+import { ShopPhotosGalleryModal } from '../media/ShopPhotosGalleryModal';
+import { AccountActionModal, RejectPartnerModal } from './AdminPartnerModals';
 import {
   ConfirmActionState,
   getAvatarTone,
@@ -108,9 +119,22 @@ export const AdminProfileDrawer: React.FC<AdminProfileDrawerProps> = ({
     );
   };
 
+  const [rejectModalTarget, setRejectModalTarget] = useState<{ kind: 'shop' | 'rider'; id: string; name: string } | null>(null);
+  const [accountModalTarget, setAccountModalTarget] = useState<{
+    mode: 'temp_block' | 'perm_block' | 'delete';
+    kind: 'shop' | 'rider';
+    id: string;
+    name: string;
+  } | null>(null);
+  const [actionBusy, setActionBusy] = useState(false);
+  const [galleryTarget, setGalleryTarget] = useState<{ shopName: string; photos: string[]; index: number } | null>(null);
+
   useEffect(() => {
     if (!target) {
       setIdCardTarget(null);
+      setRejectModalTarget(null);
+      setAccountModalTarget(null);
+      setGalleryTarget(null);
       return;
     }
     const onKey = (e: KeyboardEvent) => {
@@ -407,58 +431,83 @@ export const AdminProfileDrawer: React.FC<AdminProfileDrawerProps> = ({
               )}
             </div>
 
-            <div className="grid grid-cols-2 gap-2">
-              {rider.approvalStatus !== 'BLOCKED' && rider.approvalStatus !== 'REJECTED' && (
+            {(() => {
+              const effStatus = getEffectiveAccountStatus(rider);
+              if (effStatus === 'active') return null;
+              return (
+                <div className="rounded-2xl border border-rose-300 dark:border-rose-500/40 bg-rose-50 dark:bg-rose-950/40 p-3 text-xs space-y-1">
+                  <p className="font-extrabold text-rose-700 dark:text-rose-300">
+                    {effStatus === 'temp_blocked'
+                      ? `Temporarily Suspended${rider.blockedDays ? ` (${rider.blockedDays} days)` : ''} · Unblocks ${formatUnblockDate(rider.blockedUntil)}`
+                      : 'Permanently Blocked'}
+                  </p>
+                  {rider.blockReason && (
+                    <p className="text-rose-900 dark:text-rose-200">{rider.blockReason}</p>
+                  )}
+                </div>
+              );
+            })()}
+
+            <div className="space-y-2 rounded-2xl border border-slate-200/80 dark:border-white/10 bg-slate-50/70 dark:bg-white/[0.03] p-3">
+              <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                Account Actions
+              </p>
+              <div className="grid grid-cols-2 gap-2">
+                {getEffectiveAccountStatus(rider) !== 'active' ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      updatePartnerAccountStatus('rider', rider.uid, { status: 'active' })
+                        .then(() => notify(`${rider.name} account restored!`, 'success'))
+                        .catch((err) => notify(err instanceof Error ? err.message : 'Restore failed', 'error'));
+                    }}
+                    className="col-span-2 inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-3 text-xs font-bold text-white hover:bg-emerald-700 cursor-pointer"
+                  >
+                    <Check className="h-3.5 w-3.5" /> Unblock / Restore Account
+                  </button>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setAccountModalTarget({ mode: 'temp_block', kind: 'rider', id: rider.uid, name: rider.name })
+                      }
+                      className="inline-flex min-h-[38px] items-center justify-center gap-1 rounded-xl border border-amber-300 bg-amber-50 px-2.5 text-[11px] font-bold text-amber-800 hover:bg-amber-100 dark:border-amber-500/40 dark:bg-amber-950/40 dark:text-amber-300 cursor-pointer"
+                    >
+                      <CalendarClock className="h-3.5 w-3.5" /> Temp Block
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setAccountModalTarget({ mode: 'perm_block', kind: 'rider', id: rider.uid, name: rider.name })
+                      }
+                      className="inline-flex min-h-[38px] items-center justify-center gap-1 rounded-xl border border-rose-200 bg-rose-50 px-2.5 text-[11px] font-bold text-rose-700 hover:bg-rose-100 dark:border-rose-500/35 dark:bg-rose-950/40 dark:text-rose-300 cursor-pointer"
+                    >
+                      <Ban className="h-3.5 w-3.5" /> Perm Block
+                    </button>
+                  </>
+                )}
+                {rider.approvalStatus !== 'REJECTED' && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setRejectModalTarget({ kind: 'rider', id: rider.uid, name: rider.name })
+                    }
+                    className="inline-flex min-h-[38px] items-center justify-center gap-1 rounded-xl border border-orange-300 bg-orange-50 px-2.5 text-[11px] font-bold text-orange-800 hover:bg-orange-100 dark:border-orange-500/40 dark:bg-orange-950/40 dark:text-orange-300 cursor-pointer"
+                  >
+                    <X className="h-3.5 w-3.5" /> Reject KYC
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() =>
-                    onRequestConfirm({
-                      title:
-                        rider.approvalStatus === 'PENDING_KYC'
-                          ? `Reject ${rider.name}?`
-                          : `Block ${rider.name}?`,
-                      message:
-                        rider.approvalStatus === 'PENDING_KYC'
-                          ? 'Rider ko turant "KYC Rejected" notice milega.'
-                          : 'Rider ke screen par turant "Account Blocked by Admin" ka message dikhega aur ID offline ho jayegi.',
-                      confirmLabel:
-                        rider.approvalStatus === 'PENDING_KYC' ? 'Reject KYC' : 'Block Rider',
-                      tone: 'warn',
-                      onConfirm: async () => {
-                        await setRiderApprovalStatus(
-                          rider.uid,
-                          rider.approvalStatus === 'PENDING_KYC' ? 'REJECTED' : 'BLOCKED'
-                        );
-                        notify(`${rider.name} updated — notice sent live.`, 'info');
-                      },
-                    })
+                    setAccountModalTarget({ mode: 'delete', kind: 'rider', id: rider.uid, name: rider.name })
                   }
-                  className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3 text-xs font-bold text-rose-700 hover:bg-rose-100 dark:border-rose-500/35 dark:bg-rose-950/40 dark:text-rose-300 cursor-pointer"
+                  className="dg-rose-cta inline-flex min-h-[38px] items-center justify-center gap-1 rounded-xl px-2.5 text-[11px] font-bold text-white cursor-pointer"
                 >
-                  <Ban className="h-3.5 w-3.5" />
-                  {rider.approvalStatus === 'PENDING_KYC' ? 'Reject' : 'Block'}
+                  <Trash2 className="h-3.5 w-3.5" /> Delete Account
                 </button>
-              )}
-              <button
-                type="button"
-                onClick={() =>
-                  onRequestConfirm({
-                    title: `Remove ${rider.name}?`,
-                    message:
-                      'Yeh Rider aur uska KYC permanent delete ho jayega. Rider ke screen par turant "Account Removed by Admin" ka notice aa jayega.',
-                    confirmLabel: 'Remove Forever',
-                    tone: 'danger',
-                    onConfirm: async () => {
-                      await removeRiderAndKyc(rider.uid);
-                      notify(`${rider.name} removed — notice sent live.`, 'info');
-                      onClose();
-                    },
-                  })
-                }
-                className="dg-rose-cta inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl px-3 text-xs font-bold text-white cursor-pointer"
-              >
-                <Trash2 className="h-3.5 w-3.5" /> Remove
-              </button>
+              </div>
             </div>
           </div>
         </>
@@ -675,6 +724,31 @@ export const AdminProfileDrawer: React.FC<AdminProfileDrawerProps> = ({
             </div>
           </div>
 
+          {(() => {
+            const anglePhotos = getShopPhotoList(shop, kyc);
+            if (anglePhotos.length === 0) return null;
+            return (
+              <div className="mt-5 space-y-2">
+                <h3 className="text-xs font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+                  <Images className="h-3.5 w-3.5 dg-admin-accent-text" />
+                  Shop Photo Angles ({anglePhotos.length})
+                </h3>
+                <div className="grid grid-cols-4 gap-2">
+                  {anglePhotos.slice(0, 4).map((url, idx) => (
+                    <button
+                      key={`${shop.id}-drawer-ang-${idx}`}
+                      type="button"
+                      onClick={() => setGalleryTarget({ shopName: shop.name, photos: anglePhotos, index: idx })}
+                      className="overflow-hidden rounded-xl border border-slate-200 bg-slate-50 hover:border-emerald-400 dark:border-white/10 dark:bg-white/5 cursor-pointer"
+                    >
+                      <img src={url} alt={`Angle ${idx + 1}`} className="h-14 w-full object-cover" />
+                    </button>
+                  ))}
+                </div>
+              </div>
+            );
+          })()}
+
           {photos.length > 0 && (
             <div className="mt-5 space-y-2.5">
               <h3 className="text-xs font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
@@ -749,49 +823,83 @@ export const AdminProfileDrawer: React.FC<AdminProfileDrawerProps> = ({
               )}
             </div>
 
-            <div className="grid grid-cols-2 gap-2">
-              {shop.approvalStatus !== 'REJECTED' && (
+            {(() => {
+              const effStatus = getEffectiveAccountStatus(shop);
+              if (effStatus === 'active') return null;
+              return (
+                <div className="rounded-2xl border border-rose-300 dark:border-rose-500/40 bg-rose-50 dark:bg-rose-950/40 p-3 text-xs space-y-1">
+                  <p className="font-extrabold text-rose-700 dark:text-rose-300">
+                    {effStatus === 'temp_blocked'
+                      ? `Temporarily Suspended${shop.blockedDays ? ` (${shop.blockedDays} days)` : ''} · Unblocks ${formatUnblockDate(shop.blockedUntil)}`
+                      : 'Permanently Blocked'}
+                  </p>
+                  {shop.blockReason && (
+                    <p className="text-rose-900 dark:text-rose-200">{shop.blockReason}</p>
+                  )}
+                </div>
+              );
+            })()}
+
+            <div className="space-y-2 rounded-2xl border border-slate-200/80 dark:border-white/10 bg-slate-50/70 dark:bg-white/[0.03] p-3">
+              <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                Account Actions
+              </p>
+              <div className="grid grid-cols-2 gap-2">
+                {getEffectiveAccountStatus(shop) !== 'active' ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      updatePartnerAccountStatus('shop', shop.id, { status: 'active' })
+                        .then(() => notify(`${shop.name} account restored!`, 'success'))
+                        .catch((err) => notify(err instanceof Error ? err.message : 'Restore failed', 'error'));
+                    }}
+                    className="col-span-2 inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-3 text-xs font-bold text-white hover:bg-emerald-700 cursor-pointer"
+                  >
+                    <Check className="h-3.5 w-3.5" /> Unblock / Restore Account
+                  </button>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setAccountModalTarget({ mode: 'temp_block', kind: 'shop', id: shop.id, name: shop.name })
+                      }
+                      className="inline-flex min-h-[38px] items-center justify-center gap-1 rounded-xl border border-amber-300 bg-amber-50 px-2.5 text-[11px] font-bold text-amber-800 hover:bg-amber-100 dark:border-amber-500/40 dark:bg-amber-950/40 dark:text-amber-300 cursor-pointer"
+                    >
+                      <CalendarClock className="h-3.5 w-3.5" /> Temp Block
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setAccountModalTarget({ mode: 'perm_block', kind: 'shop', id: shop.id, name: shop.name })
+                      }
+                      className="inline-flex min-h-[38px] items-center justify-center gap-1 rounded-xl border border-rose-200 bg-rose-50 px-2.5 text-[11px] font-bold text-rose-700 hover:bg-rose-100 dark:border-rose-500/35 dark:bg-rose-950/40 dark:text-rose-300 cursor-pointer"
+                    >
+                      <Ban className="h-3.5 w-3.5" /> Perm Block
+                    </button>
+                  </>
+                )}
+                {shop.approvalStatus !== 'REJECTED' && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setRejectModalTarget({ kind: 'shop', id: shop.id, name: shop.name })
+                    }
+                    className="inline-flex min-h-[38px] items-center justify-center gap-1 rounded-xl border border-orange-300 bg-orange-50 px-2.5 text-[11px] font-bold text-orange-800 hover:bg-orange-100 dark:border-orange-500/40 dark:bg-orange-950/40 dark:text-orange-300 cursor-pointer"
+                  >
+                    <X className="h-3.5 w-3.5" /> Reject KYC
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() =>
-                    onRequestConfirm({
-                      title: `Block / Reject ${shop.name}?`,
-                      message:
-                        'Shopkeeper ke screen par turant "Shop Blocked / KYC Rejected" ka notice dikhega aur dukaan offline ho jayegi.',
-                      confirmLabel: 'Block Shop',
-                      tone: 'warn',
-                      onConfirm: async () => {
-                        await setShopApprovalStatus(shop.id, 'REJECTED');
-                        notify(`${shop.name} blocked — notice sent live.`, 'info');
-                      },
-                    })
+                    setAccountModalTarget({ mode: 'delete', kind: 'shop', id: shop.id, name: shop.name })
                   }
-                  className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3 text-xs font-bold text-rose-700 hover:bg-rose-100 dark:border-rose-500/35 dark:bg-rose-950/40 dark:text-rose-300 cursor-pointer"
+                  className="dg-rose-cta inline-flex min-h-[38px] items-center justify-center gap-1 rounded-xl px-2.5 text-[11px] font-bold text-white cursor-pointer"
                 >
-                  <Ban className="h-3.5 w-3.5" />
-                  {shop.approvalStatus === 'PENDING_KYC' ? 'Reject' : 'Block'}
+                  <Trash2 className="h-3.5 w-3.5" /> Delete Account
                 </button>
-              )}
-              <button
-                type="button"
-                onClick={() =>
-                  onRequestConfirm({
-                    title: `Remove ${shop.name}?`,
-                    message:
-                      'Yeh shop aur uska KYC permanent delete ho jayega. Shopkeeper ke screen par turant "Account Removed by Admin" ka notice aa jayega.',
-                    confirmLabel: 'Remove Forever',
-                    tone: 'danger',
-                    onConfirm: async () => {
-                      await removeShopAndKyc(shop.id);
-                      notify(`${shop.name} removed — notice sent live.`, 'info');
-                      onClose();
-                    },
-                  })
-                }
-                className="dg-rose-cta inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl px-3 text-xs font-bold text-white cursor-pointer"
-              >
-                <Trash2 className="h-3.5 w-3.5" /> Remove
-              </button>
+              </div>
             </div>
           </div>
         </>
@@ -1051,6 +1159,77 @@ export const AdminProfileDrawer: React.FC<AdminProfileDrawerProps> = ({
           />
         </Suspense>
       )}
+      <RejectPartnerModal
+        open={Boolean(rejectModalTarget)}
+        kind={rejectModalTarget?.kind || 'shop'}
+        partnerName={rejectModalTarget?.name || ''}
+        busy={actionBusy}
+        onClose={() => setRejectModalTarget(null)}
+        onConfirm={async ({ reason, flaggedFields }) => {
+          if (!rejectModalTarget) return;
+          setActionBusy(true);
+          try {
+            await rejectPartnerWithRemarks(rejectModalTarget.kind, rejectModalTarget.id, {
+              reason,
+              flaggedFields,
+            });
+            notify(`${rejectModalTarget.name} rejected with remarks.`, 'info');
+            setRejectModalTarget(null);
+          } catch (err) {
+            notify(err instanceof Error ? err.message : 'Reject failed.', 'error');
+          } finally {
+            setActionBusy(false);
+          }
+        }}
+      />
+      <AccountActionModal
+        open={Boolean(accountModalTarget)}
+        mode={accountModalTarget?.mode || 'temp_block'}
+        kind={accountModalTarget?.kind || 'shop'}
+        partnerName={accountModalTarget?.name || ''}
+        busy={actionBusy}
+        onClose={() => setAccountModalTarget(null)}
+        onConfirm={async ({ days, reason }) => {
+          if (!accountModalTarget) return;
+          setActionBusy(true);
+          try {
+            if (accountModalTarget.mode === 'delete') {
+              if (accountModalTarget.kind === 'shop') {
+                await removeShopAndKyc(accountModalTarget.id);
+              } else {
+                await removeRiderAndKyc(accountModalTarget.id);
+              }
+              notify(`${accountModalTarget.name} permanently deleted.`, 'info');
+              setAccountModalTarget(null);
+              onClose();
+            } else {
+              await updatePartnerAccountStatus(accountModalTarget.kind, accountModalTarget.id, {
+                status: accountModalTarget.mode === 'temp_block' ? 'temp_blocked' : 'perm_blocked',
+                blockedDays: days,
+                reason,
+              });
+              notify(
+                accountModalTarget.mode === 'temp_block'
+                  ? `${accountModalTarget.name} suspended for ${days} day(s).`
+                  : `${accountModalTarget.name} permanently blocked.`,
+                'info'
+              );
+              setAccountModalTarget(null);
+            }
+          } catch (err) {
+            notify(err instanceof Error ? err.message : 'Action failed.', 'error');
+          } finally {
+            setActionBusy(false);
+          }
+        }}
+      />
+      <ShopPhotosGalleryModal
+        open={Boolean(galleryTarget)}
+        shopName={galleryTarget?.shopName || ''}
+        photos={galleryTarget?.photos || []}
+        initialIndex={galleryTarget?.index || 0}
+        onClose={() => setGalleryTarget(null)}
+      />
     </>,
     document.body
   );

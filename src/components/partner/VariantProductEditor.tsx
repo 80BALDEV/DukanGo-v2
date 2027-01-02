@@ -1,14 +1,18 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, CheckCircle2, Loader2, Pill, Plus, Sparkles, Trash2, X } from 'lucide-react';
+import { AlertTriangle, Bike, Car, CheckCircle2, Loader2, Pill, Plus, Sparkles, Trash2, Wrench, X } from 'lucide-react';
 import {
   calcPerUnitRate,
   getMainCategoryConfig,
   getProductVariants,
   getVariantDiscountPct,
+  SPARE_PART_GROUPS,
+  SPARE_PART_MODEL_SUGGESTIONS,
+  SPARE_PART_VEHICLE_TYPES,
 } from '../../constants/catalogTree';
 import { fetchMasterCatalogByCategory } from '../../firebase/firestoreService';
-import { MainShopCategory, ProductVariant } from '../../types/domain';
+import { MainShopCategory, ProductVariant, SparePartVehicleType } from '../../types/domain';
 import { MasterCatalogItemDoc, ProductDoc } from '../../types/firebase';
+import { parseSparePartMeta, stripSparePartTagFromDescription } from '../../utils/accountHelpers';
 import { filterMasterCatalogSuggestions } from '../../utils/catalogSearch';
 import { CameraPhotoCapture } from '../media/CameraPhotoCapture';
 import { VoiceMicButton } from './VoiceMicButton';
@@ -38,6 +42,9 @@ interface VariantProductEditorProps {
     imageUrl?: string;
     lowStockThreshold?: number;
     variants: ProductVariant[];
+    vehicleType?: SparePartVehicleType;
+    partGroup?: string;
+    compatibleModels?: string;
   }) => Promise<void>;
 }
 
@@ -69,11 +76,18 @@ export const VariantProductEditor: React.FC<VariantProductEditorProps> = ({
   const catConfig = useMemo(() => getMainCategoryConfig(shopCategory), [shopCategory]);
   const subCategories = catConfig.subCategories;
 
+  const parsedInitialSpare = useMemo(() => parseSparePartMeta(initialProduct || undefined), [initialProduct]);
   const [name, setName] = useState(initialProduct?.name || '');
   const [brand, setBrand] = useState(initialProduct?.brand || '');
   const [netQuantity, setNetQuantity] = useState(initialProduct?.netQuantity || '');
-  const [description, setDescription] = useState(initialProduct?.description || '');
+  const [description, setDescription] = useState(stripSparePartTagFromDescription(initialProduct?.description));
+  const [vehicleType, setVehicleType] = useState<SparePartVehicleType>(
+    parsedInitialSpare.vehicleType || '2-Wheeler (Bike/Scooter)'
+  );
+  const [partGroup, setPartGroup] = useState<string>(parsedInitialSpare.partGroup || 'General Bike Part');
+  const [compatibleModels, setCompatibleModels] = useState<string>(parsedInitialSpare.compatibleModels || '');
   const [imageUrl, setImageUrl] = useState(initialProduct?.imageUrl || '');
+  const isAutoCategory = shopCategory === 'Automobile & Spare Parts';
   const [lowStockThreshold, setLowStockThreshold] = useState<string>(
     String(
       typeof initialProduct?.lowStockThreshold === 'number'
@@ -309,6 +323,13 @@ export const VariantProductEditor: React.FC<VariantProductEditorProps> = ({
       imageUrl: imageUrl || undefined,
       lowStockThreshold: Math.max(0, Math.min(1000, Math.round(Number(lowStockThreshold) || 0))),
       variants: validVariants,
+      ...(isAutoCategory
+        ? {
+            vehicleType,
+            partGroup: partGroup.trim() || undefined,
+            compatibleModels: compatibleModels.trim() || undefined,
+          }
+        : {}),
     });
   };
 
@@ -335,6 +356,16 @@ export const VariantProductEditor: React.FC<VariantProductEditorProps> = ({
           <X className="h-4 w-4" />
         </button>
       </div>
+
+      {/* Bike-delivery bulky item guardrail banner for Automobile & Spare Parts */}
+      {isAutoCategory && (
+        <div className="flex items-start gap-2.5 rounded-2xl border border-amber-300 dark:border-amber-500/50 bg-amber-50 dark:bg-amber-950/40 px-3.5 py-3 text-xs font-semibold text-amber-900 dark:text-amber-200">
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+          <span>
+            Only 2-wheeler parts &amp; compact car items (brake pads, filters, bulbs, horns, stickers) allowed — bulky car parts (tyres, bumpers, batteries, body panels) are not permitted for bike delivery.
+          </span>
+        </div>
+      )}
 
       {/* Category Hierarchy */}
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -569,6 +600,99 @@ export const VariantProductEditor: React.FC<VariantProductEditorProps> = ({
           </label>
         </div>
       </div>
+
+      {/* Automobile & Spare Parts specific selector */}
+      {isAutoCategory && (
+        <div className="space-y-3 rounded-2xl border border-neutral-200 dark:border-white/10 bg-white dark:bg-[#161b19] p-3.5 sm:p-4">
+          <div className="space-y-1.5">
+            <p className="text-xs font-bold text-neutral-800 dark:text-zinc-200">Vehicle Type *</p>
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+              {SPARE_PART_VEHICLE_TYPES.map((vt) => {
+                const active = vehicleType === vt;
+                const Icon = vt.startsWith('2-') ? Bike : vt.startsWith('4-') ? Car : Wrench;
+                const colorClass = vt.startsWith('2-')
+                  ? active
+                    ? 'border-sky-500 bg-sky-50 text-sky-800 dark:bg-sky-950/60 dark:text-sky-200'
+                    : 'border-neutral-200 dark:border-white/15 text-neutral-700 dark:text-zinc-300'
+                  : vt.startsWith('4-')
+                    ? active
+                      ? 'border-indigo-500 bg-indigo-50 text-indigo-800 dark:bg-indigo-950/60 dark:text-indigo-200'
+                      : 'border-neutral-200 dark:border-white/15 text-neutral-700 dark:text-zinc-300'
+                    : active
+                      ? 'border-amber-500 bg-amber-50 text-amber-900 dark:bg-amber-950/60 dark:text-amber-200'
+                      : 'border-neutral-200 dark:border-white/15 text-neutral-700 dark:text-zinc-300';
+                return (
+                  <button
+                    key={vt}
+                    type="button"
+                    onClick={() => setVehicleType(vt)}
+                    className={`flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl border px-3 text-xs font-bold transition cursor-pointer ${colorClass}`}
+                  >
+                    <Icon className="h-4 w-4 shrink-0" />
+                    <span className="truncate">{vt}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="space-y-1.5">
+            <p className="text-xs font-bold text-neutral-800 dark:text-zinc-200">Part Group</p>
+            <div className="flex flex-wrap gap-1.5">
+              {SPARE_PART_GROUPS.map((grp) => (
+                <button
+                  key={grp}
+                  type="button"
+                  onClick={() => setPartGroup(grp)}
+                  className={`rounded-lg border px-2.5 py-1 text-[11px] font-bold transition cursor-pointer ${
+                    partGroup === grp
+                      ? 'border-neutral-900 bg-neutral-900 text-white dark:border-emerald-500 dark:bg-emerald-600'
+                      : 'border-neutral-200 dark:border-white/15 bg-neutral-50 dark:bg-[#0f1412] text-neutral-700 dark:text-zinc-300'
+                  }`}
+                >
+                  {grp}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="space-y-1.5">
+            <label className="block">
+              <span className="text-xs font-bold text-neutral-800 dark:text-zinc-200">
+                Compatible Models (comma-separated)
+              </span>
+              <input
+                type="text"
+                maxLength={140}
+                value={compatibleModels}
+                onChange={(e) => setCompatibleModels(e.target.value)}
+                placeholder="e.g. Splendor, Activa, Pulsar, Swift, WagonR, Universal"
+                className="mt-1 min-h-[42px] w-full rounded-xl border border-neutral-300 dark:border-white/15 bg-white dark:bg-[#0f1412] px-3 text-sm text-neutral-950 dark:text-zinc-100 placeholder:text-neutral-400 focus:border-neutral-900 dark:focus:border-emerald-500 focus:outline-none"
+              />
+            </label>
+            <div className="flex flex-wrap gap-1">
+              {SPARE_PART_MODEL_SUGGESTIONS.map((m) => (
+                <button
+                  key={m}
+                  type="button"
+                  onClick={() => {
+                    const current = compatibleModels
+                      .split(',')
+                      .map((s) => s.trim())
+                      .filter(Boolean);
+                    if (!current.includes(m)) {
+                      setCompatibleModels([...current, m].join(', '));
+                    }
+                  }}
+                  className="rounded-md border border-neutral-200 dark:border-white/10 bg-neutral-50 dark:bg-white/[0.04] px-2 py-0.5 text-[10px] font-semibold text-neutral-600 dark:text-zinc-300 hover:border-emerald-400 cursor-pointer"
+                >
+                  + {m}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Category-specific attribute controls */}
       {(catConfig.hasColorOption || catConfig.hasRxToggle || catConfig.hasEgglessVegToggle) && (

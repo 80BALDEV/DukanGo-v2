@@ -10,11 +10,13 @@ import {
   ProductVariant,
   RateCardConfig,
   ShopCategory,
+  SparePartVehicleType,
   SupportTicketStatus,
 } from './domain';
 
 export type ShopApprovalStatus = 'PENDING_KYC' | 'APPROVED' | 'PAUSED' | 'REJECTED';
 export type RiderApprovalStatus = 'PENDING_KYC' | 'APPROVED' | 'BLOCKED' | 'REJECTED';
+export type PartnerAccountStatus = 'active' | 'temp_blocked' | 'perm_blocked';
 
 export interface CustomerProfileDoc {
   uid: string;
@@ -57,6 +59,7 @@ export interface ShopDoc {
   lat: number;
   lng: number;
   image?: string;
+  shopPhotos?: string[];
   upiId: string;
   etaMinutes?: string;
   rating?: number;
@@ -66,6 +69,15 @@ export interface ShopDoc {
   isFeatured?: boolean;
   subscriptionActive?: boolean;
   approvalStatus: ShopApprovalStatus;
+  rejectionReason?: string;
+  rejectedAt?: Timestamp | string | null;
+  flaggedFields?: string[];
+  resubmittedAt?: Timestamp | string | null;
+  accountStatus?: PartnerAccountStatus;
+  blockedUntil?: Timestamp | string | number | null;
+  blockedDays?: number | null;
+  blockReason?: string;
+  blockedAt?: Timestamp | string | null;
   storeSalePercent?: number;
   storeSaleActive?: boolean;
   offersDisabledByAdmin?: boolean;
@@ -89,6 +101,8 @@ export interface ShopKycDoc {
   cardImageUrl?: string;
   profilePhotoUrl?: string;
   bannerPhotoUrl?: string;
+  shopPhotos?: string[];
+  resubmittedAt?: Timestamp | string | null;
   aadhaarNumber?: string;
   aadhaarPhotoUrl?: string;
   panNumber?: string;
@@ -127,6 +141,9 @@ export interface ProductDoc {
   imageUrl?: string;
   lowStockThreshold?: number;
   variants?: ProductVariant[];
+  vehicleType?: SparePartVehicleType;
+  partGroup?: string;
+  compatibleModels?: string;
   createdAt?: Timestamp | null;
   updatedAt?: Timestamp | null;
 }
@@ -146,6 +163,15 @@ export interface RiderDoc {
   isOnline: boolean;
   outOfZone?: boolean;
   approvalStatus: RiderApprovalStatus;
+  rejectionReason?: string;
+  rejectedAt?: Timestamp | string | null;
+  flaggedFields?: string[];
+  resubmittedAt?: Timestamp | string | null;
+  accountStatus?: PartnerAccountStatus;
+  blockedUntil?: Timestamp | string | number | null;
+  blockedDays?: number | null;
+  blockReason?: string;
+  blockedAt?: Timestamp | string | null;
   rating?: number;
   lat: number;
   lng: number;
@@ -171,6 +197,7 @@ export interface RiderKycDoc {
   licenseNumber: string;
   idCardUrl?: string;
   profilePhotoUrl?: string;
+  resubmittedAt?: Timestamp | string | null;
   aadhaarNumber?: string;
   aadhaarPhotoUrl?: string;
   panNumber?: string;
@@ -358,7 +385,11 @@ export interface SupportTicketDoc {
     | 'Missing / Wrong Item'
     | 'Payment / Refund'
     | 'OTP / Handover'
+    | 'Account Block Appeal'
     | 'Other';
+  ticketCategory?: string;
+  blockStatus?: PartnerAccountStatus;
+  partnerIdCode?: string;
   message: string;
   status: SupportTicketStatus;
   resolutionNote?: string;

@@ -70,6 +70,7 @@ import {
   updateProductFull,
   updateProductPrice,
   updateShopOpenToggle,
+  updateShopPhotosForOwner,
   updateShopStoreSale,
   upsertMasterCatalogTemplate,
 } from '../firebase/firestoreService';
@@ -85,8 +86,17 @@ import { OrderDoc, ProductDoc, RiderDoc, ServiceCityDoc, ShopDoc, ShopKycDoc } f
 import { formatINR, formatJoinedDate, formatTime, sanitizeUrl, sendLocalNotification } from '../utils/format';
 import { PhoneOtpLoginCard } from '../components/auth/PhoneOtpLoginCard';
 import { CameraPhotoCapture } from '../components/media/CameraPhotoCapture';
+import { ShopPhotosUploader } from '../components/media/ShopPhotosUploader';
+import { AccountSuspendedScreen } from '../components/partner/AccountSuspendedScreen';
 import { VariantProductEditor } from '../components/partner/VariantProductEditor';
 import { VoiceMicButton } from '../components/partner/VoiceMicButton';
+import {
+  getEffectiveAccountStatus,
+  getShopPhotoList,
+  isPartnerBlocked,
+  stripSparePartTagFromDescription,
+} from '../utils/accountHelpers';
+import { SparePartBadge } from '../components/partner/SparePartBadge';
 import { ThemeToggleButton } from '../context/ThemeContext';
 import { DukanGoLogo } from '../components/DukanGoLogo';
 import { PortalSkeleton } from '../components/PortalSkeleton';
@@ -161,6 +171,9 @@ export const ShopkeeperPortal: React.FC = () => {
   const [lng, setLng] = useState(REWARI_DEFAULT_COORDS.lng);
   const [upiId, setUpiId] = useState('');
   const [shopImageUrl, setShopImageUrl] = useState('');
+  const [shopPhotos, setShopPhotos] = useState<string[]>([]);
+  const [savingShopPhotos, setSavingShopPhotos] = useState(false);
+  const [editingProfilePhotos, setEditingProfilePhotos] = useState(false);
   const [cardType, setCardType] = useState(CARD_TYPES[0]);
   const [cardNumber, setCardNumber] = useState('');
   const [cardImageUrl, setCardImageUrl] = useState('');
@@ -323,6 +336,11 @@ export const ShopkeeperPortal: React.FC = () => {
         setCardImageUrl(existingKyc.cardImageUrl || '');
         setProfilePhotoUrl(existingKyc.profilePhotoUrl || user.photoURL || '');
         setShopImageUrl(existingKyc.bannerPhotoUrl || '');
+        if (Array.isArray(existingKyc.shopPhotos) && existingKyc.shopPhotos.length > 0) {
+          setShopPhotos(existingKyc.shopPhotos);
+        } else if (existingKyc.bannerPhotoUrl) {
+          setShopPhotos([existingKyc.bannerPhotoUrl]);
+        }
         setAadhaarNumber(existingKyc.aadhaarNumber || '');
         setAadhaarPhotoUrl(existingKyc.aadhaarPhotoUrl || '');
         setPanNumber(existingKyc.panNumber || '');
@@ -624,8 +642,9 @@ export const ShopkeeperPortal: React.FC = () => {
           lat,
           lng,
           upiId,
-          image: shopImageUrl || activeCatConfig.image || CATEGORY_IMAGES[category],
-          bannerPhotoUrl: shopImageUrl || activeCatConfig.image || CATEGORY_IMAGES[category],
+          image: shopPhotos[0] || shopImageUrl || activeCatConfig.image || CATEGORY_IMAGES[category],
+          bannerPhotoUrl: shopPhotos[0] || shopImageUrl || activeCatConfig.image || CATEGORY_IMAGES[category],
+          shopPhotos: shopPhotos.length > 0 ? shopPhotos : shopImageUrl ? [shopImageUrl] : [],
           cardType,
           cardNumber: finalLicenseNum,
           cardImageUrl: shopLicensePhotoUrl || cardImageUrl,
@@ -1180,15 +1199,15 @@ export const ShopkeeperPortal: React.FC = () => {
               maxDimension={420}
               maxChars={48000}
             />
-            <CameraPhotoCapture
-              label="Shop Banner / Front Photo"
-              helperText="Shown to customers on DukanGo"
-              value={shopImageUrl}
-              onChange={setShopImageUrl}
-              facingMode="environment"
-              maxDimension={560}
-              maxChars={68000}
-            />
+            <div className="sm:col-span-2">
+              <ShopPhotosUploader
+                photos={shopPhotos}
+                onChange={(next) => {
+                  setShopPhotos(next);
+                  if (next[0]) setShopImageUrl(next[0]);
+                }}
+              />
+            </div>
 
             <div className="sm:col-span-2 border-t border-neutral-100 dark:border-white/10 pt-3">
               <p className="text-xs font-bold text-neutral-950 dark:text-zinc-100">Shop Details</p>
@@ -1622,6 +1641,26 @@ export const ShopkeeperPortal: React.FC = () => {
     );
   }
 
+  // Account Suspension / Block lock screen (auto-expires when Date.now() > blockedUntil)
+  if (isPartnerBlocked(shop)) {
+    return (
+      <div className="flex h-[100dvh] w-full flex-col overflow-y-auto overflow-x-hidden [-webkit-overflow-scrolling:touch] bg-[#f9f2e8]/45 dark:bg-[#0d1110] pt-safe pb-safe">
+        <AccountSuspendedScreen
+          role="shopkeeper"
+          uid={user.uid}
+          partnerIdCode={getDisplayIdCode(shop.idCode, 'shop')}
+          partnerName={shop.name}
+          phone={kyc?.phone || user.phoneNumber || ''}
+          accountStatus={getEffectiveAccountStatus(shop)}
+          blockedUntil={shop.blockedUntil}
+          blockedDays={shop.blockedDays}
+          blockReason={shop.blockReason}
+          onSignOut={() => void signOutUser()}
+        />
+      </div>
+    );
+  }
+
   // Waiting / Paused / Rejected status gate (auto-flips live when Admin approves!)
   if (shop.approvalStatus !== 'APPROVED') {
     const isRejected = shop.approvalStatus === 'REJECTED';
@@ -1647,18 +1686,40 @@ export const ShopkeeperPortal: React.FC = () => {
           </div>
           <h1 className="text-2xl font-extrabold text-neutral-950 dark:text-zinc-100">
             {isRejected
-              ? 'Shop Blocked / KYC Rejected'
+              ? 'Changes Requested / KYC Rejected'
               : isPaused
                 ? 'Shop Paused by Admin'
                 : 'Verification Pending'}
           </h1>
           <p className="text-sm text-neutral-600 dark:text-zinc-400 leading-relaxed">
             {isRejected
-              ? 'Admin ne aapki shop block / reject kar di hai. Kripya apni shop & KYC details update karke resubmit karein ya Admin se sampark karein.'
+              ? 'Please review the Admin remarks below, re-upload corrected documents or shop angle photos, and resubmit for approval.'
               : isPaused
                 ? 'Admin ne aapki shop ko temporarily pause kar diya hai. Jab tak Admin dobara activate nahi karega, naye orders nahi aayenge.'
                 : `${shop.name} has been submitted for KYC verification. This screen will unlock automatically the instant Admin approves your shop.`}
           </p>
+          {isRejected && (shop.rejectionReason || (shop.flaggedFields && shop.flaggedFields.length > 0)) && (
+            <div className="rounded-2xl border border-rose-300 dark:border-rose-500/45 bg-rose-50 dark:bg-rose-950/40 p-4 text-left space-y-2">
+              <p className="text-[11px] font-extrabold uppercase tracking-wider text-rose-700 dark:text-rose-300">
+                Admin Remarks
+              </p>
+              <p className="text-xs sm:text-sm font-semibold text-rose-900 dark:text-rose-200 whitespace-pre-wrap">
+                {shop.rejectionReason || 'Please update your flagged documents and resubmit.'}
+              </p>
+              {Array.isArray(shop.flaggedFields) && shop.flaggedFields.length > 0 && (
+                <div className="flex flex-wrap gap-1.5 pt-1">
+                  {shop.flaggedFields.map((field) => (
+                    <span
+                      key={field}
+                      className="rounded-md border border-amber-300 dark:border-amber-500/40 bg-amber-100 dark:bg-amber-950/60 px-2 py-0.5 text-[10px] font-bold text-amber-900 dark:text-amber-200"
+                    >
+                      Fix: {field}
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
           <div className="rounded-2xl bg-neutral-50 dark:bg-[#0f1412] p-4 text-left text-xs text-neutral-800 dark:text-zinc-300 space-y-1.5 border border-neutral-100 dark:border-white/10">
             <p>
               <strong>Shop:</strong> {shop.name} ({shop.category})
@@ -1687,9 +1748,9 @@ export const ShopkeeperPortal: React.FC = () => {
             <button
               type="button"
               onClick={() => setEditingRejected(true)}
-              className="min-h-[46px] w-full rounded-2xl bg-orange-600 text-sm font-bold text-white cursor-pointer"
+              className="min-h-[46px] w-full rounded-2xl bg-orange-600 text-sm font-bold text-white cursor-pointer hover:bg-orange-700"
             >
-              Update &amp; Resubmit KYC
+              Re-upload &amp; Resubmit for Approval
             </button>
           )}
           <button
@@ -2701,8 +2762,13 @@ export const ShopkeeperPortal: React.FC = () => {
                                 · <span className="line-through font-mono">{formatINR(mrpVal)}</span> MRP
                               </>
                             ) : null}
-                            {product.description ? ` · ${product.description}` : ''}
+                            {stripSparePartTagFromDescription(product.description)
+                              ? ` · ${stripSparePartTagFromDescription(product.description)}`
+                              : ''}
                           </p>
+                          <div className="mt-1">
+                            <SparePartBadge product={product} compact />
+                          </div>
                           {variants.length > 1 && (
                             <div className="mt-2 flex flex-wrap gap-1.5">
                               {variants.map((v) => (
@@ -2935,6 +3001,69 @@ export const ShopkeeperPortal: React.FC = () => {
                 <IdCard className="h-4.5 w-4.5 text-orange-300" />
                 <span>Shop ID Card</span>
               </button>
+              <div className="rounded-2xl border border-neutral-200 dark:border-white/10 bg-neutral-50/70 dark:bg-[#0f1412] p-3.5 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <p className="text-xs font-extrabold text-neutral-900 dark:text-zinc-100">
+                      Shop Photos ({getShopPhotoList(shop, kyc).length}/4 angles)
+                    </p>
+                    <p className="text-[11px] text-neutral-500 dark:text-zinc-400">
+                      Helps riders locate your shop quickly for pickup.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (!editingProfilePhotos) {
+                        setShopPhotos(getShopPhotoList(shop, kyc));
+                      }
+                      setEditingProfilePhotos((v) => !v);
+                    }}
+                    className="rounded-lg border border-neutral-300 dark:border-white/15 bg-white dark:bg-[#161b19] px-2.5 py-1 text-[11px] font-bold text-neutral-800 dark:text-zinc-200 cursor-pointer"
+                  >
+                    {editingProfilePhotos ? 'Close' : 'Edit Photos'}
+                  </button>
+                </div>
+                {!editingProfilePhotos && getShopPhotoList(shop, kyc).length > 0 && (
+                  <div className="grid grid-cols-4 gap-2">
+                    {getShopPhotoList(shop, kyc).slice(0, 4).map((url, idx) => (
+                      <img
+                        key={`${idx}-${url.slice(0, 16)}`}
+                        src={url}
+                        alt={`Shop angle ${idx + 1}`}
+                        className="aspect-square w-full rounded-xl object-cover border border-neutral-200 dark:border-white/10"
+                      />
+                    ))}
+                  </div>
+                )}
+                {editingProfilePhotos && (
+                  <div className="space-y-2.5 pt-1">
+                    <ShopPhotosUploader photos={shopPhotos} onChange={setShopPhotos} />
+                    <button
+                      type="button"
+                      disabled={savingShopPhotos || shopPhotos.length === 0}
+                      onClick={async () => {
+                        setSavingShopPhotos(true);
+                        try {
+                          await updateShopPhotosForOwner(shop.id, shopPhotos);
+                          const refreshed = await getShopKyc(user.uid);
+                          if (refreshed) setKyc(refreshed);
+                          setEditingProfilePhotos(false);
+                          notify('Shop angle photos updated!', 'success');
+                        } catch (err) {
+                          notify(err instanceof Error ? err.message : 'Could not update photos.', 'error');
+                        } finally {
+                          setSavingShopPhotos(false);
+                        }
+                      }}
+                      className="inline-flex min-h-[42px] w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 text-xs font-bold text-white hover:bg-emerald-700 disabled:opacity-60 cursor-pointer"
+                    >
+                      {savingShopPhotos && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                      Save Shop Photos
+                    </button>
+                  </div>
+                )}
+              </div>
               <LanguageSelector variant="card" />
               <div className="divide-y divide-neutral-100 dark:divide-white/10 text-sm">
                 {(shop.city || shop.state) && (

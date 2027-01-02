@@ -15,6 +15,7 @@ import {
   markOrdersRiderPayoutPaid,
   markOrdersShopPayoutPaid,
   markRefundBankCreditReceived,
+  rejectPartnerWithRemarks,
   rejectRefundRequest,
   reviewCashDeposit,
   setRiderApprovalStatus,
@@ -31,7 +32,10 @@ import {
   ShopDoc,
   ShopKycDoc,
 } from '../../types/firebase';
+import { getShopPhotoList, wasPartnerResubmitted } from '../../utils/accountHelpers';
 import { formatINR } from '../../utils/format';
+import { ShopPhotosGalleryModal } from '../media/ShopPhotosGalleryModal';
+import { RejectPartnerModal } from './AdminPartnerModals';
 import { ProfileDrawerTarget } from './adminTypes';
 
 interface AdminApprovalsCenterProps {
@@ -67,6 +71,8 @@ export const AdminApprovalsCenter: React.FC<AdminApprovalsCenterProps> = ({
   const [refundModeMap, setRefundModeMap] = useState<Record<string, ManualPayoutMode>>({});
   const [refundUtrMap, setRefundUtrMap] = useState<Record<string, string>>({});
   const [refundNoteMap, setRefundNoteMap] = useState<Record<string, string>>({});
+  const [rejectTarget, setRejectTarget] = useState<{ kind: 'shop' | 'rider'; id: string; name: string } | null>(null);
+  const [galleryTarget, setGalleryTarget] = useState<{ shopName: string; photos: string[]; index: number } | null>(null);
 
   const pendingRiders = useMemo(
     () => riders.filter((r) => r.approvalStatus === 'PENDING_KYC'),
@@ -226,7 +232,14 @@ export const AdminApprovalsCenter: React.FC<AdminApprovalsCenterProps> = ({
                 <article key={r.uid} className="dg-admin-surface rounded-3xl p-4 space-y-3">
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0">
-                      <p className="font-bold text-slate-900 dark:text-white truncate">{r.name}</p>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <p className="font-bold text-slate-900 dark:text-white truncate">{r.name}</p>
+                        {wasPartnerResubmitted(r, kyc) && (
+                          <span className="rounded-md bg-sky-500/15 border border-sky-400/40 px-1.5 py-0.5 text-[10px] font-extrabold text-sky-700 dark:text-sky-300">
+                            Resubmitted
+                          </span>
+                        )}
+                      </div>
                       <p className="text-xs text-slate-500 dark:text-slate-400">
                         {r.vehicle} · {[r.city, r.state].filter(Boolean).join(', ') || r.area}
                       </p>
@@ -268,13 +281,7 @@ export const AdminApprovalsCenter: React.FC<AdminApprovalsCenterProps> = ({
                     <button
                       type="button"
                       disabled={isBusy}
-                      onClick={() =>
-                        void runAction(
-                          `r-${r.uid}`,
-                          () => setRiderApprovalStatus(r.uid, 'REJECTED'),
-                          `${r.name} rejected.`
-                        )
-                      }
+                      onClick={() => setRejectTarget({ kind: 'rider', id: r.uid, name: r.name })}
                       className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-xl border border-rose-300 dark:border-rose-500/30 bg-rose-50 dark:bg-rose-950/40 px-4 text-xs font-bold text-rose-700 dark:text-rose-300 disabled:opacity-60 cursor-pointer"
                     >
                       <XCircle className="h-3.5 w-3.5" /> Reject
@@ -301,7 +308,14 @@ export const AdminApprovalsCenter: React.FC<AdminApprovalsCenterProps> = ({
                 <article key={s.id} className="dg-admin-surface rounded-3xl p-4 space-y-3">
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0">
-                      <p className="font-bold text-slate-900 dark:text-white truncate">{s.name}</p>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <p className="font-bold text-slate-900 dark:text-white truncate">{s.name}</p>
+                        {wasPartnerResubmitted(s, kyc) && (
+                          <span className="rounded-md bg-sky-500/15 border border-sky-400/40 px-1.5 py-0.5 text-[10px] font-extrabold text-sky-700 dark:text-sky-300">
+                            Resubmitted
+                          </span>
+                        )}
+                      </div>
                       <p className="text-xs text-slate-500 dark:text-slate-400">
                         {s.shopCategory || s.category} · {[s.city, s.district, s.state].filter(Boolean).join(', ')}
                       </p>
@@ -317,6 +331,33 @@ export const AdminApprovalsCenter: React.FC<AdminApprovalsCenterProps> = ({
                       Review
                     </button>
                   </div>
+                  {(() => {
+                    const anglePhotos = getShopPhotoList(s, kyc);
+                    if (anglePhotos.length === 0) return null;
+                    return (
+                      <div className="space-y-1">
+                        <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                          Shop Photos ({anglePhotos.length} angle{anglePhotos.length === 1 ? '' : 's'})
+                        </p>
+                        <div className="grid grid-cols-4 gap-1.5">
+                          {anglePhotos.slice(0, 4).map((url, idx) => (
+                            <button
+                              key={`${s.id}-ang-${idx}`}
+                              type="button"
+                              onClick={() => setGalleryTarget({ shopName: s.name, photos: anglePhotos, index: idx })}
+                              className="overflow-hidden rounded-xl border border-slate-200 dark:border-white/10 hover:border-emerald-400 cursor-pointer"
+                            >
+                              <img
+                                src={url}
+                                alt={`${s.name} angle ${idx + 1}`}
+                                className="h-12 w-full object-cover"
+                              />
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    );
+                  })()}
                   <div className="flex gap-2">
                     <button
                       type="button"
@@ -335,13 +376,7 @@ export const AdminApprovalsCenter: React.FC<AdminApprovalsCenterProps> = ({
                     <button
                       type="button"
                       disabled={isBusy}
-                      onClick={() =>
-                        void runAction(
-                          `s-${s.id}`,
-                          () => setShopApprovalStatus(s.id, 'REJECTED'),
-                          `${s.name} rejected.`
-                        )
-                      }
+                      onClick={() => setRejectTarget({ kind: 'shop', id: s.id, name: s.name })}
                       className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-xl border border-rose-300 dark:border-rose-500/30 bg-rose-50 dark:bg-rose-950/40 px-4 text-xs font-bold text-rose-700 dark:text-rose-300 disabled:opacity-60 cursor-pointer"
                     >
                       <XCircle className="h-3.5 w-3.5" /> Reject
@@ -668,6 +703,32 @@ export const AdminApprovalsCenter: React.FC<AdminApprovalsCenterProps> = ({
           </div>
         </section>
       )}
+
+      <RejectPartnerModal
+        open={Boolean(rejectTarget)}
+        kind={rejectTarget?.kind || 'shop'}
+        partnerName={rejectTarget?.name || ''}
+        busy={Boolean(rejectTarget && busyKey === `${rejectTarget.kind === 'shop' ? 's' : 'r'}-${rejectTarget.id}`)}
+        onClose={() => setRejectTarget(null)}
+        onConfirm={async ({ reason, flaggedFields }) => {
+          if (!rejectTarget) return;
+          const target = rejectTarget;
+          await runAction(
+            `${target.kind === 'shop' ? 's' : 'r'}-${target.id}`,
+            () => rejectPartnerWithRemarks(target.kind, target.id, { reason, flaggedFields }),
+            `${target.name} rejected with remarks.`
+          );
+          setRejectTarget(null);
+        }}
+      />
+
+      <ShopPhotosGalleryModal
+        open={Boolean(galleryTarget)}
+        shopName={galleryTarget?.shopName || ''}
+        photos={galleryTarget?.photos || []}
+        initialIndex={galleryTarget?.index || 0}
+        onClose={() => setGalleryTarget(null)}
+      />
     </motion.div>
   );
 };

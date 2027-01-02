@@ -24,6 +24,8 @@ import {
   X,
 } from 'lucide-react';
 import { CATEGORY_IMAGES, REWARI_DEFAULT_COORDS } from '../constants/categories';
+import { parseSparePartMeta, stripSparePartTagFromDescription } from '../utils/accountHelpers';
+import { SparePartBadge } from '../components/partner/SparePartBadge';
 import {
   buildCartItemKey,
   calcPerUnitRate,
@@ -683,6 +685,7 @@ export const CustomerPortal: React.FC = () => {
         continue;
       }
       const qty = Math.min(pastItem.quantity, Math.max(1, matchedVariant.stock));
+      const spareMeta = parseSparePartMeta(liveProd);
       nextCart.push({
         productId: liveProd.id,
         variantId: matchedVariant.id,
@@ -693,6 +696,9 @@ export const CustomerPortal: React.FC = () => {
         price: matchedVariant.price,
         mrp: matchedVariant.mrp > matchedVariant.price ? matchedVariant.mrp : undefined,
         quantity: qty,
+        ...(spareMeta.vehicleType ? { vehicleType: spareMeta.vehicleType } : {}),
+        ...(spareMeta.partGroup ? { partGroup: spareMeta.partGroup } : {}),
+        ...(spareMeta.compatibleModels ? { compatibleModels: spareMeta.compatibleModels } : {}),
       });
     }
 
@@ -749,6 +755,7 @@ export const CustomerPortal: React.FC = () => {
             : i
         );
       }
+      const spareMeta = parseSparePartMeta(product);
       return [
         ...base,
         {
@@ -761,6 +768,9 @@ export const CustomerPortal: React.FC = () => {
           price: variant.price,
           mrp: variant.mrp > variant.price ? variant.mrp : undefined,
           quantity: 1,
+          ...(spareMeta.vehicleType ? { vehicleType: spareMeta.vehicleType } : {}),
+          ...(spareMeta.partGroup ? { partGroup: spareMeta.partGroup } : {}),
+          ...(spareMeta.compatibleModels ? { compatibleModels: spareMeta.compatibleModels } : {}),
         },
       ];
     });
@@ -872,9 +882,12 @@ export const CustomerPortal: React.FC = () => {
                   <span className="text-[11px] font-semibold text-neutral-500 dark:text-zinc-400">Shop closed</span>
                 ) : null}
               </div>
-              {product.description && (
+              <div className="mt-1">
+                <SparePartBadge product={product} compact />
+              </div>
+              {stripSparePartTagFromDescription(product.description) && (
                 <p className="mt-0.5 text-xs text-neutral-600 dark:text-zinc-400 line-clamp-1">
-                  {product.description}
+                  {stripSparePartTagFromDescription(product.description)}
                 </p>
               )}
             </button>

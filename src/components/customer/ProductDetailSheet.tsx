@@ -11,6 +11,8 @@ import {
 import { CartItem, ProductVariant } from '../../types/domain';
 import { ProductDoc, ShopDoc } from '../../types/firebase';
 import { formatINR, sanitizeUrl } from '../../utils/format';
+import { stripSparePartTagFromDescription } from '../../utils/accountHelpers';
+import { SparePartBadge } from '../partner/SparePartBadge';
 
 interface ProductDetailSheetProps {
   product: ProductDoc | null;
@@ -119,6 +121,7 @@ export const ProductDetailSheet: React.FC<ProductDetailSheetProps> = ({
                 </span>
               )}
             </div>
+            <SparePartBadge product={product} />
             <div className="flex flex-wrap items-center gap-2 text-xs text-neutral-600 dark:text-zinc-400">
               {shop && (
                 <span className="inline-flex items-center gap-1 font-semibold text-neutral-800 dark:text-zinc-200">
@@ -136,9 +139,9 @@ export const ProductDetailSheet: React.FC<ProductDetailSheetProps> = ({
                 </span>
               )}
             </div>
-            {product.description && (
+            {stripSparePartTagFromDescription(product.description) && (
               <p className="pt-1 text-xs leading-relaxed text-neutral-600 dark:text-zinc-400">
-                {product.description}
+                {stripSparePartTagFromDescription(product.description)}
               </p>
             )}
           </div>

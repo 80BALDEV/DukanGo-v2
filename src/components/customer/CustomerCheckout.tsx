@@ -23,6 +23,7 @@ import {
   reverseGeocodeWithRegion,
 } from '../../utils/location';
 import { LocationPickerModal } from '../LocationPickerModal';
+import { SparePartBadge } from '../partner/SparePartBadge';
 import { useLanguage } from '../../i18n/LanguageContext';
 import { getCategoryLabel } from '../../i18n/translations';
 
@@ -782,6 +783,11 @@ export const CustomerCheckout: React.FC<CustomerCheckoutProps> = ({
                             </span>
                           )}
                         </div>
+                        {(item.vehicleType || item.partGroup || item.compatibleModels) && (
+                          <div className="mt-1">
+                            <SparePartBadge product={item} compact />
+                          </div>
+                        )}
                         <p className="text-xs text-neutral-500 dark:text-zinc-400 font-mono tabular-nums">
                           {formatINR(item.price)}
                           {showMrp && (

@@ -12,6 +12,11 @@ import {
   X,
 } from 'lucide-react';
 import { pauseRiderOffline, setRiderApprovalStatus } from '../../firebase/firestoreService';
+import {
+  formatUnblockDate,
+  getEffectiveAccountStatus,
+  wasPartnerResubmitted,
+} from '../../utils/accountHelpers';
 import { OrderDoc, RiderDoc, RiderKycDoc, ShopDoc } from '../../types/firebase';
 import { useToast } from '../../context/ToastContext';
 import { formatINR, sanitizeUrl } from '../../utils/format';
@@ -618,19 +623,32 @@ export const AdminRidersPage: React.FC<AdminRidersPageProps> = ({
                       </td>
 
                       <td className="py-3 px-3">
-                        <span
-                          className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-[10px] font-bold ${
-                            r.approvalStatus === 'APPROVED' && r.isOnline
-                              ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
-                              : r.approvalStatus === 'PENDING_KYC'
-                                ? 'bg-amber-50 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300'
-                                : r.approvalStatus === 'BLOCKED' || r.approvalStatus === 'REJECTED'
-                                  ? 'bg-rose-50 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300'
-                                  : 'bg-slate-100 text-slate-600 dark:bg-white/10 dark:text-slate-300'
-                          }`}
-                        >
-                          {statusLabel}
-                        </span>
+                        <div className="flex flex-col items-start gap-1">
+                          <span
+                            className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-[10px] font-bold ${
+                              getEffectiveAccountStatus(r) !== 'active'
+                                ? 'bg-rose-100 text-rose-800 border border-rose-300 dark:bg-rose-950/70 dark:text-rose-300 dark:border-rose-600/60'
+                                : r.approvalStatus === 'APPROVED' && r.isOnline
+                                  ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
+                                  : r.approvalStatus === 'PENDING_KYC'
+                                    ? 'bg-amber-50 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300'
+                                    : r.approvalStatus === 'BLOCKED' || r.approvalStatus === 'REJECTED'
+                                      ? 'bg-rose-50 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300'
+                                      : 'bg-slate-100 text-slate-600 dark:bg-white/10 dark:text-slate-300'
+                            }`}
+                          >
+                            {getEffectiveAccountStatus(r) === 'temp_blocked'
+                              ? `Suspended · ${formatUnblockDate(r.blockedUntil)}`
+                              : getEffectiveAccountStatus(r) === 'perm_blocked'
+                                ? 'Perm Blocked'
+                                : statusLabel}
+                          </span>
+                          {wasPartnerResubmitted(r, item.kyc) && (
+                            <span className="rounded-md bg-sky-500/15 border border-sky-400/40 px-1.5 py-0.5 text-[9px] font-extrabold text-sky-700 dark:text-sky-300">
+                              Resubmitted
+                            </span>
+                          )}
+                        </div>
                       </td>
 
                       <td className="py-3 pl-3 text-right">

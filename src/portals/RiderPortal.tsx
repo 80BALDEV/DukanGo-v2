@@ -6,6 +6,7 @@ import {
   Clock,
   ExternalLink,
   IdCard,
+  Images,
   IndianRupee,
   KeyRound,
   LifeBuoy,
@@ -48,8 +49,11 @@ import {
   verifyReturnOtp,
 } from '../firebase/firestoreService';
 import { checkSameRouteMatch } from '../utils/orderHelpers';
+import { doc, getDoc } from 'firebase/firestore';
+import { db } from '../firebase/config';
 import { RateCardConfig } from '../types/domain';
-import { OrderDoc, RiderDoc, RiderKycDoc, ServiceCityDoc } from '../types/firebase';
+import { OrderDoc, RiderDoc, RiderKycDoc, ServiceCityDoc, ShopDoc } from '../types/firebase';
+import { getEffectiveAccountStatus, getShopPhotoList, isPartnerBlocked } from '../utils/accountHelpers';
 import {
   buildGoogleMapsDirectionsUrl,
   calcDistanceKm,
@@ -62,6 +66,8 @@ import {
 } from '../utils/format';
 import { PhoneOtpLoginCard } from '../components/auth/PhoneOtpLoginCard';
 import { CameraPhotoCapture } from '../components/media/CameraPhotoCapture';
+import { ShopPhotosGalleryModal } from '../components/media/ShopPhotosGalleryModal';
+import { AccountSuspendedScreen } from '../components/partner/AccountSuspendedScreen';
 const LiveRouteMap = React.lazy(() =>
   import('../components/LiveRouteMap').then((m) => ({ default: m.LiveRouteMap }))
 );
@@ -178,6 +184,25 @@ export const RiderPortal: React.FC = () => {
   const [showIdCard, setShowIdCard] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
   const [helpOrder, setHelpOrder] = useState<OrderDoc | null>(null);
+  const [galleryShop, setGalleryShop] = useState<{ shopName: string; photos: string[] } | null>(null);
+  const [loadingShopPhotosId, setLoadingShopPhotosId] = useState<string | null>(null);
+  const handleViewShopPhotos = async (order: OrderDoc) => {
+    setLoadingShopPhotosId(order.id);
+    try {
+      const snap = await getDoc(doc(db, 'shops', order.shopId));
+      const data = snap.exists() ? (snap.data() as ShopDoc) : null;
+      const photos = getShopPhotoList(data, null);
+      if (photos.length === 0) {
+        notify('No shop photos uploaded for this store yet.', 'info');
+        return;
+      }
+      setGalleryShop({ shopName: order.shopName, photos });
+    } catch {
+      notify('Could not load shop photos right now.', 'error');
+    } finally {
+      setLoadingShopPhotosId(null);
+    }
+  };
   const hadRiderRef = useRef(false);
   const prevStatusRef = useRef<string | null>(null);
   const prevOnlineRef = useRef<boolean | null>(null);
@@ -1395,6 +1420,26 @@ export const RiderPortal: React.FC = () => {
     );
   }
 
+  // Account Suspension / Block lock screen (auto-expires when Date.now() > blockedUntil)
+  if (isPartnerBlocked(rider)) {
+    return (
+      <div className="flex h-[100dvh] w-full flex-col overflow-y-auto overflow-x-hidden [-webkit-overflow-scrolling:touch] bg-[#f9f2e8]/45 dark:bg-[#0d1110] pt-safe pb-safe">
+        <AccountSuspendedScreen
+          role="rider"
+          uid={user.uid}
+          partnerIdCode={getDisplayIdCode(rider.idCode, 'rider')}
+          partnerName={rider.name}
+          phone={kyc?.phone || user.phoneNumber || ''}
+          accountStatus={getEffectiveAccountStatus(rider)}
+          blockedUntil={rider.blockedUntil}
+          blockedDays={rider.blockedDays}
+          blockReason={rider.blockReason}
+          onSignOut={() => void signOutUser()}
+        />
+      </div>
+    );
+  }
+
   // Pending / Blocked / Rejected screen (auto-flips live when Admin approves!)
   if (rider.approvalStatus !== 'APPROVED') {
     const isRejected = rider.approvalStatus === 'REJECTED';
@@ -1420,18 +1465,40 @@ export const RiderPortal: React.FC = () => {
           </div>
           <h1 className="text-2xl font-extrabold text-neutral-950 dark:text-zinc-100">
             {isRejected
-              ? 'Rider KYC Rejected'
+              ? 'Changes Requested / KYC Rejected'
               : isBlocked
                 ? 'Account Blocked by Admin'
                 : 'Rider Verification Pending'}
           </h1>
           <p className="text-sm text-neutral-600 dark:text-zinc-400">
             {isRejected
-              ? 'Please update your license/vehicle details and resubmit for approval.'
+              ? 'Please review the Admin remarks below, re-upload corrected documents, and resubmit for approval.'
               : isBlocked
                 ? 'Your delivery partner account is currently blocked. Please contact operations.'
                 : 'Your KYC has been received. This screen unlocks automatically the instant Admin approves your account.'}
           </p>
+          {isRejected && (rider.rejectionReason || (rider.flaggedFields && rider.flaggedFields.length > 0)) && (
+            <div className="rounded-2xl border border-rose-300 dark:border-rose-500/45 bg-rose-50 dark:bg-rose-950/40 p-4 text-left space-y-2">
+              <p className="text-[11px] font-extrabold uppercase tracking-wider text-rose-700 dark:text-rose-300">
+                Admin Remarks
+              </p>
+              <p className="text-xs sm:text-sm font-semibold text-rose-900 dark:text-rose-200 whitespace-pre-wrap">
+                {rider.rejectionReason || 'Please update your flagged documents and resubmit.'}
+              </p>
+              {Array.isArray(rider.flaggedFields) && rider.flaggedFields.length > 0 && (
+                <div className="flex flex-wrap gap-1.5 pt-1">
+                  {rider.flaggedFields.map((field) => (
+                    <span
+                      key={field}
+                      className="rounded-md border border-amber-300 dark:border-amber-500/40 bg-amber-100 dark:bg-amber-950/60 px-2 py-0.5 text-[10px] font-bold text-amber-900 dark:text-amber-200"
+                    >
+                      Fix: {field}
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
           <div className="rounded-2xl bg-neutral-50 dark:bg-[#0f1412] p-4 text-left text-xs text-neutral-800 dark:text-zinc-300 space-y-1.5 border border-neutral-100 dark:border-white/10">
             <p>
               <strong>Rider:</strong> {rider.name}
@@ -1459,9 +1526,9 @@ export const RiderPortal: React.FC = () => {
             <button
               type="button"
               onClick={() => setEditingRejected(true)}
-              className="min-h-[46px] w-full rounded-2xl bg-orange-600 text-sm font-bold text-white cursor-pointer"
+              className="min-h-[46px] w-full rounded-2xl bg-orange-600 text-sm font-bold text-white cursor-pointer hover:bg-orange-700"
             >
-              Update &amp; Resubmit KYC
+              Re-upload &amp; Resubmit for Approval
             </button>
           )}
           <button
@@ -2002,6 +2069,21 @@ export const RiderPortal: React.FC = () => {
                             <span className="mt-1.5 inline-flex items-center gap-1 rounded-lg border border-sky-300 bg-sky-50 px-2.5 py-1 text-[11px] font-extrabold text-sky-900 dark:border-sky-600/60 dark:bg-sky-950/60 dark:text-sky-200">
                               Instruction: {order.deliveryInstruction}
                             </span>
+                          )}
+                          {(isReturning || !order.pickupVerified) && (
+                            <div className="mt-2">
+                              <button
+                                type="button"
+                                disabled={loadingShopPhotosId === order.id}
+                                onClick={() => void handleViewShopPhotos(order)}
+                                className="inline-flex min-h-[34px] items-center gap-1.5 rounded-xl border border-indigo-200 dark:border-indigo-500/40 bg-indigo-50 dark:bg-indigo-950/50 px-3 text-[11px] font-bold text-indigo-800 dark:text-indigo-200 hover:bg-indigo-100 disabled:opacity-60 cursor-pointer"
+                              >
+                                <Images className="h-3.5 w-3.5" />
+                                <span>
+                                  {loadingShopPhotosId === order.id ? 'Loading Photos...' : 'View Shop Photos'}
+                                </span>
+                              </button>
+                            </div>
                           )}
                         </div>
                         {ACTIVE_RIDER_CALL_STATUSES.has(order.status) && (
@@ -2656,6 +2738,13 @@ export const RiderPortal: React.FC = () => {
         userPhone={kyc?.phone || user.phoneNumber || ''}
         role="rider"
         initialOrder={helpOrder}
+      />
+
+      <ShopPhotosGalleryModal
+        open={Boolean(galleryShop)}
+        shopName={galleryShop?.shopName || ''}
+        photos={galleryShop?.photos || []}
+        onClose={() => setGalleryShop(null)}
       />
     </div>
   );

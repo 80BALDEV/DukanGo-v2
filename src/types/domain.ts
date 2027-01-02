@@ -16,9 +16,15 @@ export type MainShopCategory =
   | 'Garments & Handloom'
   | 'Medical & Pharmacy'
   | 'Beauty & Personal Care'
-  | 'Household Essentials';
+  | 'Household Essentials'
+  | 'Automobile & Spare Parts';
 
-export type CategoryUnitProfile = 'kirana' | 'garments' | 'medical' | 'fresh';
+export type CategoryUnitProfile = 'kirana' | 'garments' | 'medical' | 'fresh' | 'auto';
+
+export type SparePartVehicleType =
+  | '2-Wheeler (Bike/Scooter)'
+  | '4-Wheeler (Car - Compact)'
+  | 'Universal (Bike & Car)';
 
 export interface ProductVariant {
   id: string;
@@ -181,6 +187,9 @@ export interface Product {
   isEggless?: boolean;
   imageUrl?: string;
   variants?: ProductVariant[];
+  vehicleType?: SparePartVehicleType;
+  partGroup?: string;
+  compatibleModels?: string;
 }
 
 export type SupportTicketStatus = 'OPEN' | 'IN_PROGRESS' | 'RESOLVED';
@@ -196,6 +205,9 @@ export interface CartItem {
   price: number;
   mrp?: number;
   quantity: number;
+  vehicleType?: SparePartVehicleType;
+  partGroup?: string;
+  compatibleModels?: string;
 }
 
 export interface OrderItem {
@@ -205,6 +217,9 @@ export interface OrderItem {
   unit: string;
   price: number;
   quantity: number;
+  vehicleType?: SparePartVehicleType;
+  partGroup?: string;
+  compatibleModels?: string;
 }
 
 export interface OrderTimelineEvent {
