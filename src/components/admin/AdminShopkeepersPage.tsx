@@ -15,7 +15,7 @@ import {
 import { setShopApprovalStatus, toggleProductStock } from '../../firebase/firestoreService';
 import { OrderDoc, ProductDoc, ShopDoc, ShopKycDoc } from '../../types/firebase';
 import { useToast } from '../../context/ToastContext';
-import { formatINR, sanitizeUrl } from '../../utils/format';
+import { formatINR, formatJoinedDate, sanitizeUrl } from '../../utils/format';
 import { getDisplayIdCode, isValidIdCode } from '../../utils/idCode';
 import { extractPincodeFromText, FullLocation, inferFullLocation, normalizePincode } from '../../utils/location';
 import { Skeleton, TableRowSkeletonList } from '../Skeleton';
@@ -728,6 +728,9 @@ export const AdminShopkeepersPage: React.FC<AdminShopkeepersPageProps> = ({
                             </p>
                             <p className="truncate text-[11px] text-slate-400">
                               {item.kyc?.ownerName || 'Owner profile pending'}
+                            </p>
+                            <p className="truncate text-[10px] font-semibold text-slate-500 dark:text-slate-400">
+                              Joined on: {formatJoinedDate(s.joinedAt || s.createdAt || s.registeredAt || item.kyc?.createdAt)}
                             </p>
                           </div>
                         </div>

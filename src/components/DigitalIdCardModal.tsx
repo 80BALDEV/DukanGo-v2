@@ -21,6 +21,7 @@ import { getDisplayIdCode, isValidIdCode } from '../utils/idCode';
 import { inferFullLocation } from '../utils/location';
 import QRCode from 'qrcode';
 import { DukanGoLogo } from './DukanGoLogo';
+import { ShopQrBadge } from './ShopQrBadge';
 
 export type DigitalIdCardTarget =
   | {
@@ -547,7 +548,7 @@ const MerchantIdCardBody: React.FC<MerchantIdCardBodyProps> = ({
           )}
         </div>
 
-        {/* Status badge + Valid date */}
+        {/* Status badge + Joined date */}
         <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
           <span
             className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[11px] font-extrabold ${statusBadge.cls}`}
@@ -557,7 +558,8 @@ const MerchantIdCardBody: React.FC<MerchantIdCardBodyProps> = ({
           </span>
           <span className="inline-flex items-center gap-1 rounded-full bg-slate-100 px-2.5 py-1 text-[11px] font-semibold text-slate-600">
             <Calendar className="h-3 w-3 text-slate-500" />
-            Valid on: {todayStr}
+            Joined on:{' '}
+            {formatJoinedDate(shop.joinedAt || shop.createdAt || shop.registeredAt || kyc?.createdAt)}
           </span>
         </div>
 
@@ -587,6 +589,14 @@ const MerchantIdCardBody: React.FC<MerchantIdCardBodyProps> = ({
               {copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
             </button>
           )}
+        </div>
+
+        {/* Shop Verification QR Code */}
+        <div className="mt-3">
+          <ShopQrBadge
+            shopIdOrCode={idCode}
+            ownerUid={shop.ownerUid || shop.id}
+          />
         </div>
       </div>
 

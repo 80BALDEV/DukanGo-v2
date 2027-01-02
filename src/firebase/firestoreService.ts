@@ -416,6 +416,7 @@ export async function saveCustomerProfile(
       await setDoc(doc(db, 'customers', uid), {
         ...payload,
         ...(idCode ? { idCode } : {}),
+        joinedAt: serverTimestamp(),
         createdAt: serverTimestamp(),
       });
     } else {
@@ -683,6 +684,7 @@ export async function submitShopRegistration(
       isFeatured: false,
       subscriptionActive: false,
       approvalStatus: 'PENDING_KYC',
+      joinedAt: serverTimestamp(),
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
@@ -777,7 +779,8 @@ export async function setShopApprovalStatus(
 ): Promise<void> {
   const path = `shops/${shopId}`;
   try {
-    await updateDoc(doc(db, 'shops', shopId), {
+    const shopRef = doc(db, 'shops', shopId);
+    const patch: Record<string, unknown> = {
       approvalStatus,
       ...(verifiedShopCategory
         ? {
@@ -787,7 +790,15 @@ export async function setShopApprovalStatus(
         : {}),
       ...(approvalStatus !== 'APPROVED' ? { isOpen: false } : {}),
       updatedAt: serverTimestamp(),
-    });
+    };
+    if (approvalStatus === 'APPROVED') {
+      const existingSnap = await getDoc(shopRef);
+      const existing = existingSnap.exists() ? (existingSnap.data() as Partial<ShopDoc>) : null;
+      if (!existing?.joinedAt) {
+        patch.joinedAt = existing?.createdAt || existing?.registeredAt || serverTimestamp();
+      }
+    }
+    await updateDoc(shopRef, patch);
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }

@@ -4,6 +4,7 @@ import { AnimatePresence, motion } from 'framer-motion';
 import {
   Ban,
   Bike,
+  Calendar,
   Check,
   Clock,
   Copy,
@@ -27,7 +28,7 @@ import {
 } from '../../firebase/firestoreService';
 import { OrderDoc, RiderKycDoc, ShopKycDoc } from '../../types/firebase';
 import { useToast } from '../../context/ToastContext';
-import { formatINR, getLastActiveInfo, sanitizeUrl } from '../../utils/format';
+import { formatINR, formatJoinedDate, getLastActiveInfo, sanitizeUrl } from '../../utils/format';
 import { EntityRole, getDisplayIdCode, isValidIdCode } from '../../utils/idCode';
 import { inferFullLocation } from '../../utils/location';
 import {
@@ -36,6 +37,7 @@ import {
   getInitials,
   ProfileDrawerTarget,
 } from './adminTypes';
+import { ShopQrBadge } from '../ShopQrBadge';
 import type { DigitalIdCardTarget } from '../DigitalIdCardModal';
 const DigitalIdCardModal = React.lazy(() =>
   import('../DigitalIdCardModal').then((m) => ({ default: m.DigitalIdCardModal }))
@@ -542,6 +544,16 @@ export const AdminProfileDrawer: React.FC<AdminProfileDrawerProps> = ({
                   ? 'Pending KYC'
                   : shop.approvalStatus}
             </span>
+            <span className="mt-2 inline-flex items-center gap-1 rounded-full bg-slate-100 px-2.5 py-1 text-[11px] font-semibold text-slate-600 dark:bg-white/10 dark:text-slate-300">
+              <Calendar className="h-3 w-3 text-slate-500 dark:text-slate-400" />
+              Joined on: {formatJoinedDate(shop.joinedAt || shop.createdAt || shop.registeredAt || kyc?.createdAt)}
+            </span>
+            <div className="mt-3">
+              <ShopQrBadge
+                shopIdOrCode={getDisplayIdCode(shop.idCode, 'shop')}
+                ownerUid={shop.ownerUid || shop.id}
+              />
+            </div>
             <button
               type="button"
               onClick={() =>
@@ -856,6 +868,10 @@ export const AdminProfileDrawer: React.FC<AdminProfileDrawerProps> = ({
               : custOrders.length > 0
                 ? 'Ordered Before'
                 : 'New User'}
+          </span>
+          <span className="mt-2 inline-flex items-center gap-1 rounded-full bg-slate-100 px-2.5 py-1 text-[11px] font-semibold text-slate-600 dark:bg-white/10 dark:text-slate-300">
+            <Calendar className="h-3 w-3 text-slate-500 dark:text-slate-400" />
+            Joined on: {formatJoinedDate(cust.joinedAt || cust.createdAt || cust.registeredAt)}
           </span>
         </div>
 

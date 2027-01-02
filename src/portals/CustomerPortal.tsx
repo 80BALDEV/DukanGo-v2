@@ -4,6 +4,7 @@ import type { DocumentData, QueryDocumentSnapshot } from 'firebase/firestore';
 import {
   ArrowLeft,
   Bike,
+  Calendar,
   Home,
   LifeBuoy,
   Loader2,
@@ -66,7 +67,7 @@ import {
   SupportTicketDoc,
 } from '../types/firebase';
 import { DEFAULT_MASTER_RATE_CARD } from '../utils/distanceFee';
-import { calcDistanceKm, formatINR, sanitizeUrl, sendLocalNotification } from '../utils/format';
+import { calcDistanceKm, formatINR, formatJoinedDate, sanitizeUrl, sendLocalNotification } from '../utils/format';
 import { isShopAutoPaused, isShopEffectivelyOpen } from '../utils/orderHelpers';
 import { rankAndGroupProducts, scoreCatalogItemMatch } from '../utils/catalogSearch';
 import {
@@ -1932,6 +1933,12 @@ export const CustomerPortal: React.FC = () => {
                   {profile.email ? (
                     <p className="truncate text-xs text-neutral-500 dark:text-zinc-400">{profile.email}</p>
                   ) : null}
+                  <p className="mt-1 inline-flex items-center gap-1 text-[11px] font-semibold text-neutral-500 dark:text-zinc-400">
+                    <Calendar className="h-3 w-3 shrink-0" />
+                    <span>
+                      Joined on: {formatJoinedDate(profile.joinedAt || profile.createdAt || profile.registeredAt)}
+                    </span>
+                  </p>
                 </div>
               </div>
               <button

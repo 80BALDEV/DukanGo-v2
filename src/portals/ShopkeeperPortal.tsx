@@ -4,6 +4,7 @@ import {
   AlertTriangle,
   BellOff,
   BellRing,
+  Calendar,
   CheckCircle2,
   ClipboardList,
   Clock,
@@ -81,7 +82,7 @@ import {
 } from '../utils/orderHelpers';
 import { MainShopCategory, ShopCategory } from '../types/domain';
 import { OrderDoc, ProductDoc, RiderDoc, ServiceCityDoc, ShopDoc, ShopKycDoc } from '../types/firebase';
-import { formatINR, formatTime, sanitizeUrl, sendLocalNotification } from '../utils/format';
+import { formatINR, formatJoinedDate, formatTime, sanitizeUrl, sendLocalNotification } from '../utils/format';
 import { PhoneOtpLoginCard } from '../components/auth/PhoneOtpLoginCard';
 import { CameraPhotoCapture } from '../components/media/CameraPhotoCapture';
 import { VariantProductEditor } from '../components/partner/VariantProductEditor';
@@ -105,6 +106,7 @@ import {
   validatePayoutBankDraft,
 } from '../components/shopkeeper/ShopPayoutBankForm';
 import { initiateLockedPayment } from '../services/paymentGateway';
+import { ShopQrBadge } from '../components/ShopQrBadge';
 import { getDisplayIdCode } from '../utils/idCode';
 import {
   DEFAULT_CITY,
@@ -2902,6 +2904,12 @@ export const ShopkeeperPortal: React.FC = () => {
                     <p className="mt-1 inline-flex items-center gap-1 rounded-md border border-sky-200 dark:border-sky-500/30 bg-sky-50/80 dark:bg-sky-950/50 px-2 py-0.5 font-mono text-[11px] font-extrabold text-slate-900 dark:text-sky-300">
                       {getDisplayIdCode(shop.idCode, 'shop')}
                     </p>
+                    <p className="mt-1 flex items-center gap-1 text-[11px] font-semibold text-neutral-500 dark:text-zinc-400">
+                      <Calendar className="h-3 w-3 shrink-0" />
+                      <span>
+                        Joined on: {formatJoinedDate(shop.joinedAt || shop.createdAt || shop.registeredAt || kyc?.createdAt)}
+                      </span>
+                    </p>
                   </div>
                 </div>
                 <button
@@ -2912,6 +2920,12 @@ export const ShopkeeperPortal: React.FC = () => {
                   <LogOut className="h-3.5 w-3.5" />
                   <span>{t('common.signOut')}</span>
                 </button>
+              </div>
+              <div className="flex justify-center pt-1">
+                <ShopQrBadge
+                  shopIdOrCode={getDisplayIdCode(shop.idCode, 'shop')}
+                  ownerUid={shop.ownerUid || user.uid}
+                />
               </div>
               <button
                 type="button"

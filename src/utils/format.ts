@@ -45,6 +45,20 @@ export function formatTime(value: TimeLike): string {
   }
 }
 
+export function formatJoinedDate(value: TimeLike): string {
+  const date = toDateSafe(value);
+  if (!date) return 'N/A';
+  try {
+    return date.toLocaleDateString('en-IN', {
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric',
+    });
+  } catch {
+    return date.toISOString().slice(0, 10);
+  }
+}
+
 export function getLastActiveInfo(value: TimeLike): {
   label: string;
   shortDate: string;

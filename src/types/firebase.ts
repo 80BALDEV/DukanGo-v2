@@ -33,6 +33,8 @@ export interface CustomerProfileDoc {
   village?: string;
   lat: number;
   lng: number;
+  joinedAt?: Timestamp | null;
+  registeredAt?: Timestamp | null;
   createdAt?: Timestamp | null;
   updatedAt?: Timestamp | null;
 }
@@ -70,6 +72,8 @@ export interface ShopDoc {
   consecutiveMissedOrders?: number;
   pausedUntil?: string | null;
   autoPausedReason?: string;
+  joinedAt?: Timestamp | null;
+  registeredAt?: Timestamp | null;
   createdAt?: Timestamp | null;
   updatedAt?: Timestamp | null;
 }

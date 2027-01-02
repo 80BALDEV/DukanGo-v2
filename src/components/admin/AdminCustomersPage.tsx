@@ -13,7 +13,7 @@ import {
 } from 'lucide-react';
 import { CustomerProfileDoc, OrderDoc } from '../../types/firebase';
 import { useToast } from '../../context/ToastContext';
-import { formatINR, getLastActiveInfo, sanitizeUrl } from '../../utils/format';
+import { formatINR, formatJoinedDate, getLastActiveInfo, sanitizeUrl } from '../../utils/format';
 import { getDisplayIdCode, isValidIdCode } from '../../utils/idCode';
 import { FullLocation, inferFullLocation } from '../../utils/location';
 import { Skeleton, TableRowSkeletonList } from '../Skeleton';
@@ -589,6 +589,9 @@ export const AdminCustomersPage: React.FC<AdminCustomersPageProps> = ({
                             </p>
                             <p className="truncate text-[11px] text-slate-400">
                               {lastActive.label}
+                            </p>
+                            <p className="truncate text-[10px] font-semibold text-slate-500 dark:text-slate-400">
+                              Joined on: {formatJoinedDate(c.joinedAt || c.createdAt || c.registeredAt)}
                             </p>
                           </div>
                         </div>
