@@ -1406,6 +1406,7 @@ export async function submitRiderRegistration(
       maxCashLimit: 0,
       availableCashLimit: 0,
       lastDepositWarning: false,
+      joinedAt: serverTimestamp(),
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
@@ -1493,11 +1494,20 @@ export async function setRiderApprovalStatus(
 ): Promise<void> {
   const path = `riders/${riderId}`;
   try {
-    await updateDoc(doc(db, 'riders', riderId), {
+    const riderRef = doc(db, 'riders', riderId);
+    const patch: Record<string, unknown> = {
       approvalStatus,
       ...(approvalStatus !== 'APPROVED' ? { isOnline: false } : {}),
       updatedAt: serverTimestamp(),
-    });
+    };
+    if (approvalStatus === 'APPROVED') {
+      const existingSnap = await getDoc(riderRef);
+      const existing = existingSnap.exists() ? (existingSnap.data() as Partial<RiderDoc>) : null;
+      if (!existing?.joinedAt) {
+        patch.joinedAt = existing?.createdAt || existing?.registeredAt || serverTimestamp();
+      }
+    }
+    await updateDoc(riderRef, patch);
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }

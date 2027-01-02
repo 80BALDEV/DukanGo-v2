@@ -152,6 +152,8 @@ export interface RiderDoc {
   availableCashLimit?: number;
   lastPocketOrderId?: string;
   lastDepositWarning?: boolean;
+  joinedAt?: Timestamp | null;
+  registeredAt?: Timestamp | null;
   createdAt?: Timestamp | null;
   updatedAt?: Timestamp | null;
 }

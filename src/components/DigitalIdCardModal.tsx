@@ -19,6 +19,7 @@ import { RiderDoc, RiderKycDoc, ShopDoc, ShopKycDoc } from '../types/firebase';
 import { sanitizeUrl } from '../utils/format';
 import { getDisplayIdCode, isValidIdCode } from '../utils/idCode';
 import { inferFullLocation } from '../utils/location';
+import QRCode from 'qrcode';
 import { DukanGoLogo } from './DukanGoLogo';
 
 export type DigitalIdCardTarget =
@@ -51,6 +52,40 @@ function formatValidTodayDate(): string {
     });
   } catch {
     return new Date().toISOString().slice(0, 10);
+  }
+}
+
+function formatJoinedDate(raw: unknown): string {
+  if (!raw) return 'N/A';
+  let date: Date | null = null;
+  if (raw instanceof Date) {
+    date = raw;
+  } else if (typeof raw === 'object' && raw !== null) {
+    const obj = raw as { toDate?: () => Date; seconds?: number; _seconds?: number };
+    if (typeof obj.toDate === 'function') {
+      try {
+        date = obj.toDate();
+      } catch {
+        date = null;
+      }
+    } else if (typeof obj.seconds === 'number') {
+      date = new Date(obj.seconds * 1000);
+    } else if (typeof obj._seconds === 'number') {
+      date = new Date(obj._seconds * 1000);
+    }
+  } else if (typeof raw === 'string' || typeof raw === 'number') {
+    const parsed = new Date(raw);
+    if (!Number.isNaN(parsed.getTime())) date = parsed;
+  }
+  if (!date || Number.isNaN(date.getTime())) return 'N/A';
+  try {
+    return date.toLocaleDateString('en-IN', {
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric',
+    });
+  } catch {
+    return date.toISOString().slice(0, 10);
   }
 }
 
@@ -139,7 +174,6 @@ export const DigitalIdCardModal: React.FC<DigitalIdCardModalProps> = ({
                 kyc={target.kyc}
                 fallbackPhotoUrl={target.fallbackPhotoUrl}
                 isDeliveringActiveOrder={target.isDeliveringActiveOrder}
-                todayStr={todayStr}
                 copied={copied}
                 onCopy={handleCopy}
               />
@@ -170,7 +204,6 @@ interface RiderIdCardBodyProps {
   kyc?: RiderKycDoc | null;
   fallbackPhotoUrl?: string | null;
   isDeliveringActiveOrder: boolean;
-  todayStr: string;
   copied: boolean;
   onCopy: (code: string) => void;
 }
@@ -180,12 +213,43 @@ const RiderIdCardBody: React.FC<RiderIdCardBodyProps> = ({
   kyc,
   fallbackPhotoUrl,
   isDeliveringActiveOrder,
-  todayStr,
   copied,
   onCopy,
 }) => {
   const idCode = getDisplayIdCode(rider.idCode, 'rider');
   const hasRealId = isValidIdCode(rider.idCode);
+  const joinedStr = formatJoinedDate(
+    rider.joinedAt || rider.createdAt || rider.registeredAt || kyc?.createdAt
+  );
+  const attendancePayload = JSON.stringify({
+    type: 'DUKANGO_PARTNER',
+    id: idCode,
+    uid: rider.uid,
+  });
+  const [qrDataUrl, setQrDataUrl] = useState<string>('');
+
+  useEffect(() => {
+    let active = true;
+    QRCode.toDataURL(attendancePayload, {
+      width: 240,
+      margin: 2,
+      errorCorrectionLevel: 'M',
+      color: {
+        dark: '#0A0A0A',
+        light: '#FFFFFF',
+      },
+    })
+      .then((url) => {
+        if (active) setQrDataUrl(url);
+      })
+      .catch(() => {
+        if (active) setQrDataUrl('');
+      });
+    return () => {
+      active = false;
+    };
+  }, [attendancePayload]);
+
   const photo = sanitizeUrl(kyc?.profilePhotoUrl || rider.photoUrl || fallbackPhotoUrl);
   const loc = inferFullLocation({
     state: rider.state,
@@ -273,7 +337,7 @@ const RiderIdCardBody: React.FC<RiderIdCardBodyProps> = ({
           </span>
           <span className="inline-flex items-center gap-1 rounded-full bg-slate-100 px-2.5 py-1 text-[11px] font-semibold text-slate-600">
             <Calendar className="h-3 w-3 text-slate-500" />
-            Valid on: {todayStr}
+            Joined on: {joinedStr}
           </span>
         </div>
 
@@ -300,6 +364,26 @@ const RiderIdCardBody: React.FC<RiderIdCardBodyProps> = ({
               {copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
             </button>
           )}
+        </div>
+
+        {/* Attendance-Ready Scannable QR Code */}
+        <div className="mt-3 flex flex-col items-center">
+          <div className="rounded-2xl border border-slate-200 bg-white p-2 shadow-xs">
+            {qrDataUrl ? (
+              <img
+                src={qrDataUrl}
+                alt={`Attendance QR for ${idCode}`}
+                width={104}
+                height={104}
+                className="block h-[104px] w-[104px] rounded-md bg-white"
+              />
+            ) : (
+              <div className="h-[104px] w-[104px] rounded-md dg-shimmer" />
+            )}
+          </div>
+          <span className="mt-1 text-[10px] font-semibold tracking-wide text-slate-500">
+            Scan for attendance
+          </span>
         </div>
       </div>
 
