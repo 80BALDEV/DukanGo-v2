@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { Suspense, useMemo, useState } from 'react';
 import { motion } from 'framer-motion';
 import {
   Bike,
@@ -19,7 +19,9 @@ import { getDisplayIdCode, isValidIdCode } from '../../utils/idCode';
 import { FullLocation, inferFullLocation } from '../../utils/location';
 import { Skeleton, TableRowSkeletonList } from '../Skeleton';
 import { getAvatarTone, getInitials, ProfileDrawerTarget } from './adminTypes';
-import { AdminFleetMapCard } from './AdminFleetMapCard';
+const AdminFleetMapCard = React.lazy(() =>
+  import('./AdminFleetMapCard').then((m) => ({ default: m.AdminFleetMapCard }))
+);
 import {
   DrilldownMetric,
   LocationDrilldownPanel,
@@ -361,7 +363,9 @@ export const AdminRidersPage: React.FC<AdminRidersPageProps> = ({
       </div>
 
       {/* Live Leaflet Fleet Tracker Map */}
-      <AdminFleetMapCard riders={riders} shops={shops} onTheWayRiderIds={onTheWayRiderIds} />
+      <Suspense fallback={<Skeleton className="h-72 w-full rounded-3xl" />}>
+        <AdminFleetMapCard riders={riders} shops={shops} onTheWayRiderIds={onTheWayRiderIds} />
+      </Suspense>
 
       {/* 4-Level Location Drilldown (Riders ONLY) */}
       <LocationDrilldownPanel

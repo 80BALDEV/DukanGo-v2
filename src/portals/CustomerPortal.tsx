@@ -1,10 +1,12 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
+import type { DocumentData, QueryDocumentSnapshot } from 'firebase/firestore';
 import {
   ArrowLeft,
   Bike,
   Home,
   LifeBuoy,
+  Loader2,
   LocateFixed,
   LogOut,
   MapPin,
@@ -37,6 +39,8 @@ import { useLanguage } from '../i18n/LanguageContext';
 import { getCategoryLabel } from '../i18n/translations';
 import { LanguageSelector } from '../components/LanguageSelector';
 import {
+  DEFAULT_PAGE_SIZE,
+  fetchProductsPage,
   getCustomerProfile,
   logMissedSearch,
   saveCustomerProfile,
@@ -140,7 +144,21 @@ export const CustomerPortal: React.FC = () => {
   const [shopsLoading, setShopsLoading] = useState(true);
   const [approvedRiders, setApprovedRiders] = useState<RiderDoc[]>([]);
   const [serviceCities, setServiceCities] = useState<ServiceCityDoc[]>([]);
-  const [products, setProducts] = useState<ProductDoc[]>([]);
+  const [liveProducts, setLiveProducts] = useState<ProductDoc[]>([]);
+  const [extraProducts, setExtraProducts] = useState<ProductDoc[]>([]);
+  const [productsLastDoc, setProductsLastDoc] =
+    useState<QueryDocumentSnapshot<DocumentData> | null>(null);
+  const [productsHasMore, setProductsHasMore] = useState(false);
+  const [loadingMoreProducts, setLoadingMoreProducts] = useState(false);
+  const products = useMemo(() => {
+    if (extraProducts.length === 0) return liveProducts;
+    const map = new Map<string, ProductDoc>();
+    for (const p of liveProducts) map.set(p.id, p);
+    for (const p of extraProducts) {
+      if (!map.has(p.id)) map.set(p.id, p);
+    }
+    return Array.from(map.values());
+  }, [liveProducts, extraProducts]);
   const [orders, setOrders] = useState<OrderDoc[]>([]);
   const [ordersLoading, setOrdersLoading] = useState(true);
   const [activeCoupons, setActiveCoupons] = useState<CouponDoc[]>([]);
@@ -249,7 +267,16 @@ export const CustomerPortal: React.FC = () => {
       setShops(list);
       setShopsLoading(false);
     });
-    const u2 = subscribeAllProducts(setProducts);
+    setExtraProducts([]);
+    const u2 = subscribeAllProducts(
+      setLiveProducts,
+      undefined,
+      (meta) => {
+        setProductsLastDoc((prev) => prev || meta.lastDoc);
+        if (meta.hasMore) setProductsHasMore(true);
+      },
+      DEFAULT_PAGE_SIZE
+    );
     const u3 = subscribeCustomerOrders(authUid, (list) => {
       const prevMap = prevOrderStatusRef.current;
       const initialized = ordersInitRef.current;
@@ -285,6 +312,28 @@ export const CustomerPortal: React.FC = () => {
       u8();
     };
   }, [authReady, authUid, profileUid]);
+
+  const handleLoadMoreProducts = async () => {
+    if (loadingMoreProducts || !productsHasMore || !productsLastDoc) return;
+    setLoadingMoreProducts(true);
+    try {
+      const page = await fetchProductsPage(DEFAULT_PAGE_SIZE, productsLastDoc);
+      setExtraProducts((prev) => {
+        const seen = new Set(prev.map((p) => p.id));
+        const next = [...prev];
+        for (const item of page.items) {
+          if (!seen.has(item.id)) next.push(item);
+        }
+        return next;
+      });
+      setProductsLastDoc(page.lastDoc);
+      setProductsHasMore(page.hasMore);
+    } catch {
+      notify('Could not load more products right now.', 'error');
+    } finally {
+      setLoadingMoreProducts(false);
+    }
+  };
 
   const applyDetectedGps = (lat: number, lng: number, successMsg: string) => {
     const fixedLat = Number(lat.toFixed(6));
@@ -1216,6 +1265,19 @@ export const CustomerPortal: React.FC = () => {
             onOpenShop={(shopId) => setSelectedShopId(shopId)}
           />
         )}
+        {tab === 'shops' && !selectedShop && selectedMainCategory && productsHasMore && (
+          <div className="mt-4 flex justify-center">
+            <button
+              type="button"
+              onClick={() => void handleLoadMoreProducts()}
+              disabled={loadingMoreProducts}
+              className="inline-flex min-h-[42px] items-center gap-2 rounded-2xl border border-neutral-200 bg-white px-5 text-xs font-bold text-neutral-900 shadow-xs transition hover:border-neutral-950 disabled:opacity-60 dark:border-white/15 dark:bg-[#161b19] dark:text-zinc-100 cursor-pointer"
+            >
+              {loadingMoreProducts && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+              <span>{loadingMoreProducts ? 'Loading...' : 'Load More Products'}</span>
+            </button>
+          </div>
+        )}
 
         {/* SHOPS — DukanGo Shop-First Local Marketplace */}
         {tab === 'shops' && !selectedShop && !selectedMainCategory && (
@@ -1667,6 +1729,19 @@ export const CustomerPortal: React.FC = () => {
                 </p>
               ) : (
                 <div>{shopProducts.map((p) => renderProductRow(p))}</div>
+              )}
+              {productsHasMore && (
+                <div className="flex justify-center border-t border-neutral-100 py-3 dark:border-white/10">
+                  <button
+                    type="button"
+                    onClick={() => void handleLoadMoreProducts()}
+                    disabled={loadingMoreProducts}
+                    className="inline-flex min-h-[40px] items-center gap-2 rounded-xl border border-neutral-200 bg-neutral-50 px-4 text-xs font-bold text-neutral-900 transition hover:border-neutral-950 disabled:opacity-60 dark:border-white/15 dark:bg-white/5 dark:text-zinc-100 cursor-pointer"
+                  >
+                    {loadingMoreProducts && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                    <span>{loadingMoreProducts ? 'Loading...' : 'Load More Products'}</span>
+                  </button>
+                </div>
               )}
             </section>
           </div>

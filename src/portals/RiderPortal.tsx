@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Bike,
@@ -62,18 +62,22 @@ import {
 } from '../utils/format';
 import { PhoneOtpLoginCard } from '../components/auth/PhoneOtpLoginCard';
 import { CameraPhotoCapture } from '../components/media/CameraPhotoCapture';
-import { LiveRouteMap } from '../components/LiveRouteMap';
+const LiveRouteMap = React.lazy(() =>
+  import('../components/LiveRouteMap').then((m) => ({ default: m.LiveRouteMap }))
+);
 import { ThemeToggleButton } from '../context/ThemeContext';
 import { DukanGoLogo } from '../components/DukanGoLogo';
 import { PortalSkeleton } from '../components/PortalSkeleton';
-import { OrderCardSkeletonList } from '../components/Skeleton';
+import { OrderCardSkeletonList, Skeleton } from '../components/Skeleton';
 import { LocationPickerModal } from '../components/LocationPickerModal';
 import { PWAInstallButton } from '../components/PWAInstallButton';
 import { TripSummaryModal } from '../components/rider/TripSummaryModal';
 import { RiderPocketTab } from '../components/rider/RiderPocketTab';
 import { useLanguage } from '../i18n/LanguageContext';
 import { LanguageSelector } from '../components/LanguageSelector';
-import { DigitalIdCardModal } from '../components/DigitalIdCardModal';
+const DigitalIdCardModal = React.lazy(() =>
+  import('../components/DigitalIdCardModal').then((m) => ({ default: m.DigitalIdCardModal }))
+);
 import { HelpChatbotPanel } from '../components/support/HelpChatbotPanel';
 import { RefundRequestSection } from '../components/refunds/RefundRequestSection';
 import { getDisplayIdCode } from '../utils/idCode';
@@ -2027,7 +2031,9 @@ export const RiderPortal: React.FC = () => {
                         )}
                       </div>
 
-                      <LiveRouteMap order={order} compact />
+                      <Suspense fallback={<Skeleton className="h-44 w-full rounded-2xl" />}>
+                        <LiveRouteMap order={order} compact />
+                      </Suspense>
 
                       <div className="grid grid-cols-2 gap-2.5">
                         <a
@@ -2619,21 +2625,25 @@ export const RiderPortal: React.FC = () => {
         onClose={() => setMapPickerOpen(false)}
       />
 
-      <DigitalIdCardModal
-        open={showIdCard}
-        target={
-          rider
-            ? {
-                kind: 'rider',
-                rider,
-                kyc,
-                fallbackPhotoUrl: user.photoURL,
-                isDeliveringActiveOrder: activeTrips.length > 0,
-              }
-            : null
-        }
-        onClose={() => setShowIdCard(false)}
-      />
+      {showIdCard && (
+        <Suspense fallback={null}>
+          <DigitalIdCardModal
+            open={showIdCard}
+            target={
+              rider
+                ? {
+                    kind: 'rider',
+                    rider,
+                    kyc,
+                    fallbackPhotoUrl: user.photoURL,
+                    isDeliveringActiveOrder: activeTrips.length > 0,
+                  }
+                : null
+            }
+            onClose={() => setShowIdCard(false)}
+          />
+        </Suspense>
+      )}
 
       <HelpChatbotPanel
         open={helpOpen}

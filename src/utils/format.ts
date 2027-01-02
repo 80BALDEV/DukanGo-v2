@@ -166,12 +166,54 @@ export function normalizeIndianPhone(raw: string): string {
   return '';
 }
 
-export function compressImageToDataUrl(
+export interface CompressedWebPResult {
+  dataUrl: string;
+  blob: Blob | null;
+  mimeType: 'image/webp' | 'image/jpeg';
+  bytes: number;
+  width: number;
+  height: number;
+}
+
+function estimateDataUrlBytes(dataUrl: string): number {
+  const commaIdx = dataUrl.indexOf(',');
+  const base64Len = commaIdx >= 0 ? dataUrl.length - commaIdx - 1 : dataUrl.length;
+  return Math.max(0, Math.floor((base64Len * 3) / 4));
+}
+
+function dataUrlToBlob(dataUrl: string): Blob | null {
+  try {
+    const parts = dataUrl.split(',');
+    if (parts.length < 2) return null;
+    const mimeMatch = /data:([^;]+);base64/.exec(parts[0]);
+    const mime = mimeMatch?.[1] || 'image/webp';
+    const binary = atob(parts[1]);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i += 1) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    return new Blob([bytes], { type: mime });
+  } catch {
+    return null;
+  }
+}
+
+export function compressImageToWebP(
   source: Blob | File | HTMLVideoElement,
-  maxDimension = 640,
-  quality = 0.56,
-  maxChars = 72000
-): Promise<string> {
+  options?: {
+    maxWidth?: number;
+    maxDimension?: number;
+    quality?: number;
+    targetBytes?: number;
+    maxChars?: number;
+  }
+): Promise<CompressedWebPResult> {
+  const maxDim = options?.maxDimension ?? options?.maxWidth ?? 1000;
+  const baseQuality = options?.quality ?? 0.78;
+  const targetChars =
+    options?.maxChars ??
+    (options?.targetBytes ? Math.ceil((options.targetBytes * 4) / 3) : 160000);
+
   return new Promise((resolve, reject) => {
     const drawAndCompress = (
       drawable: CanvasImageSource,
@@ -179,9 +221,13 @@ export function compressImageToDataUrl(
       srcH: number
     ) => {
       try {
-        const scale = Math.min(1, maxDimension / Math.max(srcW || 1, srcH || 1));
-        const targetW = Math.max(120, Math.round(srcW * scale));
-        const targetH = Math.max(120, Math.round(srcH * scale));
+        const safeW = Math.max(1, srcW || 1);
+        const safeH = Math.max(1, srcH || 1);
+        const scale = options?.maxWidth
+          ? Math.min(1, options.maxWidth / safeW)
+          : Math.min(1, maxDim / Math.max(safeW, safeH));
+        const targetW = Math.max(120, Math.round(safeW * scale));
+        const targetH = Math.max(120, Math.round(safeH * scale));
         const canvas = document.createElement('canvas');
         canvas.width = targetW;
         canvas.height = targetH;
@@ -192,23 +238,45 @@ export function compressImageToDataUrl(
         }
         ctx.drawImage(drawable, 0, 0, targetW, targetH);
 
-        let q = quality;
-        let dataUrl = canvas.toDataURL('image/jpeg', q);
-        while (dataUrl.length > maxChars && q > 0.25) {
-          q -= 0.08;
-          dataUrl = canvas.toDataURL('image/jpeg', q);
+        const encode = (c: HTMLCanvasElement, q: number): { url: string; mime: 'image/webp' | 'image/jpeg' } => {
+          const webpUrl = c.toDataURL('image/webp', q);
+          if (webpUrl.startsWith('data:image/webp')) {
+            return { url: webpUrl, mime: 'image/webp' };
+          }
+          return { url: c.toDataURL('image/jpeg', q), mime: 'image/jpeg' };
+        };
+
+        let q = baseQuality;
+        let encoded = encode(canvas, q);
+        let finalW = targetW;
+        let finalH = targetH;
+
+        while (encoded.url.length > targetChars && q > 0.34) {
+          q = Math.max(0.32, Number((q - 0.08).toFixed(2)));
+          encoded = encode(canvas, q);
         }
-        if (dataUrl.length > maxChars) {
+
+        if (encoded.url.length > targetChars) {
           const shrink = document.createElement('canvas');
           shrink.width = Math.max(160, Math.round(targetW * 0.72));
           shrink.height = Math.max(160, Math.round(targetH * 0.72));
           const sctx = shrink.getContext('2d');
           if (sctx) {
             sctx.drawImage(canvas, 0, 0, shrink.width, shrink.height);
-            dataUrl = shrink.toDataURL('image/jpeg', 0.45);
+            encoded = encode(shrink, 0.56);
+            finalW = shrink.width;
+            finalH = shrink.height;
           }
         }
-        resolve(dataUrl);
+
+        resolve({
+          dataUrl: encoded.url,
+          blob: dataUrlToBlob(encoded.url),
+          mimeType: encoded.mime,
+          bytes: estimateDataUrlBytes(encoded.url),
+          width: finalW,
+          height: finalH,
+        });
       } catch (err) {
         reject(err);
       }
@@ -229,6 +297,20 @@ export function compressImageToDataUrl(
     };
     reader.readAsDataURL(source);
   });
+}
+
+export async function compressImageToDataUrl(
+  source: Blob | File | HTMLVideoElement,
+  maxDimension = 1000,
+  quality = 0.78,
+  maxChars = 120000
+): Promise<string> {
+  const result = await compressImageToWebP(source, {
+    maxDimension,
+    quality,
+    maxChars,
+  });
+  return result.dataUrl;
 }
 
 export function sendLocalNotification(title: string, body: string): void {

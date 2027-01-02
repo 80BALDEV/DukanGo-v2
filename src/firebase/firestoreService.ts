@@ -2,19 +2,43 @@ import {
   collection,
   deleteDoc,
   doc,
+  type DocumentData,
   getDoc,
   getDocs,
   limit,
   onSnapshot,
   query,
+  type QueryDocumentSnapshot,
   runTransaction,
   serverTimestamp,
   setDoc,
+  startAfter,
   Unsubscribe,
   updateDoc,
   where,
   writeBatch,
 } from 'firebase/firestore';
+
+export const DEFAULT_PAGE_SIZE = 20;
+
+export interface PaginatedResult<T> {
+  items: T[];
+  lastDoc: QueryDocumentSnapshot<DocumentData> | null;
+  hasMore: boolean;
+}
+
+export interface PageMeta {
+  lastDoc: QueryDocumentSnapshot<DocumentData> | null;
+  hasMore: boolean;
+}
+
+export const ACTIVE_ORDER_STATUSES = [
+  'PLACED',
+  'ACCEPTED',
+  'RIDER_ASSIGNED',
+  'PICKED_UP',
+  'RETURNING_TO_SHOP',
+] as const;
 import { calculateTripEarnings, RIDER_PAY_CONFIG } from '../config/pricing';
 import { CATEGORY_IMAGES, REWARI_DEFAULT_COORDS } from '../constants/categories';
 import { getCommissionCategoryForMain } from '../constants/catalogTree';
@@ -293,9 +317,11 @@ export async function getCustomerProfile(uid: string): Promise<CustomerProfileDo
 
 export function subscribeAllCustomers(
   onChange: (customers: CustomerProfileDoc[]) => void,
-  onError?: (err: unknown) => void
+  onError?: (err: unknown) => void,
+  onPageMeta?: (meta: PageMeta) => void,
+  pageLimit = DEFAULT_PAGE_SIZE
 ): Unsubscribe {
-  const q = query(collection(db, 'customers'), limit(150));
+  const q = query(collection(db, 'customers'), limit(pageLimit));
   return onSnapshot(
     q,
     (snap) => {
@@ -305,11 +331,33 @@ export function subscribeAllCustomers(
           return { ...data, uid: data.uid || d.id };
         })
       );
+      onPageMeta?.({
+        lastDoc: snap.docs.length > 0 ? snap.docs[snap.docs.length - 1] : null,
+        hasMore: snap.docs.length >= pageLimit,
+      });
     },
     (error) => {
       logListenerError(error, OperationType.LIST, 'customers', onError);
     }
   );
+}
+
+export async function fetchAdminCustomersPage(
+  pageSize = DEFAULT_PAGE_SIZE,
+  lastDoc?: QueryDocumentSnapshot<DocumentData> | null
+): Promise<PaginatedResult<CustomerProfileDoc>> {
+  const constraints = lastDoc
+    ? [startAfter(lastDoc), limit(pageSize)]
+    : [limit(pageSize)];
+  const snap = await getDocs(query(collection(db, 'customers'), ...constraints));
+  return {
+    items: snap.docs.map((d) => {
+      const data = d.data() as CustomerProfileDoc;
+      return { ...data, uid: data.uid || d.id };
+    }),
+    lastDoc: snap.docs.length > 0 ? snap.docs[snap.docs.length - 1] : null,
+    hasMore: snap.docs.length >= pageSize,
+  };
 }
 
 export async function saveCustomerProfile(
@@ -818,9 +866,11 @@ export async function removeShopAndKyc(shopId: string): Promise<void> {
 // ------------------------------------------------------------------
 export function subscribeAllProducts(
   onChange: (products: ProductDoc[]) => void,
-  onError?: (err: unknown) => void
+  onError?: (err: unknown) => void,
+  onPageMeta?: (meta: PageMeta) => void,
+  pageLimit = DEFAULT_PAGE_SIZE
 ): Unsubscribe {
-  const q = query(collection(db, 'products'), limit(200));
+  const q = query(collection(db, 'products'), limit(pageLimit));
   return onSnapshot(
     q,
     (snap) => {
@@ -830,6 +880,10 @@ export function subscribeAllProducts(
           return { ...data, id: data.id || d.id };
         })
       );
+      onPageMeta?.({
+        lastDoc: snap.docs.length > 0 ? snap.docs[snap.docs.length - 1] : null,
+        hasMore: snap.docs.length >= pageLimit,
+      });
     },
     (error) => {
       logListenerError(error, OperationType.LIST, 'products', onError);
@@ -837,12 +891,32 @@ export function subscribeAllProducts(
   );
 }
 
+export async function fetchProductsPage(
+  pageSize = DEFAULT_PAGE_SIZE,
+  lastDoc?: QueryDocumentSnapshot<DocumentData> | null
+): Promise<PaginatedResult<ProductDoc>> {
+  const constraints = lastDoc
+    ? [startAfter(lastDoc), limit(pageSize)]
+    : [limit(pageSize)];
+  const snap = await getDocs(query(collection(db, 'products'), ...constraints));
+  return {
+    items: snap.docs.map((d) => {
+      const data = d.data() as ProductDoc;
+      return { ...data, id: data.id || d.id };
+    }),
+    lastDoc: snap.docs.length > 0 ? snap.docs[snap.docs.length - 1] : null,
+    hasMore: snap.docs.length >= pageSize,
+  };
+}
+
 export function subscribeShopProducts(
   shopId: string,
   onChange: (products: ProductDoc[]) => void,
-  onError?: (err: unknown) => void
+  onError?: (err: unknown) => void,
+  onPageMeta?: (meta: PageMeta) => void,
+  pageLimit = DEFAULT_PAGE_SIZE
 ): Unsubscribe {
-  const q = query(collection(db, 'products'), where('shopId', '==', shopId), limit(100));
+  const q = query(collection(db, 'products'), where('shopId', '==', shopId), limit(pageLimit));
   return onSnapshot(
     q,
     (snap) => {
@@ -852,11 +926,39 @@ export function subscribeShopProducts(
           return { ...data, id: data.id || d.id };
         })
       );
+      onPageMeta?.({
+        lastDoc: snap.docs.length > 0 ? snap.docs[snap.docs.length - 1] : null,
+        hasMore: snap.docs.length >= pageLimit,
+      });
     },
     (error) => {
       logListenerError(error, OperationType.LIST, 'products', onError);
     }
   );
+}
+
+export async function fetchShopProductsPage(
+  shopId: string,
+  pageSize = DEFAULT_PAGE_SIZE,
+  lastDoc?: QueryDocumentSnapshot<DocumentData> | null
+): Promise<PaginatedResult<ProductDoc>> {
+  const q = lastDoc
+    ? query(
+        collection(db, 'products'),
+        where('shopId', '==', shopId),
+        startAfter(lastDoc),
+        limit(pageSize)
+      )
+    : query(collection(db, 'products'), where('shopId', '==', shopId), limit(pageSize));
+  const snap = await getDocs(q);
+  return {
+    items: snap.docs.map((d) => {
+      const data = d.data() as ProductDoc;
+      return { ...data, id: data.id || d.id };
+    }),
+    lastDoc: snap.docs.length > 0 ? snap.docs[snap.docs.length - 1] : null,
+    hasMore: snap.docs.length >= pageSize,
+  };
 }
 
 function sanitizeProductVariants(variants?: ProductVariant[]): ProductVariant[] {
@@ -1455,12 +1557,14 @@ export function subscribeCustomerOrders(
 export function subscribeShopOrders(
   shopOwnerUid: string,
   onChange: (orders: OrderDoc[]) => void,
-  onError?: (err: unknown) => void
+  onError?: (err: unknown) => void,
+  onPageMeta?: (meta: PageMeta) => void,
+  pageLimit = DEFAULT_PAGE_SIZE
 ): Unsubscribe {
   const q = query(
     collection(db, 'orders'),
     where('shopOwnerUid', '==', shopOwnerUid),
-    limit(60)
+    limit(pageLimit)
   );
   return onSnapshot(
     q,
@@ -1473,11 +1577,41 @@ export function subscribeShopOrders(
           })
         )
       );
+      onPageMeta?.({
+        lastDoc: snap.docs.length > 0 ? snap.docs[snap.docs.length - 1] : null,
+        hasMore: snap.docs.length >= pageLimit,
+      });
     },
     (error) => {
       logListenerError(error, OperationType.LIST, 'orders', onError);
     }
   );
+}
+
+export async function fetchShopOrdersPage(
+  shopOwnerUid: string,
+  pageSize = DEFAULT_PAGE_SIZE,
+  lastDoc?: QueryDocumentSnapshot<DocumentData> | null
+): Promise<PaginatedResult<OrderDoc>> {
+  const q = lastDoc
+    ? query(
+        collection(db, 'orders'),
+        where('shopOwnerUid', '==', shopOwnerUid),
+        startAfter(lastDoc),
+        limit(pageSize)
+      )
+    : query(collection(db, 'orders'), where('shopOwnerUid', '==', shopOwnerUid), limit(pageSize));
+  const snap = await getDocs(q);
+  return {
+    items: buildOrderTimestampSort(
+      snap.docs.map((d) => {
+        const data = d.data() as OrderDoc;
+        return { ...data, id: data.id || d.id };
+      })
+    ),
+    lastDoc: snap.docs.length > 0 ? snap.docs[snap.docs.length - 1] : null,
+    hasMore: snap.docs.length >= pageSize,
+  };
 }
 
 export function subscribeAvailableOrdersForRider(
@@ -1527,11 +1661,15 @@ export function subscribeMyRiderOrders(
   );
 }
 
-export function subscribeAllOrdersAdmin(
+export function subscribeActiveOrdersAdmin(
   onChange: (orders: OrderDoc[]) => void,
   onError?: (err: unknown) => void
 ): Unsubscribe {
-  const q = query(collection(db, 'orders'), limit(120));
+  // Single-field `in` query keeps live active orders unrestricted with zero composite index
+  const q = query(
+    collection(db, 'orders'),
+    where('status', 'in', [...ACTIVE_ORDER_STATUSES])
+  );
   return onSnapshot(
     q,
     (snap) => {
@@ -1543,6 +1681,55 @@ export function subscribeAllOrdersAdmin(
           })
         )
       );
+    },
+    (error) => {
+      logListenerError(error, OperationType.LIST, 'orders', onError);
+    }
+  );
+}
+
+export async function fetchAdminOrdersPage(
+  pageSize = DEFAULT_PAGE_SIZE,
+  lastDoc?: QueryDocumentSnapshot<DocumentData> | null
+): Promise<PaginatedResult<OrderDoc>> {
+  const constraints = lastDoc
+    ? [startAfter(lastDoc), limit(pageSize)]
+    : [limit(pageSize)];
+  const snap = await getDocs(query(collection(db, 'orders'), ...constraints));
+  return {
+    items: buildOrderTimestampSort(
+      snap.docs.map((d) => {
+        const data = d.data() as OrderDoc;
+        return { ...data, id: data.id || d.id };
+      })
+    ),
+    lastDoc: snap.docs.length > 0 ? snap.docs[snap.docs.length - 1] : null,
+    hasMore: snap.docs.length >= pageSize,
+  };
+}
+
+export function subscribeAllOrdersAdmin(
+  onChange: (orders: OrderDoc[]) => void,
+  onError?: (err: unknown) => void,
+  onPageMeta?: (meta: PageMeta) => void,
+  pageLimit = DEFAULT_PAGE_SIZE
+): Unsubscribe {
+  const q = query(collection(db, 'orders'), limit(pageLimit));
+  return onSnapshot(
+    q,
+    (snap) => {
+      onChange(
+        buildOrderTimestampSort(
+          snap.docs.map((d) => {
+            const data = d.data() as OrderDoc;
+            return { ...data, id: data.id || d.id };
+          })
+        )
+      );
+      onPageMeta?.({
+        lastDoc: snap.docs.length > 0 ? snap.docs[snap.docs.length - 1] : null,
+        hasMore: snap.docs.length >= pageLimit,
+      });
     },
     (error) => {
       logListenerError(error, OperationType.LIST, 'orders', onError);

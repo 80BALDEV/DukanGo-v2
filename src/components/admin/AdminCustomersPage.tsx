@@ -3,6 +3,7 @@ import { motion } from 'framer-motion';
 import {
   Check,
   Copy,
+  Loader2,
   MapPin,
   Phone,
   Search,
@@ -35,6 +36,9 @@ interface AdminCustomersPageProps {
   backfillingIds: boolean;
   onBackfillIds: () => void;
   onOpenProfile: (target: ProfileDrawerTarget) => void;
+  hasMoreCustomers?: boolean;
+  loadingMoreCustomers?: boolean;
+  onLoadMoreCustomers?: () => void;
 }
 
 type CustomerStatusFilter = 'ALL' | 'ACTIVE_ORDER' | 'ORDERED' | 'NEW' | 'MISSING_ID';
@@ -66,6 +70,9 @@ export const AdminCustomersPage: React.FC<AdminCustomersPageProps> = ({
   backfillingIds,
   onBackfillIds,
   onOpenProfile,
+  hasMoreCustomers = false,
+  loadingMoreCustomers = false,
+  onLoadMoreCustomers,
 }) => {
   const { notify } = useToast();
   const [searchQuery, setSearchQuery] = useState('');
@@ -655,6 +662,19 @@ export const AdminCustomersPage: React.FC<AdminCustomersPageProps> = ({
                 })}
               </tbody>
             </table>
+          </div>
+        )}
+        {onLoadMoreCustomers && hasMoreCustomers && (
+          <div className="flex justify-center pt-4">
+            <button
+              type="button"
+              onClick={onLoadMoreCustomers}
+              disabled={loadingMoreCustomers}
+              className="inline-flex min-h-[42px] items-center gap-2 rounded-2xl border border-slate-200 dark:border-white/15 bg-white dark:bg-white/[0.06] px-5 text-xs font-bold text-slate-800 dark:text-slate-100 transition hover:border-cyan-400/50 disabled:opacity-60 cursor-pointer"
+            >
+              {loadingMoreCustomers && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+              <span>{loadingMoreCustomers ? 'Loading users...' : 'Load More Users'}</span>
+            </button>
           </div>
         )}
       </section>

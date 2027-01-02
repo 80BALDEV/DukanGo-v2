@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Camera, CheckCircle2, RefreshCw, Upload, X } from 'lucide-react';
+import { Camera, CheckCircle2, Loader2, RefreshCw, Upload, X } from 'lucide-react';
 import { compressImageToDataUrl, sanitizeUrl } from '../../utils/format';
 
 interface CameraPhotoCaptureProps {
@@ -74,7 +74,7 @@ export const CameraPhotoCapture: React.FC<CameraPhotoCaptureProps> = ({
     setCamError(null);
     setCompressing(true);
     try {
-      const compressed = await compressImageToDataUrl(file, maxDimension, 0.56, maxChars);
+      const compressed = await compressImageToDataUrl(file, maxDimension, 0.78, maxChars);
       onChange(compressed);
     } catch {
       setCamError('Could not process photo. Try taking a clearer image.');
@@ -106,7 +106,7 @@ export const CameraPhotoCapture: React.FC<CameraPhotoCaptureProps> = ({
     if (!videoRef.current) return;
     setCompressing(true);
     try {
-      const dataUrl = await compressImageToDataUrl(videoRef.current, maxDimension, 0.58, maxChars);
+      const dataUrl = await compressImageToDataUrl(videoRef.current, maxDimension, 0.78, maxChars);
       onChange(dataUrl);
       closeLiveCamera();
     } catch {
@@ -160,7 +160,7 @@ export const CameraPhotoCapture: React.FC<CameraPhotoCaptureProps> = ({
                 disabled={compressing}
                 className="min-h-[48px] w-full shrink-0 rounded-2xl bg-gradient-to-r from-[#ff7a3d] to-[#ff5a1f] text-sm font-bold text-white shadow-lg shadow-[#ff5a1f]/25 transition-all hover:brightness-105 active:scale-[0.97] disabled:opacity-60 cursor-pointer"
               >
-                {compressing ? 'Compressing...' : 'Capture Photo'}
+                {compressing ? 'Optimizing image...' : 'Capture Photo'}
               </button>
             </div>
           </div>,
@@ -177,11 +177,15 @@ export const CameraPhotoCapture: React.FC<CameraPhotoCaptureProps> = ({
           </p>
           {helperText && <p className="text-[11px] text-neutral-500 mt-0.5">{helperText}</p>}
         </div>
-        {safePreview && (
+        {compressing ? (
+          <span className="inline-flex items-center gap-1 rounded-lg bg-amber-50 px-2 py-0.5 text-[10px] font-bold text-amber-700 shrink-0">
+            <Loader2 className="h-3 w-3 animate-spin" /> Optimizing image...
+          </span>
+        ) : safePreview ? (
           <span className="inline-flex items-center gap-1 rounded-lg bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-700 shrink-0">
             <CheckCircle2 className="h-3 w-3" /> Ready
           </span>
-        )}
+        ) : null}
       </div>
 
       {safePreview ? (
@@ -218,8 +222,14 @@ export const CameraPhotoCapture: React.FC<CameraPhotoCaptureProps> = ({
           disabled={compressing}
           className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl bg-neutral-950 px-3 text-xs font-bold text-white hover:bg-neutral-800 disabled:bg-neutral-300 cursor-pointer"
         >
-          {safePreview ? <RefreshCw className="h-3.5 w-3.5" /> : <Camera className="h-3.5 w-3.5" />}
-          <span>{compressing ? 'Saving...' : safePreview ? 'Retake' : 'Click Photo'}</span>
+          {compressing ? (
+            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+          ) : safePreview ? (
+            <RefreshCw className="h-3.5 w-3.5" />
+          ) : (
+            <Camera className="h-3.5 w-3.5" />
+          )}
+          <span>{compressing ? 'Optimizing...' : safePreview ? 'Retake' : 'Click Photo'}</span>
         </button>
         <button
           type="button"

@@ -1,5 +1,6 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import type { DocumentData, QueryDocumentSnapshot } from 'firebase/firestore';
 import { AnimatePresence, motion, MotionConfig } from 'framer-motion';
 import {
   Activity,
@@ -52,15 +53,18 @@ import {
 } from '../constants/catalogTree';
 import {
   backfillMissingIdCodes,
+  DEFAULT_PAGE_SIZE,
+  fetchAdminCustomersPage,
+  fetchAdminOrdersPage,
   markOrdersRiderPayoutPaid,
   markOrdersShopPayoutPaid,
   reviewCashDeposit,
   setRiderApprovalStatus,
   setShopApprovalStatus,
+  subscribeActiveOrdersAdmin,
   subscribeAllCashDepositsAdmin,
   subscribeAllCouponsAdmin,
   subscribeAllCustomers,
-  subscribeAllOrdersAdmin,
   subscribeAllProductsAdmin,
   subscribeAllRefundInternalLogsAdmin,
   subscribeAllRefundRequestsAdmin,
@@ -116,24 +120,58 @@ import {
 import { formatINR, formatTime, sanitizeUrl } from '../utils/format';
 import { getDisplayIdCode, isValidIdCode } from '../utils/idCode';
 import { Skeleton, TableRowSkeletonList } from '../components/Skeleton';
-import { AdminApprovalsCenter } from '../components/admin/AdminApprovalsCenter';
+const AdminApprovalsCenter = React.lazy(() =>
+  import('../components/admin/AdminApprovalsCenter').then((m) => ({
+    default: m.AdminApprovalsCenter,
+  }))
+);
 import { AdminAuthCard } from '../components/admin/AdminAuthCard';
-import { AdminCalendarView } from '../components/admin/AdminCalendarView';
-import { AdminCouponsManager } from '../components/admin/AdminCouponsManager';
-import { AdminCrmView } from '../components/admin/AdminCrmView';
-import { AdminCustomersPage } from '../components/admin/AdminCustomersPage';
+const AdminCalendarView = React.lazy(() =>
+  import('../components/admin/AdminCalendarView').then((m) => ({ default: m.AdminCalendarView }))
+);
+const AdminCouponsManager = React.lazy(() =>
+  import('../components/admin/AdminCouponsManager').then((m) => ({
+    default: m.AdminCouponsManager,
+  }))
+);
+const AdminCrmView = React.lazy(() =>
+  import('../components/admin/AdminCrmView').then((m) => ({ default: m.AdminCrmView }))
+);
+const AdminCustomersPage = React.lazy(() =>
+  import('../components/admin/AdminCustomersPage').then((m) => ({ default: m.AdminCustomersPage }))
+);
 import { AdminErrorLogDrawer } from '../components/admin/AdminErrorLogDrawer';
-import { AdminFinanceView } from '../components/admin/AdminFinanceView';
-import { AdminLocationsView } from '../components/admin/AdminLocationsView';
+const AdminFinanceView = React.lazy(() =>
+  import('../components/admin/AdminFinanceView').then((m) => ({ default: m.AdminFinanceView }))
+);
+const AdminLocationsView = React.lazy(() =>
+  import('../components/admin/AdminLocationsView').then((m) => ({ default: m.AdminLocationsView }))
+);
 import { AdminNotificationsCard } from '../components/admin/AdminNotificationsCard';
-import { AdminOrdersKanban } from '../components/admin/AdminOrdersKanban';
+const AdminOrdersKanban = React.lazy(() =>
+  import('../components/admin/AdminOrdersKanban').then((m) => ({ default: m.AdminOrdersKanban }))
+);
 import { AdminProfileDrawer } from '../components/admin/AdminProfileDrawer';
-import { AdminReportsView } from '../components/admin/AdminReportsView';
-import { AdminRidersPage } from '../components/admin/AdminRidersPage';
-import { AdminShopkeepersPage } from '../components/admin/AdminShopkeepersPage';
-import { AdminSupportView } from '../components/admin/AdminSupportView';
-import { AdminTeamView } from '../components/admin/AdminTeamView';
-import { AdminThemeStudio } from '../components/admin/AdminThemeStudio';
+const AdminReportsView = React.lazy(() =>
+  import('../components/admin/AdminReportsView').then((m) => ({ default: m.AdminReportsView }))
+);
+const AdminRidersPage = React.lazy(() =>
+  import('../components/admin/AdminRidersPage').then((m) => ({ default: m.AdminRidersPage }))
+);
+const AdminShopkeepersPage = React.lazy(() =>
+  import('../components/admin/AdminShopkeepersPage').then((m) => ({
+    default: m.AdminShopkeepersPage,
+  }))
+);
+const AdminSupportView = React.lazy(() =>
+  import('../components/admin/AdminSupportView').then((m) => ({ default: m.AdminSupportView }))
+);
+const AdminTeamView = React.lazy(() =>
+  import('../components/admin/AdminTeamView').then((m) => ({ default: m.AdminTeamView }))
+);
+const AdminThemeStudio = React.lazy(() =>
+  import('../components/admin/AdminThemeStudio').then((m) => ({ default: m.AdminThemeStudio }))
+);
 import {
   AdminThemeConfig,
   buildAdminThemeCssVars,
@@ -143,7 +181,11 @@ import {
   saveAdminThemeConfig,
   saveAdminThemeDefault,
 } from '../components/admin/adminTheme';
-import { MasterRateCardSettings } from '../components/admin/MasterRateCardSettings';
+const MasterRateCardSettings = React.lazy(() =>
+  import('../components/admin/MasterRateCardSettings').then((m) => ({
+    default: m.MasterRateCardSettings,
+  }))
+);
 import {
   BreakdownDonutChart,
   MonthlyGoalRingCard,
@@ -393,8 +435,41 @@ export const AdminPortal: React.FC = () => {
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const prevSignalCountRef = useRef<number | null>(null);
 
-  const [orders, setOrders] = useState<OrderDoc[]>([]);
-  const [customers, setCustomers] = useState<CustomerProfileDoc[]>([]);
+  const [activeLiveOrders, setActiveLiveOrders] = useState<OrderDoc[]>([]);
+  const [pagedOrders, setPagedOrders] = useState<OrderDoc[]>([]);
+  const [ordersLastDoc, setOrdersLastDoc] =
+    useState<QueryDocumentSnapshot<DocumentData> | null>(null);
+  const [ordersHasMore, setOrdersHasMore] = useState(false);
+  const [loadingMoreOrders, setLoadingMoreOrders] = useState(false);
+  const orders = useMemo(() => {
+    const map = new Map<string, OrderDoc>();
+    // Active live orders always take precedence for real-time updates
+    for (const o of activeLiveOrders) map.set(o.id, o);
+    for (const o of pagedOrders) {
+      if (!map.has(o.id)) map.set(o.id, o);
+    }
+    return Array.from(map.values()).sort((a, b) => {
+      const ta = toJsDate(a.createdAt)?.getTime() || 0;
+      const tb = toJsDate(b.createdAt)?.getTime() || 0;
+      return tb - ta;
+    });
+  }, [activeLiveOrders, pagedOrders]);
+
+  const [liveCustomers, setLiveCustomers] = useState<CustomerProfileDoc[]>([]);
+  const [extraCustomers, setExtraCustomers] = useState<CustomerProfileDoc[]>([]);
+  const [customersLastDoc, setCustomersLastDoc] =
+    useState<QueryDocumentSnapshot<DocumentData> | null>(null);
+  const [customersHasMore, setCustomersHasMore] = useState(false);
+  const [loadingMoreCustomers, setLoadingMoreCustomers] = useState(false);
+  const customers = useMemo(() => {
+    if (extraCustomers.length === 0) return liveCustomers;
+    const map = new Map<string, CustomerProfileDoc>();
+    for (const c of liveCustomers) map.set(c.uid, c);
+    for (const c of extraCustomers) {
+      if (!map.has(c.uid)) map.set(c.uid, c);
+    }
+    return Array.from(map.values());
+  }, [liveCustomers, extraCustomers]);
   const [shops, setShops] = useState<ShopDoc[]>([]);
   const [shopKycMap, setShopKycMap] = useState<Record<string, ShopKycDoc>>({});
   const [riders, setRiders] = useState<RiderDoc[]>([]);
@@ -515,13 +590,28 @@ export const AdminPortal: React.FC = () => {
     const markLoaded = (key: keyof typeof loadedFlags) =>
       setLoadedFlags((prev) => (prev[key] ? prev : { ...prev, [key]: true }));
 
-    const u1 = subscribeAllOrdersAdmin(
+    let activeMounted = true;
+    setPagedOrders([]);
+    setExtraCustomers([]);
+
+    const u1 = subscribeActiveOrdersAdmin(
       (data) => {
-        setOrders(data);
+        setActiveLiveOrders(data);
         markLoaded('orders');
       },
       () => markLoaded('orders')
     );
+    void fetchAdminOrdersPage(DEFAULT_PAGE_SIZE)
+      .then((page) => {
+        if (!activeMounted) return;
+        setPagedOrders(page.items);
+        setOrdersLastDoc(page.lastDoc);
+        setOrdersHasMore(page.hasMore);
+        markLoaded('orders');
+      })
+      .catch(() => {
+        if (activeMounted) markLoaded('orders');
+      });
     const u2 = subscribeAllShops(
       (data) => {
         setShops(data);
@@ -540,10 +630,15 @@ export const AdminPortal: React.FC = () => {
     const u5 = subscribeAllRiderKyc(setRiderKycMap);
     const u6 = subscribeAllCustomers(
       (data) => {
-        setCustomers(data);
+        setLiveCustomers(data);
         markLoaded('customers');
       },
-      () => markLoaded('customers')
+      () => markLoaded('customers'),
+      (meta) => {
+        setCustomersLastDoc((prev) => prev || meta.lastDoc);
+        if (meta.hasMore) setCustomersHasMore(true);
+      },
+      DEFAULT_PAGE_SIZE
     );
     const u7 = subscribeRateCard(setRateCard);
     const u8 = subscribeAllCashDepositsAdmin(setCashDeposits);
@@ -578,6 +673,7 @@ export const AdminPortal: React.FC = () => {
     });
     const u24 = subscribeMissedSearchesAdmin(setMissedSearches);
     return () => {
+      activeMounted = false;
       u1();
       u2();
       u3();
@@ -604,6 +700,50 @@ export const AdminPortal: React.FC = () => {
       u24();
     };
   }, [authReady, adminUid, isAdmin]);
+
+  const handleLoadMoreOrders = async () => {
+    if (loadingMoreOrders || !ordersHasMore || !ordersLastDoc) return;
+    setLoadingMoreOrders(true);
+    try {
+      const page = await fetchAdminOrdersPage(DEFAULT_PAGE_SIZE, ordersLastDoc);
+      setPagedOrders((prev) => {
+        const seen = new Set(prev.map((o) => o.id));
+        const next = [...prev];
+        for (const item of page.items) {
+          if (!seen.has(item.id)) next.push(item);
+        }
+        return next;
+      });
+      setOrdersLastDoc(page.lastDoc);
+      setOrdersHasMore(page.hasMore);
+    } catch {
+      notify('Could not load older orders right now.', 'error');
+    } finally {
+      setLoadingMoreOrders(false);
+    }
+  };
+
+  const handleLoadMoreCustomers = async () => {
+    if (loadingMoreCustomers || !customersHasMore || !customersLastDoc) return;
+    setLoadingMoreCustomers(true);
+    try {
+      const page = await fetchAdminCustomersPage(DEFAULT_PAGE_SIZE, customersLastDoc);
+      setExtraCustomers((prev) => {
+        const seen = new Set(prev.map((c) => c.uid));
+        const next = [...prev];
+        for (const item of page.items) {
+          if (!seen.has(item.uid)) next.push(item);
+        }
+        return next;
+      });
+      setCustomersLastDoc(page.lastDoc);
+      setCustomersHasMore(page.hasMore);
+    } catch {
+      notify('Could not load more users right now.', 'error');
+    } finally {
+      setLoadingMoreCustomers(false);
+    }
+  };
 
   // Keep open profile drawer live-synced with latest Firestore snapshots
   const liveProfileTarget = useMemo<ProfileDrawerTarget | null>(() => {
@@ -1692,6 +1832,20 @@ export const AdminPortal: React.FC = () => {
             {/* ============================================================== */}
             <main className="dg-scroll-body px-4 sm:px-6 lg:px-8 pt-5 pb-[calc(88px+env(safe-area-inset-bottom))] md:pb-8 lg:pb-10">
               <div className="mx-auto max-w-[1440px]">
+                <Suspense
+                  fallback={
+                    <div className="space-y-4">
+                      <Skeleton className="h-10 w-56 rounded-2xl" />
+                      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+                        <Skeleton className="h-28 rounded-2xl" />
+                        <Skeleton className="h-28 rounded-2xl" />
+                        <Skeleton className="h-28 rounded-2xl" />
+                        <Skeleton className="h-28 rounded-2xl" />
+                      </div>
+                      <Skeleton className="h-72 rounded-3xl" />
+                    </div>
+                  }
+                >
                 <AnimatePresence mode="wait">
                   {/* ---------------------- 1. CEO BENTO DASHBOARD ---------------------- */}
                   {tab === 'overview' && (
@@ -2269,6 +2423,9 @@ export const AdminPortal: React.FC = () => {
                       shops={shops}
                       riders={riders}
                       onOpenProfile={openProfile}
+                      hasMoreOrders={ordersHasMore}
+                      loadingMoreOrders={loadingMoreOrders}
+                      onLoadMoreOrders={() => void handleLoadMoreOrders()}
                     />
                   )}
 
@@ -2418,6 +2575,9 @@ export const AdminPortal: React.FC = () => {
                       backfillingIds={backfillingIds}
                       onBackfillIds={() => void runIdCodeBackfill(false)}
                       onOpenProfile={openProfile}
+                      hasMoreCustomers={customersHasMore}
+                      loadingMoreCustomers={loadingMoreCustomers}
+                      onLoadMoreCustomers={() => void handleLoadMoreCustomers()}
                     />
                   )}
 
@@ -3120,6 +3280,7 @@ export const AdminPortal: React.FC = () => {
                     </motion.div>
                   )}
                 </AnimatePresence>
+                </Suspense>
               </div>
             </main>
           </div>

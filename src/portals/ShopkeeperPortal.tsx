@@ -1,4 +1,5 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { Suspense, useEffect, useMemo, useState } from 'react';
+import type { DocumentData, QueryDocumentSnapshot } from 'firebase/firestore';
 import {
   AlertTriangle,
   BellOff,
@@ -10,6 +11,7 @@ import {
   IdCard,
   KeyRound,
   LifeBuoy,
+  Loader2,
   LocateFixed,
   LogOut,
   MapPin,
@@ -45,6 +47,9 @@ import { useAuth } from '../firebase/AuthContext';
 import {
   acceptOrderWithPrepTime,
   addProduct,
+  DEFAULT_PAGE_SIZE,
+  fetchShopOrdersPage,
+  fetchShopProductsPage,
   getShopKyc,
   markOrderItemUnavailable,
   markOrderReadyForPickup,
@@ -89,7 +94,9 @@ import { LocationPickerModal } from '../components/LocationPickerModal';
 import { PWAInstallButton } from '../components/PWAInstallButton';
 import { useLanguage } from '../i18n/LanguageContext';
 import { LanguageSelector } from '../components/LanguageSelector';
-import { DigitalIdCardModal } from '../components/DigitalIdCardModal';
+const DigitalIdCardModal = React.lazy(() =>
+  import('../components/DigitalIdCardModal').then((m) => ({ default: m.DigitalIdCardModal }))
+);
 import { HelpChatbotPanel } from '../components/support/HelpChatbotPanel';
 import { RefundRequestSection } from '../components/refunds/RefundRequestSection';
 import {
@@ -187,9 +194,37 @@ export const ShopkeeperPortal: React.FC = () => {
   const ordersInitRef = React.useRef(false);
 
   // Operational data
-  const [orders, setOrders] = useState<OrderDoc[]>([]);
+  const [liveOrders, setLiveOrders] = useState<OrderDoc[]>([]);
+  const [extraOrders, setExtraOrders] = useState<OrderDoc[]>([]);
+  const [ordersLastDoc, setOrdersLastDoc] =
+    useState<QueryDocumentSnapshot<DocumentData> | null>(null);
+  const [ordersHasMore, setOrdersHasMore] = useState(false);
+  const [loadingMoreOrders, setLoadingMoreOrders] = useState(false);
+  const orders = useMemo(() => {
+    if (extraOrders.length === 0) return liveOrders;
+    const map = new Map<string, OrderDoc>();
+    for (const o of liveOrders) map.set(o.id, o);
+    for (const o of extraOrders) {
+      if (!map.has(o.id)) map.set(o.id, o);
+    }
+    return Array.from(map.values());
+  }, [liveOrders, extraOrders]);
   const [ordersLoading, setOrdersLoading] = useState(true);
-  const [products, setProducts] = useState<ProductDoc[]>([]);
+  const [liveProducts, setLiveProducts] = useState<ProductDoc[]>([]);
+  const [extraProducts, setExtraProducts] = useState<ProductDoc[]>([]);
+  const [productsLastDoc, setProductsLastDoc] =
+    useState<QueryDocumentSnapshot<DocumentData> | null>(null);
+  const [productsHasMore, setProductsHasMore] = useState(false);
+  const [loadingMoreProducts, setLoadingMoreProducts] = useState(false);
+  const products = useMemo(() => {
+    if (extraProducts.length === 0) return liveProducts;
+    const map = new Map<string, ProductDoc>();
+    for (const p of liveProducts) map.set(p.id, p);
+    for (const p of extraProducts) {
+      if (!map.has(p.id)) map.set(p.id, p);
+    }
+    return Array.from(map.values());
+  }, [liveProducts, extraProducts]);
   const [productsLoading, setProductsLoading] = useState(true);
   const [approvedRiders, setApprovedRiders] = useState<RiderDoc[]>([]);
   const [serviceCities, setServiceCities] = useState<ServiceCityDoc[]>([]);
@@ -350,30 +385,50 @@ export const ShopkeeperPortal: React.FC = () => {
 
     setOrdersLoading(true);
     setProductsLoading(true);
-    const u1 = subscribeShopOrders(authUid, (nextOrders) => {
-      const prevSet = prevPlacedIdsRef.current;
-      const initialized = ordersInitRef.current;
-      const nextPlaced = new Set<string>();
-      nextOrders.forEach((o) => {
-        if (o.status === 'PLACED') {
-          nextPlaced.add(o.id);
-          if (initialized && !prevSet.has(o.id)) {
-            sendLocalNotification(
-              `New ${o.paymentMode === 'COD' ? 'COD' : 'Prepaid'} Order ${o.orderNumber}`,
-              `${o.customerName} · Payable ₹${o.shopPayableAmount ?? o.subtotal} · Tap to accept & set prep time.`
-            );
+    setExtraOrders([]);
+    setExtraProducts([]);
+    const u1 = subscribeShopOrders(
+      authUid,
+      (nextOrders) => {
+        const prevSet = prevPlacedIdsRef.current;
+        const initialized = ordersInitRef.current;
+        const nextPlaced = new Set<string>();
+        nextOrders.forEach((o) => {
+          if (o.status === 'PLACED') {
+            nextPlaced.add(o.id);
+            if (initialized && !prevSet.has(o.id)) {
+              sendLocalNotification(
+                `New ${o.paymentMode === 'COD' ? 'COD' : 'Prepaid'} Order ${o.orderNumber}`,
+                `${o.customerName} · Payable ₹${o.shopPayableAmount ?? o.subtotal} · Tap to accept & set prep time.`
+              );
+            }
           }
-        }
-      });
-      prevPlacedIdsRef.current = nextPlaced;
-      ordersInitRef.current = true;
-      setOrders(nextOrders);
-      setOrdersLoading(false);
-    });
-    const u2 = subscribeShopProducts(authUid, (list) => {
-      setProducts(list);
-      setProductsLoading(false);
-    });
+        });
+        prevPlacedIdsRef.current = nextPlaced;
+        ordersInitRef.current = true;
+        setLiveOrders(nextOrders);
+        setOrdersLoading(false);
+      },
+      undefined,
+      (meta) => {
+        setOrdersLastDoc((prev) => prev || meta.lastDoc);
+        if (meta.hasMore) setOrdersHasMore(true);
+      },
+      60
+    );
+    const u2 = subscribeShopProducts(
+      authUid,
+      (list) => {
+        setLiveProducts(list);
+        setProductsLoading(false);
+      },
+      undefined,
+      (meta) => {
+        setProductsLastDoc((prev) => prev || meta.lastDoc);
+        if (meta.hasMore) setProductsHasMore(true);
+      },
+      DEFAULT_PAGE_SIZE
+    );
     const u3 = subscribeApprovedRiders(setApprovedRiders);
     const u4 = subscribeServiceCities(setServiceCities);
     return () => {
@@ -383,6 +438,50 @@ export const ShopkeeperPortal: React.FC = () => {
       u4();
     };
   }, [authReady, authUid, shopId, shopApprovalStatus]);
+
+  const handleLoadMoreProducts = async () => {
+    if (!authUid || loadingMoreProducts || !productsHasMore || !productsLastDoc) return;
+    setLoadingMoreProducts(true);
+    try {
+      const page = await fetchShopProductsPage(authUid, DEFAULT_PAGE_SIZE, productsLastDoc);
+      setExtraProducts((prev) => {
+        const seen = new Set(prev.map((p) => p.id));
+        const next = [...prev];
+        for (const item of page.items) {
+          if (!seen.has(item.id)) next.push(item);
+        }
+        return next;
+      });
+      setProductsLastDoc(page.lastDoc);
+      setProductsHasMore(page.hasMore);
+    } catch {
+      notify('Could not load more items right now.', 'error');
+    } finally {
+      setLoadingMoreProducts(false);
+    }
+  };
+
+  const handleLoadMoreOrders = async () => {
+    if (!authUid || loadingMoreOrders || !ordersHasMore || !ordersLastDoc) return;
+    setLoadingMoreOrders(true);
+    try {
+      const page = await fetchShopOrdersPage(authUid, DEFAULT_PAGE_SIZE, ordersLastDoc);
+      setExtraOrders((prev) => {
+        const seen = new Set(prev.map((o) => o.id));
+        const next = [...prev];
+        for (const item of page.items) {
+          if (!seen.has(item.id)) next.push(item);
+        }
+        return next;
+      });
+      setOrdersLastDoc(page.lastDoc);
+      setOrdersHasMore(page.hasMore);
+    } catch {
+      notify('Could not load older orders right now.', 'error');
+    } finally {
+      setLoadingMoreOrders(false);
+    }
+  };
 
   const handleCaptureLocation = () => {
     if (!navigator.geolocation) {
@@ -2142,6 +2241,19 @@ export const ShopkeeperPortal: React.FC = () => {
                 })}
               </div>
             )}
+            {ordersHasMore && (
+              <div className="mt-4 flex justify-center">
+                <button
+                  type="button"
+                  onClick={() => void handleLoadMoreOrders()}
+                  disabled={loadingMoreOrders}
+                  className="inline-flex min-h-[42px] items-center gap-2 rounded-2xl border border-neutral-200 bg-white px-5 text-xs font-bold text-neutral-900 shadow-xs transition hover:border-neutral-950 disabled:opacity-60 dark:border-white/15 dark:bg-[#161b19] dark:text-zinc-100 cursor-pointer"
+                >
+                  {loadingMoreOrders && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                  <span>{loadingMoreOrders ? 'Loading...' : 'Load More Past Orders'}</span>
+                </button>
+              </div>
+            )}
           </div>
         )}
 
@@ -2737,6 +2849,19 @@ export const ShopkeeperPortal: React.FC = () => {
                 })}
               </div>
             )}
+            {productsHasMore && (
+              <div className="mt-4 flex justify-center">
+                <button
+                  type="button"
+                  onClick={() => void handleLoadMoreProducts()}
+                  disabled={loadingMoreProducts}
+                  className="inline-flex min-h-[42px] items-center gap-2 rounded-2xl border border-neutral-200 bg-white px-5 text-xs font-bold text-neutral-900 shadow-xs transition hover:border-neutral-950 disabled:opacity-60 dark:border-white/15 dark:bg-[#161b19] dark:text-zinc-100 cursor-pointer"
+                >
+                  {loadingMoreProducts && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                  <span>{loadingMoreProducts ? 'Loading...' : 'Load More Items'}</span>
+                </button>
+              </div>
+            )}
           </div>
         )}
 
@@ -3025,20 +3150,24 @@ export const ShopkeeperPortal: React.FC = () => {
         onClose={() => setMapPickerOpen(false)}
       />
 
-      <DigitalIdCardModal
-        open={showShopIdCard}
-        target={
-          shop
-            ? {
-                kind: 'shop',
-                shop,
-                kyc,
-                fallbackPhotoUrl: user.photoURL,
-              }
-            : null
-        }
-        onClose={() => setShowShopIdCard(false)}
-      />
+      {showShopIdCard && (
+        <Suspense fallback={null}>
+          <DigitalIdCardModal
+            open={showShopIdCard}
+            target={
+              shop
+                ? {
+                    kind: 'shop',
+                    shop,
+                    kyc,
+                    fallbackPhotoUrl: user.photoURL,
+                  }
+                : null
+            }
+            onClose={() => setShowShopIdCard(false)}
+          />
+        </Suspense>
+      )}
 
       <HelpChatbotPanel
         open={helpOpen}

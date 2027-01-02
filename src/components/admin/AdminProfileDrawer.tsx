@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { Suspense, useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
@@ -36,7 +36,10 @@ import {
   getInitials,
   ProfileDrawerTarget,
 } from './adminTypes';
-import { DigitalIdCardModal, DigitalIdCardTarget } from '../DigitalIdCardModal';
+import type { DigitalIdCardTarget } from '../DigitalIdCardModal';
+const DigitalIdCardModal = React.lazy(() =>
+  import('../DigitalIdCardModal').then((m) => ({ default: m.DigitalIdCardModal }))
+);
 
 interface AdminProfileDrawerProps {
   target: ProfileDrawerTarget | null;
@@ -1023,11 +1026,15 @@ export const AdminProfileDrawer: React.FC<AdminProfileDrawerProps> = ({
           </div>
         )}
       </AnimatePresence>
-      <DigitalIdCardModal
-        open={Boolean(idCardTarget)}
-        target={idCardTarget}
-        onClose={() => setIdCardTarget(null)}
-      />
+      {Boolean(idCardTarget) && (
+        <Suspense fallback={null}>
+          <DigitalIdCardModal
+            open={Boolean(idCardTarget)}
+            target={idCardTarget}
+            onClose={() => setIdCardTarget(null)}
+          />
+        </Suspense>
+      )}
     </>,
     document.body
   );

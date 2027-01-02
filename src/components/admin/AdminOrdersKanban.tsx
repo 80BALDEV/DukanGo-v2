@@ -7,6 +7,7 @@ import {
   Eye,
   LayoutGrid,
   List,
+  Loader2,
   Package,
   Printer,
   ShieldCheck,
@@ -23,6 +24,9 @@ interface AdminOrdersKanbanProps {
   shops: ShopDoc[];
   riders: RiderDoc[];
   onOpenProfile: (target: ProfileDrawerTarget) => void;
+  hasMoreOrders?: boolean;
+  loadingMoreOrders?: boolean;
+  onLoadMoreOrders?: () => void;
 }
 
 type ViewMode = 'board' | 'table';
@@ -163,6 +167,9 @@ export const AdminOrdersKanban: React.FC<AdminOrdersKanbanProps> = ({
   shops,
   riders,
   onOpenProfile,
+  hasMoreOrders = false,
+  loadingMoreOrders = false,
+  onLoadMoreOrders,
 }) => {
   const [viewMode, setViewMode] = useState<ViewMode>('board');
   const [filter, setFilter] = useState<OrderFilter>('ALL');
@@ -642,6 +649,20 @@ export const AdminOrdersKanban: React.FC<AdminOrdersKanbanProps> = ({
               </tbody>
             </table>
           </div>
+        </div>
+      )}
+
+      {onLoadMoreOrders && hasMoreOrders && (
+        <div className="flex justify-center pt-1">
+          <button
+            type="button"
+            onClick={onLoadMoreOrders}
+            disabled={loadingMoreOrders}
+            className="inline-flex min-h-[42px] items-center gap-2 rounded-2xl border border-slate-200 dark:border-white/15 bg-white/80 dark:bg-white/[0.06] px-5 text-xs font-bold text-slate-800 dark:text-slate-100 backdrop-blur-md transition hover:border-cyan-400/50 disabled:opacity-60 cursor-pointer"
+          >
+            {loadingMoreOrders && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+            <span>{loadingMoreOrders ? 'Loading older orders...' : 'Load More Orders'}</span>
+          </button>
         </div>
       )}
 

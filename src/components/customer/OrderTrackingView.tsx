@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { Suspense, useState } from 'react';
 import {
   AlertTriangle,
   Bike,
@@ -32,7 +32,10 @@ import {
   SupportTicketDoc,
 } from '../../types/firebase';
 import { formatINR, formatTime } from '../../utils/format';
-import { LiveRouteMap } from '../LiveRouteMap';
+import { Skeleton } from '../Skeleton';
+const LiveRouteMap = React.lazy(() =>
+  import('../LiveRouteMap').then((m) => ({ default: m.LiveRouteMap }))
+);
 import { HelpChatbotPanel } from '../support/HelpChatbotPanel';
 import { RefundRequestSection } from '../refunds/RefundRequestSection';
 import { useLanguage } from '../../i18n/LanguageContext';
@@ -531,7 +534,11 @@ export const OrderTrackingView: React.FC<OrderTrackingViewProps> = ({
             </div>
           )}
 
-          {!isRejected && !isCancelled && <LiveRouteMap order={order} />}
+          {!isRejected && !isCancelled && (
+            <Suspense fallback={<Skeleton className="h-56 w-full rounded-2xl" />}>
+              <LiveRouteMap order={order} />
+            </Suspense>
+          )}
 
           {order.riderName && (
             <div className="flex items-center justify-between gap-4 rounded-2xl border border-neutral-200 dark:border-white/10 bg-white dark:bg-[#161b19] p-4">
