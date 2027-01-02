@@ -16,9 +16,21 @@ import {
   XCircle,
 } from 'lucide-react';
 import { useToast } from '../../context/ToastContext';
-import { cancelOrderByCustomer, createSupportTicket } from '../../firebase/firestoreService';
+import { getProductVariants } from '../../constants/catalogTree';
+import {
+  cancelOrderByCustomer,
+  createSupportTicket,
+  respondOrderItemIssue,
+} from '../../firebase/firestoreService';
 import { OrderStatus, RateCardConfig } from '../../types/domain';
-import { CustomerProfileDoc, OrderDoc, ShopDoc, SupportTicketDoc } from '../../types/firebase';
+import {
+  CustomerProfileDoc,
+  OrderDoc,
+  OrderItemIssue,
+  ProductDoc,
+  ShopDoc,
+  SupportTicketDoc,
+} from '../../types/firebase';
 import { formatINR, formatTime } from '../../utils/format';
 import { LiveRouteMap } from '../LiveRouteMap';
 import { HelpChatbotPanel } from '../support/HelpChatbotPanel';
@@ -51,8 +63,10 @@ interface OrderTrackingViewProps {
   onSelectOrder: (id: string) => void;
   allOrders: OrderDoc[];
   shops?: ShopDoc[];
+  products?: ProductDoc[];
   profile?: CustomerProfileDoc;
   supportTickets?: SupportTicketDoc[];
+  onReorder?: (order: OrderDoc) => void;
 }
 
 const SUPPORT_CATEGORIES: SupportTicketDoc['category'][] = [
@@ -68,9 +82,10 @@ export const OrderTrackingView: React.FC<OrderTrackingViewProps> = ({
   rateCard,
   onSelectOrder,
   allOrders,
-  shops = [],
+  products = [],
   profile,
   supportTickets = [],
+  onReorder,
 }) => {
   const { notify } = useToast();
   const { t } = useLanguage();
@@ -81,6 +96,46 @@ export const OrderTrackingView: React.FC<OrderTrackingViewProps> = ({
   const [supportMessage, setSupportMessage] = useState('');
   const [submittingSupport, setSubmittingSupport] = useState(false);
   const [chatbotOpen, setChatbotOpen] = useState(false);
+  const [busyIssueKey, setBusyIssueKey] = useState<string | null>(null);
+
+  const pendingItemIssues = (order.itemIssues || []).filter((it) => it.choice === 'pending');
+
+  const unavailableReorderCount =
+    order.status === 'DELIVERED' && products.length > 0
+      ? order.items.filter((it) => {
+          const liveProd = products.find(
+            (p) => p.id === it.productId && p.shopId === order.shopId
+          );
+          if (!liveProd || liveProd.inStock === false) return true;
+          const vars = getProductVariants(liveProd);
+          const mv =
+            (it.variantId && vars.find((v) => v.id === it.variantId)) ||
+            vars.find((v) => v.inStock && v.stock > 0);
+          return !mv || !mv.inStock || mv.stock <= 0;
+        }).length
+      : 0;
+
+  const handleIssueChoice = async (
+    issue: OrderItemIssue,
+    choice: 'send_similar' | 'refund_item'
+  ) => {
+    const key = `${issue.productId}:${issue.variantId || ''}`;
+    if (busyIssueKey) return;
+    setBusyIssueKey(key);
+    try {
+      await respondOrderItemIssue(order, issue.productId, issue.variantId, choice);
+      notify(
+        choice === 'send_similar'
+          ? `Shop notified to send a similar item for ${issue.itemName}.`
+          : `Shop notified to refund only ${issue.itemName}.`,
+        'success'
+      );
+    } catch {
+      notify('Could not send your choice. Please try again.', 'error');
+    } finally {
+      setBusyIssueKey(null);
+    }
+  };
 
   const orderTickets = supportTickets.filter((t) => t.orderId === order.id);
 
@@ -166,9 +221,21 @@ export const OrderTrackingView: React.FC<OrderTrackingViewProps> = ({
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
         <div className="space-y-5 lg:col-span-7">
           <div>
-            <p className="font-mono text-xs font-semibold text-neutral-500 dark:text-zinc-400">
-              {order.orderNumber} · {formatTime(order.createdAt || order.timeline[0]?.timestamp)}
-            </p>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <p className="font-mono text-xs font-semibold text-neutral-500 dark:text-zinc-400">
+                {order.orderNumber} · {formatTime(order.createdAt || order.timeline[0]?.timestamp)}
+              </p>
+              {order.parentOrderId && order.batchTotal && order.batchTotal > 1 && (
+                <span className="rounded-md bg-cyan-50 dark:bg-cyan-950/60 px-1.5 py-0.5 text-[10px] font-bold text-cyan-700 dark:text-cyan-300">
+                  Order {order.batchIndex || 1} of {order.batchTotal}
+                </span>
+              )}
+              {order.deliveryInstruction && (
+                <span className="rounded-md bg-sky-50 dark:bg-sky-950/60 px-1.5 py-0.5 text-[10px] font-bold text-sky-700 dark:text-sky-300">
+                  {order.deliveryInstruction}
+                </span>
+              )}
+            </div>
             <h2 className="mt-1 text-2xl font-extrabold tracking-tight text-neutral-950 dark:text-zinc-100">
               {isRejected
                 ? 'Order Rejected by Shop'
@@ -198,7 +265,85 @@ export const OrderTrackingView: React.FC<OrderTrackingViewProps> = ({
                 Paid (Prepaid) via {order.paymentMode}
               </span>
             </p>
+            {order.status === 'DELIVERED' && onReorder && (
+              <div className="mt-3 flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => onReorder(order)}
+                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-gradient-to-r from-[#ff7a3d] to-[#ff5a1f] px-4 text-xs font-bold text-white shadow-sm transition hover:brightness-105 active:scale-[0.97] cursor-pointer"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  <span>Reorder</span>
+                </button>
+                {unavailableReorderCount > 0 && (
+                  <span className="rounded-lg bg-amber-100 px-2.5 py-1 text-[11px] font-bold text-amber-800 dark:bg-amber-950/60 dark:text-amber-300">
+                    {unavailableReorderCount} item(s) currently out of stock
+                  </span>
+                )}
+              </div>
+            )}
           </div>
+
+          {/* Live Out-of-Stock Item Substitution Action Card */}
+          {pendingItemIssues.length > 0 && !isClosed && (
+            <div className="dg-slide-up space-y-3 rounded-3xl border-2 border-amber-400 bg-amber-50 p-4 sm:p-5 dark:border-amber-500/70 dark:bg-amber-950/40">
+              <div className="flex items-start gap-2.5">
+                <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-amber-700 dark:text-amber-400" />
+                <div>
+                  <p className="text-sm font-extrabold text-amber-950 dark:text-amber-100">
+                    Action needed — Item out of stock
+                  </p>
+                  <p className="text-xs text-amber-900/90 dark:text-amber-200/90">
+                    Your order will continue packing. Choose how {order.shopName} should handle:
+                  </p>
+                </div>
+              </div>
+              <div className="space-y-2.5">
+                {pendingItemIssues.map((issue) => {
+                  const key = `${issue.productId}:${issue.variantId || ''}`;
+                  const busy = busyIssueKey === key;
+                  return (
+                    <div
+                      key={key}
+                      className="rounded-2xl border border-amber-200 bg-white p-3.5 dark:border-amber-700/50 dark:bg-[#161b19]"
+                    >
+                      <div className="flex items-center justify-between gap-2 text-sm">
+                        <span className="font-bold text-neutral-950 dark:text-zinc-100">
+                          {issue.quantity}× {issue.itemName}
+                          {issue.unit ? (
+                            <span className="ml-1 text-xs font-normal text-neutral-500 dark:text-zinc-400">
+                              ({issue.unit})
+                            </span>
+                          ) : null}
+                        </span>
+                        <span className="font-mono font-bold text-neutral-900 dark:text-zinc-100 tabular-nums">
+                          {formatINR(issue.price * issue.quantity)}
+                        </span>
+                      </div>
+                      <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2">
+                        <button
+                          type="button"
+                          disabled={Boolean(busyIssueKey)}
+                          onClick={() => void handleIssueChoice(issue, 'send_similar')}
+                          className="min-h-[40px] rounded-xl bg-neutral-950 px-3 text-xs font-bold text-white transition hover:bg-neutral-800 active:scale-[0.97] disabled:opacity-60 dark:bg-emerald-600 dark:hover:bg-emerald-500 cursor-pointer"
+                        >
+                          {busy ? 'Sending...' : 'Send similar item'}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={Boolean(busyIssueKey)}
+                          onClick={() => void handleIssueChoice(issue, 'refund_item')}
+                          className="min-h-[40px] rounded-xl border border-rose-300 bg-rose-50 px-3 text-xs font-bold text-rose-800 transition hover:bg-rose-100 active:scale-[0.97] disabled:opacity-60 dark:border-rose-700/60 dark:bg-rose-950/50 dark:text-rose-200 cursor-pointer"
+                        >
+                          {busy ? 'Saving...' : 'Refund only this item'}
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
 
           {!isClosed && (
             <div className="dg-slide-up rounded-3xl bg-neutral-950 dark:bg-[#0a0d0c] dark:border dark:border-white/10 p-5 text-white shadow-xl shadow-neutral-950/15 sm:p-6">
@@ -530,23 +675,49 @@ export const OrderTrackingView: React.FC<OrderTrackingViewProps> = ({
           <div className="rounded-3xl border border-neutral-200 dark:border-white/10 bg-white dark:bg-[#161b19] p-5 sm:p-6">
             <h3 className="text-base font-bold text-neutral-950 dark:text-zinc-100">Order Summary</h3>
             <ul className="mt-3 divide-y divide-neutral-100 dark:divide-white/10">
-              {order.items.map((item) => (
-                <li
-                  key={item.productId}
-                  className="flex items-center justify-between gap-3 py-2.5 text-sm"
-                >
-                  <span className="text-neutral-800 dark:text-zinc-200">
-                    <span className="font-mono font-semibold text-neutral-950 dark:text-zinc-100">
-                      {item.quantity}×
-                    </span>{' '}
-                    {item.name}
-                    <span className="text-neutral-500 dark:text-zinc-400"> ({item.unit})</span>
-                  </span>
-                  <span className="font-mono font-medium text-neutral-900 dark:text-zinc-100 tabular-nums shrink-0">
-                    {formatINR(item.price * item.quantity)}
-                  </span>
-                </li>
-              ))}
+              {order.items.map((item) => {
+                const issue = (order.itemIssues || []).find(
+                  (x) =>
+                    x.productId === item.productId &&
+                    (x.variantId || '') === (item.variantId || '')
+                );
+                return (
+                  <li
+                    key={`${item.productId}_${item.variantId || ''}`}
+                    className="flex items-center justify-between gap-3 py-2.5 text-sm"
+                  >
+                    <div className="min-w-0">
+                      <span className="text-neutral-800 dark:text-zinc-200">
+                        <span className="font-mono font-semibold text-neutral-950 dark:text-zinc-100">
+                          {item.quantity}×
+                        </span>{' '}
+                        {item.name}
+                        <span className="text-neutral-500 dark:text-zinc-400"> ({item.unit})</span>
+                      </span>
+                      {issue && (
+                        <span
+                          className={`mt-1 block w-fit rounded-md px-1.5 py-0.5 text-[10px] font-bold ${
+                            issue.choice === 'pending'
+                              ? 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
+                              : issue.choice === 'send_similar'
+                                ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
+                                : 'bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-300'
+                          }`}
+                        >
+                          {issue.choice === 'pending'
+                            ? 'Out of stock — choose option above'
+                            : issue.choice === 'send_similar'
+                              ? 'Sending similar item'
+                              : 'Refund requested for this item'}
+                        </span>
+                      )}
+                    </div>
+                    <span className="font-mono font-medium text-neutral-900 dark:text-zinc-100 tabular-nums shrink-0">
+                      {formatINR(item.price * item.quantity)}
+                    </span>
+                  </li>
+                );
+              })}
             </ul>
             <div className="mt-3 space-y-1.5 border-t border-neutral-200 dark:border-white/10 pt-3 text-sm">
               <div className="flex justify-between text-neutral-700 dark:text-zinc-300">

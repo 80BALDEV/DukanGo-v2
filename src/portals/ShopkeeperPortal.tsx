@@ -1,6 +1,8 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  BellOff,
+  BellRing,
   CheckCircle2,
   ClipboardList,
   Clock,
@@ -19,6 +21,7 @@ import {
   Plus,
   Printer,
   RotateCcw,
+  Search,
   Share2,
   Store,
   Trash2,
@@ -43,9 +46,13 @@ import {
   acceptOrderWithPrepTime,
   addProduct,
   getShopKyc,
+  markOrderItemUnavailable,
+  markOrderReadyForPickup,
+  recordShopMissedOrder,
   recordShopSubscriptionPayment,
   rejectShopOrder,
   removeProduct,
+  resetShopMissedOrders,
   saveShopPayoutBankDetails,
   submitShopRegistration,
   subscribeApprovedRiders,
@@ -58,13 +65,22 @@ import {
   updateProductPrice,
   updateShopOpenToggle,
   updateShopStoreSale,
+  upsertMasterCatalogTemplate,
 } from '../firebase/firestoreService';
+import { playIncomingOrderChime, unlockOrderAudio } from '../utils/orderAlertAudio';
+import {
+  getProductLowStockInfo,
+  getShopPauseRemainingMin,
+  INCOMING_ACCEPT_TIMEOUT_MS,
+  isShopAutoPaused,
+} from '../utils/orderHelpers';
 import { MainShopCategory, ShopCategory } from '../types/domain';
 import { OrderDoc, ProductDoc, RiderDoc, ServiceCityDoc, ShopDoc, ShopKycDoc } from '../types/firebase';
 import { formatINR, formatTime, sanitizeUrl, sendLocalNotification } from '../utils/format';
 import { PhoneOtpLoginCard } from '../components/auth/PhoneOtpLoginCard';
 import { CameraPhotoCapture } from '../components/media/CameraPhotoCapture';
 import { VariantProductEditor } from '../components/partner/VariantProductEditor';
+import { VoiceMicButton } from '../components/partner/VoiceMicButton';
 import { ThemeToggleButton } from '../context/ThemeContext';
 import { DukanGoLogo } from '../components/DukanGoLogo';
 import { PortalSkeleton } from '../components/PortalSkeleton';
@@ -567,6 +583,172 @@ export const ShopkeeperPortal: React.FC = () => {
     (o) => o.status === 'RIDER_ASSIGNED' || o.status === 'RETURNING_TO_SHOP'
   ).length;
 
+  // Audible incoming order alert loop (repeats every 4s until all PLACED orders are accepted/rejected)
+  const [alertMuted, setAlertMuted] = useState(false);
+  const [packingNowMs, setPackingNowMs] = useState(() => Date.now());
+  const [markingReadyId, setMarkingReadyId] = useState<string | null>(null);
+  const [markingItemKey, setMarkingItemKey] = useState<string | null>(null);
+  const autoReadyTriggeredRef = React.useRef<Set<string>>(new Set());
+  const missedOrderLoggedRef = React.useRef<Set<string>>(new Set());
+  const [inventoryQuery, setInventoryQuery] = useState('');
+  const [inventoryVoiceLang, setInventoryVoiceLang] = useState<'en-IN' | 'hi-IN'>('en-IN');
+  const [inventoryFilter, setInventoryFilter] = useState<'all' | 'low_stock'>('all');
+  const [lowStockBannerDismissed, setLowStockBannerDismissed] = useState(false);
+
+  const lowStockMap = useMemo(() => {
+    const map = new Map<string, ReturnType<typeof getProductLowStockInfo>>();
+    for (const p of products) {
+      map.set(p.id, getProductLowStockInfo(p));
+    }
+    return map;
+  }, [products]);
+
+  const lowStockProducts = useMemo(
+    () => products.filter((p) => lowStockMap.get(p.id)?.isLowStock),
+    [products, lowStockMap]
+  );
+
+  const filteredInventoryProducts = useMemo(() => {
+    const q = inventoryQuery.trim().toLowerCase();
+    return products.filter((p) => {
+      if (inventoryFilter === 'low_stock' && !lowStockMap.get(p.id)?.isLowStock) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        p.name.toLowerCase().includes(q) ||
+        (p.brand || '').toLowerCase().includes(q) ||
+        (p.subCategory || '').toLowerCase().includes(q) ||
+        (p.childCategory || '').toLowerCase().includes(q)
+      );
+    });
+  }, [products, inventoryQuery, inventoryFilter, lowStockMap]);
+
+  const isAutoPaused = isShopAutoPaused(shop, packingNowMs);
+  const pauseRemainingMin = getShopPauseRemainingMin(shop, packingNowMs);
+
+  // Monitor unaccepted PLACED orders — if missed past timeout, increment consecutiveMissedOrders & auto-pause at 3
+  useEffect(() => {
+    if (!shop || shop.approvalStatus !== 'APPROVED') return;
+    const placedOrders = orders.filter((o) => o.status === 'PLACED');
+    if (placedOrders.length === 0 && !isAutoPaused) return;
+    const interval = window.setInterval(() => {
+      const now = Date.now();
+      setPackingNowMs(now);
+      for (const ord of placedOrders) {
+        if (missedOrderLoggedRef.current.has(ord.id)) continue;
+        const createdMs = ord.createdAt?.toMillis
+          ? ord.createdAt.toMillis()
+          : ord.timeline?.[0]?.timestamp
+            ? Date.parse(ord.timeline[0].timestamp)
+            : NaN;
+        if (!Number.isFinite(createdMs)) continue;
+        if (now - createdMs >= INCOMING_ACCEPT_TIMEOUT_MS) {
+          missedOrderLoggedRef.current.add(ord.id);
+          void recordShopMissedOrder(shop, `Missed order ${ord.orderNumber} (no response in 3m)`)
+            .then((res) => {
+              if (res.autoPaused) {
+                notify(
+                  'Shop auto-paused for 30 minutes due to 3 missed orders. You can reopen anytime when ready.',
+                  'error'
+                );
+              } else {
+                notify(
+                  `Alert: Missed order ${ord.orderNumber} (${res.missedCount}/3 before 30-min auto-pause).`,
+                  'info'
+                );
+              }
+            })
+            .catch(() => {});
+        }
+      }
+    }, 10_000);
+    return () => window.clearInterval(interval);
+  }, [orders, shop, isAutoPaused, notify]);
+
+  useEffect(() => {
+    const onInteract = () => unlockOrderAudio();
+    window.addEventListener('pointerdown', onInteract, { once: true });
+    return () => window.removeEventListener('pointerdown', onInteract);
+  }, []);
+
+  useEffect(() => {
+    if (pendingCount === 0 || alertMuted) return;
+    playIncomingOrderChime();
+    const timer = window.setInterval(() => {
+      playIncomingOrderChime();
+    }, 4000);
+    return () => window.clearInterval(timer);
+  }, [pendingCount, alertMuted]);
+
+  // 1s ticker for live packing countdown timers & automatic 70% ready-for-pickup signal
+  const packingOrders = useMemo(
+    () =>
+      orders.filter(
+        (o) =>
+          (o.status === 'ACCEPTED' || o.status === 'RIDER_ASSIGNED') &&
+          !o.pickupVerified
+      ),
+    [orders]
+  );
+
+  useEffect(() => {
+    if (packingOrders.length === 0) return;
+    const id = window.setInterval(() => {
+      const now = Date.now();
+      setPackingNowMs(now);
+      for (const ord of packingOrders) {
+        if (ord.readyForPickup || autoReadyTriggeredRef.current.has(ord.id)) continue;
+        const acceptedIso =
+          ord.acceptedAt ||
+          ord.timeline.find((t) => t.status === 'ACCEPTED')?.timestamp;
+        if (!acceptedIso) continue;
+        const acceptedMs = Date.parse(acceptedIso);
+        if (!Number.isFinite(acceptedMs)) continue;
+        const totalMs = Math.max(1, (ord.prepTimeMinutes || 10) * 60_000);
+        if (now - acceptedMs >= totalMs * 0.7) {
+          autoReadyTriggeredRef.current.add(ord.id);
+          void markOrderReadyForPickup(ord, true).catch(() => {});
+        }
+      }
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [packingOrders]);
+
+  const handleManualReadyForPickup = async (order: OrderDoc) => {
+    if (order.readyForPickup || markingReadyId === order.id) return;
+    setMarkingReadyId(order.id);
+    try {
+      autoReadyTriggeredRef.current.add(order.id);
+      await markOrderReadyForPickup(order, false);
+      notify(`Rider notified — ${order.orderNumber} is Ready for Pickup!`, 'success');
+    } catch {
+      notify('Could not send Ready for Pickup signal.', 'error');
+    } finally {
+      setMarkingReadyId(null);
+    }
+  };
+
+  const handleMarkItemUnavailable = async (
+    order: OrderDoc,
+    item: OrderDoc['items'][number]
+  ) => {
+    const key = `${order.id}:${item.productId}:${item.variantId || ''}`;
+    if (markingItemKey) return;
+    setMarkingItemKey(key);
+    try {
+      await markOrderItemUnavailable(order, item);
+      notify(
+        `Asked customer about "${item.name}" — order stays open while packing.`,
+        'info'
+      );
+    } catch {
+      notify('Could not mark item unavailable.', 'error');
+    } finally {
+      setMarkingItemKey(null);
+    }
+  };
+
   const todaySettlement = useMemo(() => {
     const now = new Date();
     const isSameLocalDay = (d: Date) =>
@@ -683,6 +865,9 @@ export const ShopkeeperPortal: React.FC = () => {
         approvedRiders,
         serviceCities
       );
+      if (shop && ((shop.consecutiveMissedOrders || 0) > 0 || isShopAutoPaused(shop))) {
+        void resetShopMissedOrders(shop.id);
+      }
       setAcceptingOrderId(null);
       notify(
         match.matchedName
@@ -708,6 +893,27 @@ export const ShopkeeperPortal: React.FC = () => {
     setBusyOrders((prev) => ({ ...prev, [order.id]: 'reject' }));
     try {
       await rejectShopOrder(order);
+      if (shop && shop.approvalStatus === 'APPROVED') {
+        missedOrderLoggedRef.current.add(order.id);
+        const res = await recordShopMissedOrder(
+          shop,
+          `Rejected incoming order ${order.orderNumber}`
+        ).catch(() => null);
+        if (res?.autoPaused) {
+          notify(
+            `Order ${order.orderNumber} rejected. Shop auto-paused for 30 minutes (3 consecutive missed/rejected orders).`,
+            'error'
+          );
+          return;
+        }
+        if (res && res.missedCount > 0) {
+          notify(
+            `Order ${order.orderNumber} rejected (${res.missedCount}/3 before 30-min auto-pause).`,
+            'info'
+          );
+          return;
+        }
+      }
       notify(`Order ${order.orderNumber} rejected.`, 'info');
     } catch {
       notify('Could not reject order.', 'error');
@@ -735,6 +941,20 @@ export const ShopkeeperPortal: React.FC = () => {
           ownerUid: user.uid,
           ...payload,
         });
+        // Save reusable template into category-locked masterCatalog in the background
+        if (shop.approvalStatus === 'APPROVED') {
+          void upsertMasterCatalogTemplate({
+            name: payload.name,
+            brand: payload.brand,
+            netQuantity: payload.netQuantity || payload.unit,
+            category: payload.childCategory || payload.subCategory || payload.shopCategory,
+            subCategory: payload.subCategory,
+            shopCategory: payload.shopCategory || getEffectiveShopMainCategory(shop),
+            description: payload.description,
+            imageUrl: payload.imageUrl,
+            variants: payload.variants,
+          });
+        }
       }
       const hasExtremeDiscount = payload.variants.some(
         (v) => v.mrp > v.price && getVariantDiscountPct(v.mrp, v.price) > 80
@@ -1457,6 +1677,62 @@ export const ShopkeeperPortal: React.FC = () => {
           </span>
         </div>
 
+        {/* Auto-Paused Temporarily Offline Banner */}
+        {isAutoPaused && (
+          <div className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-400 bg-amber-50 dark:border-amber-600/60 dark:bg-amber-950/50 px-4 py-3.5 text-amber-950 dark:text-amber-200">
+            <div className="flex items-start gap-2.5 min-w-0">
+              <Clock className="mt-0.5 h-5 w-5 shrink-0 text-amber-600 dark:text-amber-400" />
+              <div className="min-w-0">
+                <p className="text-sm font-extrabold">
+                  Temporarily Offline · Auto-paused for {pauseRemainingMin} min
+                </p>
+                <p className="text-xs text-amber-800 dark:text-amber-300">
+                  Your shop was paused after 3 missed/rejected orders so customers aren&apos;t delayed.
+                  {shop.autoPausedReason ? ` (${shop.autoPausedReason})` : ''}
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                updateShopOpenToggle(shop.id, true)
+                  .then(() => notify('Shop resumed live! Missed order counter reset.', 'success'))
+                  .catch(() => notify('Could not resume shop.', 'error'));
+              }}
+              className="min-h-[38px] shrink-0 rounded-xl bg-amber-600 px-3.5 text-xs font-bold text-white hover:bg-amber-700 cursor-pointer"
+            >
+              Resume Shop Now
+            </button>
+          </div>
+        )}
+
+        {/* Dismissible Low Stock Alert Banner */}
+        {lowStockProducts.length > 0 && !lowStockBannerDismissed && tab !== 'inventory' && (
+          <div className="mb-5 flex items-center justify-between gap-3 rounded-2xl border border-rose-200 bg-rose-50 dark:border-rose-700/60 dark:bg-rose-950/40 px-4 py-3 text-rose-900 dark:text-rose-200">
+            <button
+              type="button"
+              onClick={() => {
+                setInventoryFilter('low_stock');
+                setTab('inventory');
+              }}
+              className="flex min-w-0 flex-1 items-center gap-2.5 text-left cursor-pointer"
+            >
+              <AlertTriangle className="h-4.5 w-4.5 shrink-0 text-rose-600 dark:text-rose-400" />
+              <span className="truncate text-xs sm:text-sm font-bold">
+                {lowStockProducts.length} item{lowStockProducts.length > 1 ? 's are' : ' is'} running low on stock — tap to restock.
+              </span>
+            </button>
+            <button
+              type="button"
+              aria-label="Dismiss low stock alert"
+              onClick={() => setLowStockBannerDismissed(true)}
+              className="rounded-lg p-1 text-rose-700 hover:bg-rose-100 dark:text-rose-300 dark:hover:bg-rose-900/50 cursor-pointer"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+        )}
+
         {/* Return alert banner */}
         {returningCount > 0 && tab !== 'handover' && (
           <button
@@ -1562,9 +1838,34 @@ export const ShopkeeperPortal: React.FC = () => {
         {/* INCOMING ORDERS */}
         {tab === 'incoming' && (
           <div className="space-y-4">
-            <h1 className="text-2xl font-extrabold tracking-tight text-neutral-950 dark:text-zinc-100">
-              {t('partner.incomingOrders')}
-            </h1>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h1 className="text-2xl font-extrabold tracking-tight text-neutral-950 dark:text-zinc-100">
+                {t('partner.incomingOrders')}
+              </h1>
+              <button
+                type="button"
+                onClick={() => {
+                  unlockOrderAudio();
+                  setAlertMuted((m) => !m);
+                }}
+                className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border px-3 text-xs font-bold transition cursor-pointer ${
+                  pendingCount > 0 && !alertMuted
+                    ? 'border-orange-400 bg-orange-50 text-orange-800 animate-pulse dark:border-orange-500/60 dark:bg-orange-950/60 dark:text-orange-200'
+                    : 'border-neutral-200 bg-white text-neutral-700 hover:bg-neutral-50 dark:border-white/15 dark:bg-[#161b19] dark:text-zinc-300'
+                }`}
+              >
+                {alertMuted ? (
+                  <>
+                    <BellOff className="h-3.5 w-3.5" /> Alert Muted
+                  </>
+                ) : (
+                  <>
+                    <BellRing className="h-3.5 w-3.5" />
+                    {pendingCount > 0 ? `Ringing (${pendingCount})` : 'Order Alert On'}
+                  </>
+                )}
+              </button>
+            </div>
             {ordersLoading && orders.length === 0 ? (
               <OrderCardSkeletonList count={4} />
             ) : incomingOrders.length === 0 ? (
@@ -1589,13 +1890,25 @@ export const ShopkeeperPortal: React.FC = () => {
                       <div>
                         <div className="flex items-start justify-between gap-3">
                           <div>
-                            <p className="font-mono text-xs font-semibold text-neutral-500 dark:text-zinc-400">
-                              {order.orderNumber} · {formatTime(order.createdAt || order.timeline[0]?.timestamp)}
-                            </p>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <p className="font-mono text-xs font-semibold text-neutral-500 dark:text-zinc-400">
+                                {order.orderNumber} · {formatTime(order.createdAt || order.timeline[0]?.timestamp)}
+                              </p>
+                              {order.parentOrderId && order.batchTotal && order.batchTotal > 1 && (
+                                <span className="rounded-md bg-cyan-50 dark:bg-cyan-950/60 px-1.5 py-0.5 text-[10px] font-bold text-cyan-700 dark:text-cyan-300">
+                                  Batch {order.batchIndex || 1}/{order.batchTotal}
+                                </span>
+                              )}
+                            </div>
                             <h2 className="mt-1 text-lg font-extrabold text-neutral-950 dark:text-zinc-100">
                               {order.customerName}
                             </h2>
                             <p className="text-xs text-neutral-600 dark:text-zinc-400">{order.deliveryAddress}</p>
+                            {order.deliveryInstruction && (
+                              <span className="mt-1.5 inline-flex items-center gap-1 rounded-md border border-sky-200 bg-sky-50 px-2 py-0.5 text-[10px] font-bold text-sky-800 dark:border-sky-700/60 dark:bg-sky-950/50 dark:text-sky-300">
+                                Note: {order.deliveryInstruction}
+                              </span>
+                            )}
                           </div>
                           <div className="text-right shrink-0">
                             <p className="text-[10px] font-semibold uppercase tracking-wide text-neutral-500 dark:text-zinc-400">
@@ -1622,21 +1935,64 @@ export const ShopkeeperPortal: React.FC = () => {
                         </div>
 
                         <ul className="mt-4 divide-y divide-neutral-100 dark:divide-white/10 rounded-2xl bg-neutral-50 dark:bg-[#0f1412] px-4 py-1">
-                          {order.items.map((item) => (
-                            <li
-                              key={item.productId}
-                              className="flex items-center justify-between gap-3 py-2.5 text-sm"
-                            >
-                              <span className="text-neutral-900 dark:text-zinc-100">
-                                <span className="font-mono font-bold">{item.quantity}×</span>{' '}
-                                {item.name}{' '}
-                                <span className="text-xs text-neutral-500 dark:text-zinc-400">({item.unit})</span>
-                              </span>
-                              <span className="font-mono font-medium text-neutral-700 dark:text-zinc-300 tabular-nums">
-                                {formatINR(item.price * item.quantity)}
-                              </span>
-                            </li>
-                          ))}
+                          {order.items.map((item) => {
+                            const issue = (order.itemIssues || []).find(
+                              (x) =>
+                                x.productId === item.productId &&
+                                (x.variantId || '') === (item.variantId || '')
+                            );
+                            const itemKey = `${order.id}:${item.productId}:${item.variantId || ''}`;
+                            const canFlagOos =
+                              order.status === 'ACCEPTED' || order.status === 'RIDER_ASSIGNED';
+                            return (
+                              <li
+                                key={`${item.productId}_${item.variantId || ''}`}
+                                className="flex flex-wrap items-center justify-between gap-2 py-2.5 text-sm"
+                              >
+                                <div className="min-w-0 flex-1">
+                                  <span className="text-neutral-900 dark:text-zinc-100">
+                                    <span className="font-mono font-bold">{item.quantity}×</span>{' '}
+                                    {item.name}{' '}
+                                    <span className="text-xs text-neutral-500 dark:text-zinc-400">
+                                      ({item.unit})
+                                    </span>
+                                  </span>
+                                  {issue && (
+                                    <span
+                                      className={`mt-1 block w-fit rounded-md px-1.5 py-0.5 text-[10px] font-bold ${
+                                        issue.choice === 'pending'
+                                          ? 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
+                                          : issue.choice === 'send_similar'
+                                            ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
+                                            : 'bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-300'
+                                      }`}
+                                    >
+                                      {issue.choice === 'pending'
+                                        ? 'Waiting for customer choice...'
+                                        : issue.choice === 'send_similar'
+                                          ? 'Customer: Send similar item'
+                                          : 'Customer: Refund this item'}
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="flex items-center gap-2 shrink-0">
+                                  <span className="font-mono font-medium text-neutral-700 dark:text-zinc-300 tabular-nums">
+                                    {formatINR(item.price * item.quantity)}
+                                  </span>
+                                  {canFlagOos && !issue && (
+                                    <button
+                                      type="button"
+                                      disabled={markingItemKey === itemKey}
+                                      onClick={() => void handleMarkItemUnavailable(order, item)}
+                                      className="rounded-lg border border-amber-300 bg-amber-50 px-2 py-1 text-[10px] font-bold text-amber-800 hover:bg-amber-100 disabled:opacity-50 dark:border-amber-700/60 dark:bg-amber-950/50 dark:text-amber-300 cursor-pointer"
+                                    >
+                                      {markingItemKey === itemKey ? '...' : 'Out of Stock'}
+                                    </button>
+                                  )}
+                                </div>
+                              </li>
+                            );
+                          })}
                         </ul>
 
                         <div className="mt-3 flex items-center justify-between text-xs text-neutral-600 dark:text-zinc-400">
@@ -1723,18 +2079,63 @@ export const ShopkeeperPortal: React.FC = () => {
                               </button>
                             </div>
                           )
-                        ) : (
-                          <div className="rounded-2xl bg-orange-50 dark:bg-orange-950/40 px-4 py-3">
-                            <p className="text-xs font-bold text-orange-950 dark:text-orange-200">
-                              Ready in {order.prepTimeMinutes || 15} min · Broadcast live to riders
-                            </p>
-                            <p className="text-xs text-orange-800 dark:text-orange-300">
-                              {order.matchedRiderName
-                                ? `Nearest rider: ${order.matchedRiderName} (${order.matchedRiderDistanceKm} km away)`
-                                : 'Pickup OTP appears here automatically once a rider accepts.'}
-                            </p>
-                          </div>
-                        )}
+                        ) : (() => {
+                          const acceptedIso =
+                            order.acceptedAt ||
+                            order.timeline.find((ev) => ev.status === 'ACCEPTED')?.timestamp;
+                          const totalSec = Math.max(60, (order.prepTimeMinutes || 10) * 60);
+                          const elapsedSec = acceptedIso
+                            ? Math.max(0, Math.floor((packingNowMs - Date.parse(acceptedIso)) / 1000))
+                            : 0;
+                          const remainSec = Math.max(0, totalSec - elapsedSec);
+                          const pct = Math.min(100, Math.round((elapsedSec / totalSec) * 100));
+                          const mm = String(Math.floor(remainSec / 60)).padStart(2, '0');
+                          const ss = String(remainSec % 60).padStart(2, '0');
+                          return (
+                            <div className="space-y-2.5 rounded-2xl bg-orange-50 dark:bg-orange-950/40 px-4 py-3">
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <div>
+                                  <p className="text-xs font-bold text-orange-950 dark:text-orange-200">
+                                    {order.readyForPickup
+                                      ? 'Marked Ready for Pickup · Rider Notified'
+                                      : `Packing · ${mm}:${ss} remaining`}
+                                  </p>
+                                  <p className="text-[11px] text-orange-800 dark:text-orange-300">
+                                    {order.matchedRiderName
+                                      ? `Nearest rider: ${order.matchedRiderName} (${order.matchedRiderDistanceKm} km away)`
+                                      : 'Pickup OTP appears once a rider accepts.'}
+                                  </p>
+                                </div>
+                                {order.readyForPickup ? (
+                                  <span className="inline-flex items-center gap-1 rounded-xl bg-emerald-600 px-3 py-1.5 text-[11px] font-bold text-white">
+                                    <CheckCircle2 className="h-3.5 w-3.5" /> Ready
+                                  </span>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    disabled={markingReadyId === order.id}
+                                    onClick={() => void handleManualReadyForPickup(order)}
+                                    className="min-h-[36px] rounded-xl bg-neutral-950 px-3 text-[11px] font-bold text-white hover:bg-neutral-800 active:scale-[0.97] disabled:opacity-60 dark:bg-emerald-600 dark:hover:bg-emerald-500 cursor-pointer"
+                                  >
+                                    {markingReadyId === order.id
+                                      ? 'Sending...'
+                                      : 'Ready for Pickup'}
+                                  </button>
+                                )}
+                              </div>
+                              {!order.readyForPickup && (
+                                <div className="h-1.5 w-full overflow-hidden rounded-full bg-orange-200/80 dark:bg-white/10">
+                                  <div
+                                    className={`h-full rounded-full transition-all duration-500 ${
+                                      pct >= 70 ? 'bg-emerald-600' : 'bg-orange-500'
+                                    }`}
+                                    style={{ width: `${Math.max(4, pct)}%` }}
+                                  />
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })()}
                       </div>
                     </article>
                   );
@@ -1991,6 +2392,7 @@ export const ShopkeeperPortal: React.FC = () => {
               <VariantProductEditor
                 key={editingProduct?.id || 'new-product'}
                 shopCategory={getEffectiveShopMainCategory(shop)}
+                isApprovedShop={shop.approvalStatus === 'APPROVED'}
                 initialProduct={editingProduct}
                 saving={savingProduct}
                 onCancel={() => {
@@ -2001,6 +2403,77 @@ export const ShopkeeperPortal: React.FC = () => {
               />
             )}
 
+            {/* Inventory Voice Search & Low Stock Filter Chip */}
+            {products.length > 0 && (
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="relative flex min-w-[220px] flex-1 items-center">
+                  <Search className="pointer-events-none absolute left-3.5 h-4 w-4 text-neutral-400 dark:text-zinc-500" />
+                  <input
+                    type="text"
+                    value={inventoryQuery}
+                    onChange={(e) => setInventoryQuery(e.target.value)}
+                    placeholder="Search inventory by name, brand, category..."
+                    className="min-h-[44px] w-full rounded-2xl border border-neutral-200 dark:border-white/15 bg-white dark:bg-[#161b19] pl-10 pr-24 text-sm text-neutral-950 dark:text-zinc-100 placeholder:text-neutral-400 dark:placeholder:text-zinc-500 focus:border-orange-500 focus:outline-none"
+                  />
+                  <div className="absolute right-1.5 flex items-center gap-1">
+                    {inventoryQuery && (
+                      <button
+                        type="button"
+                        aria-label="Clear inventory search"
+                        onClick={() => setInventoryQuery('')}
+                        className="flex h-7 w-7 items-center justify-center rounded-lg text-neutral-400 hover:bg-neutral-100 hover:text-neutral-800 dark:hover:bg-white/10 dark:hover:text-white cursor-pointer"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setInventoryVoiceLang((l) => (l === 'en-IN' ? 'hi-IN' : 'en-IN'))
+                      }
+                      title="Toggle voice language (English India / Hindi)"
+                      className="rounded border border-neutral-200 dark:border-white/15 px-1.5 py-0.5 text-[10px] font-bold text-neutral-600 dark:text-zinc-300 cursor-pointer"
+                    >
+                      {inventoryVoiceLang === 'en-IN' ? 'EN' : 'हि'}
+                    </button>
+                    <VoiceMicButton
+                      lang={inventoryVoiceLang}
+                      title={`Search inventory by voice (${inventoryVoiceLang === 'hi-IN' ? 'Hindi' : 'English'})`}
+                      onTranscript={(spoken) => setInventoryQuery(spoken)}
+                    />
+                  </div>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setInventoryFilter('all')}
+                    className={`min-h-[40px] rounded-xl border px-3 text-xs font-bold transition cursor-pointer ${
+                      inventoryFilter === 'all'
+                        ? 'border-neutral-950 bg-neutral-950 text-white dark:border-orange-500 dark:bg-orange-600'
+                        : 'border-neutral-200 bg-white text-neutral-700 hover:bg-neutral-50 dark:border-white/15 dark:bg-[#161b19] dark:text-zinc-300'
+                    }`}
+                  >
+                    All ({products.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setInventoryFilter((f) => (f === 'low_stock' ? 'all' : 'low_stock'))
+                    }
+                    className={`min-h-[40px] rounded-xl border px-3 text-xs font-bold transition cursor-pointer ${
+                      inventoryFilter === 'low_stock'
+                        ? 'border-rose-600 bg-rose-600 text-white'
+                        : lowStockProducts.length > 0
+                          ? 'border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100 dark:border-amber-600/60 dark:bg-amber-950/50 dark:text-amber-300'
+                          : 'border-neutral-200 bg-white text-neutral-600 dark:border-white/15 dark:bg-[#161b19] dark:text-zinc-400'
+                    }`}
+                  >
+                    Low Stock ({lowStockProducts.length})
+                  </button>
+                </div>
+              </div>
+            )}
+
             {productsLoading && products.length === 0 ? (
               <ProductListSkeleton count={5} />
             ) : products.length === 0 ? (
@@ -2009,9 +2482,27 @@ export const ShopkeeperPortal: React.FC = () => {
                   No items added yet. Tap &quot;Add Product&quot; to publish your catalog with pack sizes &amp; variants live to customers.
                 </p>
               </div>
+            ) : filteredInventoryProducts.length === 0 ? (
+              <div className="rounded-3xl border border-neutral-200 dark:border-white/10 bg-neutral-50 dark:bg-[#161b19] py-12 text-center space-y-2">
+                <p className="text-sm font-semibold text-neutral-700 dark:text-zinc-300">
+                  {inventoryFilter === 'low_stock'
+                    ? 'Great! No products are running low on stock.'
+                    : `No products match "${inventoryQuery}".`}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setInventoryQuery('');
+                    setInventoryFilter('all');
+                  }}
+                  className="text-xs font-bold text-orange-600 dark:text-orange-400 underline cursor-pointer"
+                >
+                  Show all products
+                </button>
+              </div>
             ) : (
               <div className="overflow-hidden rounded-3xl border border-neutral-200 dark:border-white/10 bg-white dark:bg-[#161b19] divide-y divide-neutral-100 dark:divide-white/10">
-                {products.map((product) => {
+                {filteredInventoryProducts.map((product) => {
                   const isEditing = editingPriceId === product.id;
                   const variants = getProductVariants(product);
                   const primaryVar = variants[0];
@@ -2021,6 +2512,7 @@ export const ShopkeeperPortal: React.FC = () => {
                   const primaryRate = primaryVar
                     ? calcPerUnitRate(primaryVar.quantity, primaryVar.unit, primaryVar.price)
                     : null;
+                  const lowInfo = lowStockMap.get(product.id);
                   return (
                     <div
                       key={product.id}
@@ -2077,6 +2569,12 @@ export const ShopkeeperPortal: React.FC = () => {
                             {product.offerDisabledByAdmin && (
                               <span className="rounded-md bg-neutral-100 dark:bg-white/10 px-1.5 py-0.5 text-[10px] font-bold text-neutral-500 dark:text-zinc-400">
                                 Offer disabled by Admin
+                              </span>
+                            )}
+                            {lowInfo?.isLowStock && (
+                              <span className="inline-flex items-center gap-1 rounded-md border border-amber-300 bg-amber-50 px-1.5 py-0.5 text-[10px] font-extrabold text-amber-900 dark:border-amber-600/60 dark:bg-amber-950/60 dark:text-amber-300">
+                                <AlertTriangle className="h-3 w-3 text-rose-600 dark:text-rose-400" />
+                                Low Stock · Only {lowInfo.minStock} left!
                               </span>
                             )}
                           </div>
@@ -2161,14 +2659,16 @@ export const ShopkeeperPortal: React.FC = () => {
                         ) : (
                           <button
                             type="button"
+                            title="Tap to edit price & MRP"
                             onClick={() => {
                               setEditingPriceId(product.id);
                               setEditingPriceValue(String(product.price));
                               setEditingMrpValue(product.mrp ? String(product.mrp) : '');
                             }}
-                            className="min-h-[40px] rounded-xl border border-neutral-200 dark:border-white/15 px-3.5 font-mono text-sm font-bold text-neutral-950 dark:text-zinc-100 tabular-nums cursor-pointer"
+                            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-dashed border-neutral-300 dark:border-white/25 bg-neutral-50/70 dark:bg-[#0f1412] px-3.5 font-mono text-sm font-bold text-neutral-950 dark:text-zinc-100 tabular-nums hover:border-orange-500 hover:bg-orange-50/50 dark:hover:bg-orange-950/20 transition cursor-pointer"
                           >
-                            {formatINR(product.price)}
+                            <span>{formatINR(product.price)}</span>
+                            <Pencil className="h-3 w-3 text-neutral-400 dark:text-zinc-500" />
                           </button>
                         )}
                         <button
@@ -2185,6 +2685,9 @@ export const ShopkeeperPortal: React.FC = () => {
                         </button>
                         <button
                           type="button"
+                          role="switch"
+                          aria-checked={product.inStock}
+                          aria-label={`Toggle stock for ${product.name}`}
                           onClick={() => {
                             toggleProductStock(product.id, !product.inStock)
                               .then(() =>
@@ -2195,13 +2698,26 @@ export const ShopkeeperPortal: React.FC = () => {
                               )
                               .catch(() => notify('Failed to update stock', 'error'));
                           }}
-                          className={`min-h-[40px] min-w-[104px] rounded-xl px-3 text-xs font-bold cursor-pointer ${
+                          className={`inline-flex min-h-[40px] items-center gap-2 rounded-xl px-2.5 text-[11px] font-bold transition cursor-pointer ${
                             product.inStock
-                              ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300'
-                              : 'bg-rose-50 dark:bg-rose-950/60 text-rose-800 dark:text-rose-300'
+                              ? 'bg-emerald-50 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
+                              : 'bg-rose-50 text-rose-800 dark:bg-rose-950/60 dark:text-rose-300'
                           }`}
                         >
-                          {product.inStock ? t('common.inStock') : t('common.outOfStock')}
+                          <span
+                            className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
+                              product.inStock ? 'bg-emerald-500' : 'bg-neutral-300 dark:bg-zinc-700'
+                            }`}
+                          >
+                            <span
+                              className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow transition-transform ${
+                                product.inStock ? 'translate-x-4.5' : 'translate-x-1'
+                              }`}
+                            />
+                          </span>
+                          <span className="whitespace-nowrap">
+                            {product.inStock ? t('common.inStock') : t('common.outOfStock')}
+                          </span>
                         </button>
                         <button
                           type="button"

@@ -29,7 +29,10 @@ interface AuthContextValue {
   signingIn: boolean;
   authError: string | null;
   otpSent: boolean;
+  otpSending: boolean;
   otpPhone: string;
+  initRecaptcha: (containerId: string) => void;
+  clearRecaptcha: () => void;
   sendPhoneOtp: (rawPhone: string, containerId: string) => Promise<boolean>;
   verifyPhoneOtp: (otp: string) => Promise<User | null>;
   resetPhoneOtp: () => void;
@@ -84,11 +87,15 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [signingIn, setSigningIn] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
   const [otpSent, setOtpSent] = useState(false);
+  const [otpSending, setOtpSending] = useState(false);
   const [otpPhone, setOtpPhone] = useState('');
 
   const confirmationRef = useRef<ConfirmationResult | null>(null);
   const recaptchaRef = useRef<RecaptchaVerifier | null>(null);
   const recaptchaContainerRef = useRef<string | null>(null);
+  const recaptchaRenderRef = useRef<Promise<number> | null>(null);
+  const otpRequestIdRef = useRef(0);
+  const inFlightSendRef = useRef<Promise<boolean> | null>(null);
 
   const clearRecaptcha = useCallback(() => {
     if (recaptchaRef.current) {
@@ -99,8 +106,47 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
       recaptchaRef.current = null;
       recaptchaContainerRef.current = null;
+      recaptchaRenderRef.current = null;
     }
   }, []);
+
+  const ensureRecaptcha = useCallback(
+    (containerId: string): RecaptchaVerifier | null => {
+      const container = document.getElementById(containerId);
+      if (!container) return null;
+
+      // Reuse existing pre-rendered invisible RecaptchaVerifier instance
+      if (
+        recaptchaRef.current &&
+        recaptchaContainerRef.current === containerId
+      ) {
+        return recaptchaRef.current;
+      }
+
+      clearRecaptcha();
+      container.replaceChildren();
+
+      const verifier = new RecaptchaVerifier(auth, containerId, {
+        size: 'invisible',
+      });
+      recaptchaRef.current = verifier;
+      recaptchaContainerRef.current = containerId;
+      recaptchaRenderRef.current = verifier.render().catch(() => -1);
+      return verifier;
+    },
+    [clearRecaptcha]
+  );
+
+  const initRecaptcha = useCallback(
+    (containerId: string) => {
+      try {
+        ensureRecaptcha(containerId);
+      } catch {
+        // Will retry cleanly if user taps Send OTP
+      }
+    },
+    [ensureRecaptcha]
+  );
 
   useEffect(() => {
     void testConnection();
@@ -142,40 +188,60 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     async (rawPhone: string, containerId: string): Promise<boolean> => {
       const normalized = normalizeIndianPhone(rawPhone);
       if (!normalized) {
-        setAuthError('Please enter a valid 10-digit mobile number.');
+        setAuthError('Please enter a valid 10-digit Indian mobile number.');
         return false;
       }
-      setSigningIn(true);
+
+      // Optimistic instant transition to the 6-digit OTP entry screen
+      const reqId = ++otpRequestIdRef.current;
+      confirmationRef.current = null;
       setAuthError(null);
-      try {
-        clearRecaptcha();
-        const container = document.getElementById(containerId);
-        if (!container) {
-          setAuthError('Security check element not ready. Please try again.');
+      setOtpPhone(normalized);
+      setOtpSent(true);
+      setOtpSending(true);
+
+      const dispatch = (async (): Promise<boolean> => {
+        try {
+          const verifier = ensureRecaptcha(containerId);
+          if (!verifier) {
+            if (otpRequestIdRef.current === reqId) {
+              setOtpSent(false);
+              setAuthError('Security check element not ready. Please try again.');
+            }
+            return false;
+          }
+
+          if (recaptchaRenderRef.current) {
+            await recaptchaRenderRef.current;
+          }
+
+          const confirmation = await signInWithPhoneNumber(auth, normalized, verifier);
+          if (otpRequestIdRef.current !== reqId) {
+            return false;
+          }
+          confirmationRef.current = confirmation;
+          return true;
+        } catch (err) {
+          if (otpRequestIdRef.current !== reqId) {
+            return false;
+          }
+          // Reset verifier cleanly on error so the next attempt starts fresh
+          clearRecaptcha();
+          setOtpSent(false);
+          setAuthError(friendlyPhoneAuthError(err));
           return false;
+        } finally {
+          if (otpRequestIdRef.current === reqId) {
+            setOtpSending(false);
+            inFlightSendRef.current = null;
+          }
         }
-        container.replaceChildren();
+      })();
 
-        const verifier = new RecaptchaVerifier(auth, containerId, {
-          size: 'invisible',
-        });
-        recaptchaRef.current = verifier;
-        recaptchaContainerRef.current = containerId;
-
-        const confirmation = await signInWithPhoneNumber(auth, normalized, verifier);
-        confirmationRef.current = confirmation;
-        setOtpPhone(normalized);
-        setOtpSent(true);
-        return true;
-      } catch (err) {
-        clearRecaptcha();
-        setAuthError(friendlyPhoneAuthError(err));
-        return false;
-      } finally {
-        setSigningIn(false);
-      }
+      inFlightSendRef.current = dispatch;
+      return dispatch;
     },
-    [clearRecaptcha]
+    [clearRecaptcha, ensureRecaptcha]
   );
 
   const verifyPhoneOtp = useCallback(async (otp: string): Promise<User | null> => {
@@ -184,17 +250,30 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setAuthError('Please enter the 6-digit OTP sent to your phone.');
       return null;
     }
+
+    // Wait briefly if the user pasted the OTP before the background send resolved
+    if (!confirmationRef.current && inFlightSendRef.current) {
+      setSigningIn(true);
+      const sentOk = await inFlightSendRef.current;
+      if (!sentOk) {
+        setSigningIn(false);
+        return null;
+      }
+    }
+
     if (!confirmationRef.current) {
       setAuthError('Session expired. Please request a new OTP.');
       setOtpSent(false);
       return null;
     }
+
     setSigningIn(true);
     setAuthError(null);
     try {
       const cred = await confirmationRef.current.confirm(cleanOtp);
       confirmationRef.current = null;
       setOtpSent(false);
+      setOtpSending(false);
       clearRecaptcha();
       return cred.user;
     } catch (err) {
@@ -206,11 +285,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, [clearRecaptcha]);
 
   const resetPhoneOtp = useCallback(() => {
+    otpRequestIdRef.current += 1;
+    inFlightSendRef.current = null;
     confirmationRef.current = null;
     setOtpSent(false);
+    setOtpSending(false);
     setAuthError(null);
-    clearRecaptcha();
-  }, [clearRecaptcha]);
+  }, []);
 
   const clearAuthError = useCallback(() => {
     setAuthError(null);
@@ -306,7 +387,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         signingIn,
         authError,
         otpSent,
+        otpSending,
         otpPhone,
+        initRecaptcha,
+        clearRecaptcha,
         sendPhoneOtp,
         verifyPhoneOtp,
         resetPhoneOtp,

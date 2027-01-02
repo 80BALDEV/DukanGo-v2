@@ -79,6 +79,7 @@ import {
   subscribeServiceCities,
   subscribeStaffMembers,
   subscribeSystemErrorsAdmin,
+  subscribeMissedSearchesAdmin,
   resolveSystemErrorAdmin,
   deleteSystemErrorAdmin,
   subscribeWeeklyPayoutsAdmin,
@@ -92,6 +93,7 @@ import {
   CouponDoc,
   CustomerProfileDoc,
   FinanceLedgerDoc,
+  MissedSearchDoc,
   OrderDoc,
   OrderReviewDoc,
   ProductDoc,
@@ -416,6 +418,7 @@ export const AdminPortal: React.FC = () => {
   const [rateAuditLogs, setRateAuditLogs] = useState<RateAuditLogDoc[]>([]);
   const [supportTickets, setSupportTickets] = useState<SupportTicketDoc[]>([]);
   const [systemErrors, setSystemErrors] = useState<SystemErrorDoc[]>([]);
+  const [missedSearches, setMissedSearches] = useState<MissedSearchDoc[]>([]);
   const [errorDrawerOpen, setErrorDrawerOpen] = useState(false);
   const [errorChimeEnabled, setErrorChimeEnabled] = useState<boolean>(() => {
     try {
@@ -573,6 +576,7 @@ export const AdminPortal: React.FC = () => {
         playErrorAlertChime();
       }
     });
+    const u24 = subscribeMissedSearchesAdmin(setMissedSearches);
     return () => {
       u1();
       u2();
@@ -597,6 +601,7 @@ export const AdminPortal: React.FC = () => {
       u21();
       u22();
       u23();
+      u24();
     };
   }, [authReady, adminUid, isAdmin]);
 
@@ -2136,6 +2141,123 @@ export const AdminPortal: React.FC = () => {
                           )}
                         </div>
                       </div>
+
+                      {/* Bento Row 3: Missed Searches & Area Demand Widget */}
+                      {(() => {
+                        const missMap = new Map<
+                          string,
+                          { shopId: string; shopName: string; rejected: number; oosItems: number }
+                        >();
+                        for (const o of orders) {
+                          const oosCount = Array.isArray(o.itemIssues) ? o.itemIssues.length : 0;
+                          if (o.status !== 'REJECTED' && oosCount === 0) continue;
+                          const prev = missMap.get(o.shopId) || {
+                            shopId: o.shopId,
+                            shopName: o.shopName,
+                            rejected: 0,
+                            oosItems: 0,
+                          };
+                          if (o.status === 'REJECTED') prev.rejected += 1;
+                          prev.oosItems += oosCount;
+                          missMap.set(o.shopId, prev);
+                        }
+                        const shopMissStats = Array.from(missMap.values())
+                          .sort((a, b) => b.rejected * 2 + b.oosItems - (a.rejected * 2 + a.oosItems))
+                          .slice(0, 5);
+                        return (
+                          <div className="dg-ceo-glass rounded-2xl p-5 grid grid-cols-1 gap-5 lg:grid-cols-2">
+                            <div>
+                              <div className="flex items-center justify-between gap-2 mb-3">
+                                <div>
+                                  <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                                    Missed Searches
+                                  </p>
+                                  <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                                    Top zero-result customer queries by area
+                                  </p>
+                                </div>
+                                <span className="rounded-full border border-cyan-400/30 bg-cyan-500/10 px-2.5 py-0.5 text-[10px] font-semibold text-cyan-700 dark:text-cyan-300 tabular-nums">
+                                  {missedSearches.length} logged
+                                </span>
+                              </div>
+                              {missedSearches.length === 0 ? (
+                                <p className="py-5 text-xs text-slate-400">
+                                  No missed searches logged yet — zero-result queries appear here live.
+                                </p>
+                              ) : (
+                                <div className="flex flex-wrap gap-2">
+                                  {missedSearches.slice(0, 10).map((ms) => (
+                                    <span
+                                      key={ms.id}
+                                      className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white/70 px-2.5 py-1.5 text-xs dark:border-white/10 dark:bg-white/[0.04]"
+                                    >
+                                      <span className="font-semibold text-slate-900 dark:text-white">
+                                        {ms.query}
+                                      </span>
+                                      <span className="text-[10px] text-slate-500 dark:text-slate-400">
+                                        {ms.area}
+                                      </span>
+                                      <span className="rounded-md bg-orange-500/15 px-1.5 py-0.5 font-mono text-[10px] font-bold text-orange-700 dark:text-orange-300 tabular-nums">
+                                        {ms.count}×
+                                      </span>
+                                    </span>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+
+                            <div className="border-t border-slate-200/70 pt-4 lg:border-t-0 lg:border-l lg:pt-0 lg:pl-5 dark:border-white/10">
+                              <div className="flex items-center justify-between gap-2 mb-3">
+                                <div>
+                                  <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                                    Shops Missing Orders
+                                  </p>
+                                  <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                                    Frequent rejections &amp; out-of-stock flags
+                                  </p>
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() => setTab('shops')}
+                                  className="rounded-full border border-slate-200 px-2.5 py-1 text-[10px] font-semibold text-slate-600 hover:border-cyan-400/40 hover:text-cyan-500 dark:border-white/10 dark:text-slate-300 cursor-pointer"
+                                >
+                                  Stores
+                                </button>
+                              </div>
+                              {shopMissStats.length === 0 ? (
+                                <p className="py-5 text-xs text-slate-400">
+                                  No rejected or out-of-stock order flags recorded yet.
+                                </p>
+                              ) : (
+                                <div className="space-y-2">
+                                  {shopMissStats.map((st) => (
+                                    <div
+                                      key={st.shopId}
+                                      className="flex items-center justify-between gap-2 rounded-xl border border-slate-200/70 bg-white/60 px-3 py-2 text-xs dark:border-white/10 dark:bg-white/[0.03]"
+                                    >
+                                      <span className="truncate font-semibold text-slate-900 dark:text-white">
+                                        {st.shopName}
+                                      </span>
+                                      <div className="flex items-center gap-1.5 shrink-0 font-mono text-[10px] font-bold tabular-nums">
+                                        {st.rejected > 0 && (
+                                          <span className="rounded-md bg-rose-500/15 px-1.5 py-0.5 text-rose-700 dark:text-rose-300">
+                                            {st.rejected} rej
+                                          </span>
+                                        )}
+                                        {st.oosItems > 0 && (
+                                          <span className="rounded-md bg-amber-500/15 px-1.5 py-0.5 text-amber-700 dark:text-amber-300">
+                                            {st.oosItems} oos
+                                          </span>
+                                        )}
+                                      </div>
+                                    </div>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })()}
                     </motion.div>
                   )}
 

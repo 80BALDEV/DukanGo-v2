@@ -19,6 +19,7 @@ import { formatINR, sanitizeUrl } from '../../utils/format';
 import { getDisplayIdCode, isValidIdCode } from '../../utils/idCode';
 import { extractPincodeFromText, FullLocation, inferFullLocation, normalizePincode } from '../../utils/location';
 import { Skeleton, TableRowSkeletonList } from '../Skeleton';
+import { getShopPauseRemainingMin, isShopAutoPaused } from '../../utils/orderHelpers';
 import { getAvatarTone, getInitials, ProfileDrawerTarget } from './adminTypes';
 import {
   DrilldownMetric,
@@ -667,8 +668,11 @@ export const AdminShopkeepersPage: React.FC<AdminShopkeepersPageProps> = ({
                 {filtered.map((item) => {
                   const s = item.doc;
                   const avatar = sanitizeUrl(item.kyc?.profilePhotoUrl || s.image);
-                  const statusLabel =
-                    s.approvalStatus === 'APPROVED'
+                  const autoPaused = isShopAutoPaused(s);
+                  const pauseMin = getShopPauseRemainingMin(s);
+                  const statusLabel = autoPaused
+                    ? `Auto-Paused · ${pauseMin}m`
+                    : s.approvalStatus === 'APPROVED'
                       ? s.isOpen
                         ? 'Live · Open'
                         : 'Approved · Closed'
@@ -780,19 +784,28 @@ export const AdminShopkeepersPage: React.FC<AdminShopkeepersPageProps> = ({
                       </td>
 
                       <td className="py-3 px-3">
-                        <span
-                          className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-[10px] font-bold ${
-                            s.approvalStatus === 'APPROVED' && s.isOpen
-                              ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
-                              : s.approvalStatus === 'PENDING_KYC' || s.approvalStatus === 'PAUSED'
-                                ? 'bg-amber-50 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300'
-                                : s.approvalStatus === 'REJECTED'
-                                  ? 'bg-rose-50 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300'
-                                  : 'bg-slate-100 text-slate-600 dark:bg-white/10 dark:text-slate-300'
-                          }`}
-                        >
-                          {statusLabel}
-                        </span>
+                        <div className="flex flex-col items-start gap-1">
+                          <span
+                            className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-[10px] font-bold ${
+                              autoPaused
+                                ? 'bg-amber-100 text-amber-900 border border-amber-300 dark:bg-amber-950/70 dark:text-amber-300 dark:border-amber-600/60'
+                                : s.approvalStatus === 'APPROVED' && s.isOpen
+                                  ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
+                                  : s.approvalStatus === 'PENDING_KYC' || s.approvalStatus === 'PAUSED'
+                                    ? 'bg-amber-50 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300'
+                                    : s.approvalStatus === 'REJECTED'
+                                      ? 'bg-rose-50 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300'
+                                      : 'bg-slate-100 text-slate-600 dark:bg-white/10 dark:text-slate-300'
+                            }`}
+                          >
+                            {statusLabel}
+                          </span>
+                          {(s.consecutiveMissedOrders || 0) > 0 && (
+                            <span className="text-[10px] font-semibold text-amber-700 dark:text-amber-400">
+                              {s.consecutiveMissedOrders} missed order{(s.consecutiveMissedOrders || 0) > 1 ? 's' : ''}
+                            </span>
+                          )}
+                        </div>
                       </td>
 
                       <td className="py-3 pl-3 text-right">

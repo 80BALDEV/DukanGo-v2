@@ -31,6 +31,7 @@ import { useToast } from '../context/ToastContext';
 import { useAuth } from '../firebase/AuthContext';
 import {
   assignRiderToOrder,
+  assignRiderToOrderBatch,
   getRiderKyc,
   pushOrderLiveLocation,
   submitRiderRegistration,
@@ -46,6 +47,7 @@ import {
   verifyPickupOtp,
   verifyReturnOtp,
 } from '../firebase/firestoreService';
+import { checkSameRouteMatch } from '../utils/orderHelpers';
 import { RateCardConfig } from '../types/domain';
 import { OrderDoc, RiderDoc, RiderKycDoc, ServiceCityDoc } from '../types/firebase';
 import {
@@ -635,6 +637,17 @@ export const RiderPortal: React.FC = () => {
     [rider?.completedOrdersCount, rider?.disputesCount, rider?.pocketBalance]
   );
 
+  const activeTrips = useMemo(
+    () =>
+      myOrders.filter(
+        (o) =>
+          o.status === 'RIDER_ASSIGNED' ||
+          o.status === 'PICKED_UP' ||
+          o.status === 'RETURNING_TO_SHOP'
+      ),
+    [myOrders]
+  );
+
   const rankedRequests = useMemo(() => {
     if (!rider || rider.outOfZone) return [];
     const activeRainSurge = calculateRainSurge(rateCard);
@@ -653,6 +666,7 @@ export const RiderPortal: React.FC = () => {
         const basePay = order.riderBaseDeliveryPay ?? order.riderEarning;
         const rainSurge = order.rainSurge ?? activeRainSurge;
         const estimatedEarning = basePay + pickupInfo.pickupBonus + rainSurge;
+        const sameRoute = checkSameRouteMatch(activeTrips, order);
         return {
           order,
           myDistanceKm,
@@ -662,21 +676,94 @@ export const RiderPortal: React.FC = () => {
           isCod,
           codBlocked,
           isNearestMatch: order.matchedRiderId === rider.uid,
+          sameRoute,
         };
       })
-      .sort((a, b) => a.myDistanceKm - b.myDistanceKm);
-  }, [availableOrders, rider, rateCard, pocketSnapshot]);
+      .sort((a, b) => {
+        // Case B: Prioritize orders along the same road/colony/drop area as active trip FIRST
+        if (a.sameRoute.matched !== b.sameRoute.matched) {
+          return a.sameRoute.matched ? -1 : 1;
+        }
+        return a.myDistanceKm - b.myDistanceKm;
+      });
+  }, [availableOrders, activeTrips, rider, rateCard, pocketSnapshot]);
 
-  const activeTrips = useMemo(
-    () =>
-      myOrders.filter(
-        (o) =>
-          o.status === 'RIDER_ASSIGNED' ||
-          o.status === 'PICKED_UP' ||
-          o.status === 'RETURNING_TO_SHOP'
-      ),
-    [myOrders]
-  );
+  // Case A: Group linked sub-orders (shared parentOrderId OR same customerId with shops <= 1.5 km apart)
+  const requestBatches = useMemo(() => {
+    const used = new Set<string>();
+    const batches: {
+      batchKey: string;
+      items: typeof rankedRequests;
+      isMultiOrder: boolean;
+      totalEarning: number;
+      hasSameRoute: boolean;
+      sameRouteLabel: string;
+    }[] = [];
+
+    for (const entry of rankedRequests) {
+      if (used.has(entry.order.id)) continue;
+      const group = [entry];
+      used.add(entry.order.id);
+
+      for (const cand of rankedRequests) {
+        if (used.has(cand.order.id)) continue;
+        const sameParent = Boolean(
+          entry.order.parentOrderId &&
+            cand.order.parentOrderId &&
+            entry.order.parentOrderId === cand.order.parentOrderId
+        );
+        const sameCustomerNearby =
+          entry.order.customerId === cand.order.customerId &&
+          calcDistanceKm(
+            { lat: entry.order.shopLat, lng: entry.order.shopLng },
+            { lat: cand.order.shopLat, lng: cand.order.shopLng }
+          ) <= 1.5;
+
+        if (sameParent || sameCustomerNearby) {
+          group.push(cand);
+          used.add(cand.order.id);
+        }
+      }
+
+      const routeHit = group.find((g) => g.sameRoute.matched);
+      batches.push({
+        batchKey: group.map((g) => g.order.id).join('__'),
+        items: group,
+        isMultiOrder: group.length > 1,
+        totalEarning: group.reduce((s, g) => s + g.estimatedEarning, 0),
+        hasSameRoute: Boolean(routeHit),
+        sameRouteLabel: routeHit?.sameRoute.label || '',
+      });
+    }
+
+    return batches.sort((a, b) => {
+      if (a.hasSameRoute !== b.hasSameRoute) return a.hasSameRoute ? -1 : 1;
+      if (a.isMultiOrder !== b.isMultiOrder) return a.isMultiOrder ? -1 : 1;
+      return a.items[0].myDistanceKm - b.items[0].myDistanceKm;
+    });
+  }, [rankedRequests]);
+
+  const activeBatchInfoByOrderId = useMemo(() => {
+    const map = new Map<string, { siblings: OrderDoc[]; index: number; total: number }>();
+    const activeDeliveries = activeTrips.filter(
+      (o) => o.status === 'RIDER_ASSIGNED' || o.status === 'PICKED_UP'
+    );
+    const parentGroups = new Map<string, OrderDoc[]>();
+    for (const o of activeDeliveries) {
+      const key = o.parentOrderId || `cust_${o.customerId}`;
+      const list = parentGroups.get(key) || [];
+      list.push(o);
+      parentGroups.set(key, list);
+    }
+    parentGroups.forEach((group) => {
+      if (group.length > 1) {
+        group.forEach((o, idx) => {
+          map.set(o.id, { siblings: group, index: idx + 1, total: group.length });
+        });
+      }
+    });
+    return map;
+  }, [activeTrips]);
 
   const completedTrips = useMemo(
     () =>
@@ -817,6 +904,56 @@ export const RiderPortal: React.FC = () => {
       setBusyOrders((prev) => {
         const next = { ...prev };
         delete next[order.id];
+        return next;
+      });
+    }
+  };
+
+  const handleAcceptBatch = async (ordersInBatch: OrderDoc[]) => {
+    if (!rider || ordersInBatch.length === 0) return;
+    if (rider.outOfZone) {
+      setOutOfZoneBanner(RIDER_OUT_OF_ZONE_MESSAGE);
+      notify(RIDER_OUT_OF_ZONE_MESSAGE, 'error');
+      return;
+    }
+    const leadId = ordersInBatch[0].id;
+    if (busyOrdersRef.current.has(leadId)) return;
+    ordersInBatch.forEach((o) => busyOrdersRef.current.add(o.id));
+    setBusyOrders((prev) => {
+      const next = { ...prev };
+      ordersInBatch.forEach((o) => {
+        next[o.id] = 'assign';
+      });
+      return next;
+    });
+    try {
+      const res = await assignRiderToOrderBatch(
+        ordersInBatch,
+        rider,
+        kyc?.phone || '',
+        rateCard,
+        serviceCities
+      );
+      if (res.assigned.length > 0) {
+        notify(
+          `Accepted Multi-Order Batch (${res.assigned.length} pickup${res.assigned.length > 1 ? 's' : ''})! Verify Pickup OTP at each shop.`,
+          'success'
+        );
+        setTab('active');
+      }
+      if (res.failed.length > 0) {
+        notify(
+          `${res.failed.length} order(s) unavailable: ${res.failed[0].reason}`,
+          'info'
+        );
+      }
+    } finally {
+      ordersInBatch.forEach((o) => busyOrdersRef.current.delete(o.id));
+      setBusyOrders((prev) => {
+        const next = { ...prev };
+        ordersInBatch.forEach((o) => {
+          delete next[o.id];
+        });
         return next;
       });
     }
@@ -1543,8 +1680,9 @@ export const RiderPortal: React.FC = () => {
               </div>
             ) : (
               <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-                {rankedRequests.map(
-                  ({
+                {requestBatches.map((batch) => {
+                  const lead = batch.items[0];
+                  const {
                     order,
                     myDistanceKm,
                     pickupInfo,
@@ -1553,121 +1691,180 @@ export const RiderPortal: React.FC = () => {
                     isCod,
                     codBlocked,
                     isNearestMatch,
-                  }) => {
-                    const outOfRange = !pickupInfo.isWithinAssignLimit;
-                    const acceptDisabled =
-                      Boolean(busyOrders[order.id]) || outOfRange || codBlocked;
-                    const acceptLabel =
-                      busyOrders[order.id] === 'assign'
-                        ? 'Accepting...'
-                        : outOfRange
-                          ? `Too Far (>${pickupInfo.maxAssignKm} km)`
-                          : codBlocked
-                            ? pocketSnapshot.tier.prepaidOnly
-                              ? 'Prepaid Only Tier'
-                              : `Low Cash Limit (${formatINR(pocketSnapshot.availableCashLimit)})`
-                            : t('rider.acceptTrip');
+                  } = lead;
+                  const outOfRange = batch.items.some((b) => !b.pickupInfo.isWithinAssignLimit);
+                  const anyCodBlocked = batch.items.some((b) => b.codBlocked);
+                  const anyBusy = batch.items.some((b) => Boolean(busyOrders[b.order.id]));
+                  const acceptDisabled = anyBusy || outOfRange || anyCodBlocked;
+                  const acceptLabel = anyBusy
+                    ? 'Accepting...'
+                    : outOfRange
+                      ? `Too Far (>${pickupInfo.maxAssignKm} km)`
+                      : anyCodBlocked
+                        ? pocketSnapshot.tier.prepaidOnly
+                          ? 'Prepaid Only Tier'
+                          : `Low Cash Limit (${formatINR(pocketSnapshot.availableCashLimit)})`
+                        : batch.isMultiOrder
+                          ? `Accept Batch (${batch.items.length} Pickups)`
+                          : t('rider.acceptTrip');
 
-                    return (
-                      <article
-                        key={order.id}
-                        className="rounded-3xl border-2 border-neutral-950 dark:border-white/25 bg-white dark:bg-[#161b19] p-5 space-y-4"
-                      >
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          {isCod ? (
-                            <span className="inline-flex items-center gap-1.5 rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-bold text-white">
-                              <IndianRupee className="h-3.5 w-3.5 shrink-0" />
-                              COD — Collect {formatINR(order.totalAmount)}
+                  const totalCodCollect = batch.items
+                    .filter((b) => b.isCod)
+                    .reduce((s, b) => s + b.order.totalAmount, 0);
+
+                  return (
+                    <article
+                      key={batch.batchKey}
+                      className={`rounded-3xl border-2 bg-white dark:bg-[#161b19] p-5 space-y-4 ${
+                        batch.isMultiOrder
+                          ? 'border-cyan-600 dark:border-cyan-400/80 shadow-[0_0_0_1px_rgba(8,145,178,0.12)]'
+                          : batch.hasSameRoute
+                            ? 'border-emerald-600 dark:border-emerald-500/80'
+                            : 'border-neutral-950 dark:border-white/25'
+                      }`}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        {totalCodCollect > 0 ? (
+                          <span className="inline-flex items-center gap-1.5 rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-bold text-white">
+                            <IndianRupee className="h-3.5 w-3.5 shrink-0" />
+                            COD — Collect {formatINR(totalCodCollect)}
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-3 py-1.5 text-xs font-bold text-white">
+                            <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                            PREPAID — Do Not Collect Money
+                          </span>
+                        )}
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {batch.isMultiOrder && (
+                            <span className="inline-flex items-center gap-1 rounded-lg bg-cyan-600 px-2.5 py-1 text-[10px] font-extrabold uppercase tracking-wider text-white">
+                              Multi-Order ({batch.items.length} Pickups)
                             </span>
-                          ) : (
-                            <span className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-3 py-1.5 text-xs font-bold text-white">
-                              <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
-                              PREPAID — Do Not Collect Money
+                          )}
+                          {batch.hasSameRoute && (
+                            <span className="inline-flex items-center gap-1 rounded-lg bg-emerald-100 dark:bg-emerald-950/70 px-2.5 py-1 text-[10px] font-extrabold text-emerald-800 dark:text-emerald-300">
+                              {batch.sameRouteLabel || 'Same Route'}
+                            </span>
+                          )}
+                          {batch.items.some((b) => b.order.readyForPickup) && (
+                            <span className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1 text-[10px] font-extrabold uppercase tracking-wider text-white animate-pulse">
+                              <CheckCircle2 className="h-3 w-3" /> Ready for Pickup
                             </span>
                           )}
                           <span className="text-xs font-bold text-orange-700 dark:text-orange-400 whitespace-nowrap">
                             {isNearestMatch ? 'Nearest Rider Match' : 'Available Request'}
                           </span>
                         </div>
+                      </div>
 
-                        <div className="flex items-start justify-between gap-3">
-                          <div>
-                            <p className="font-mono text-xs text-neutral-500 dark:text-zinc-400">
-                              {order.orderNumber} · {myDistanceKm} km from you
-                            </p>
-                            <h2 className="mt-0.5 text-lg font-extrabold text-neutral-950 dark:text-zinc-100">
-                              {order.shopName}
-                            </h2>
-                            <p className="text-xs text-neutral-600 dark:text-zinc-400">
-                              Pickup: {order.shopAddress} · {order.distanceKm} km drop
-                            </p>
-                            <div className="mt-1.5 flex flex-wrap gap-1.5 text-[11px] font-bold">
-                              {pickupInfo.pickupBonus > 0 && (
-                                <span className="rounded-md bg-orange-50 dark:bg-orange-950/60 px-2 py-0.5 text-orange-800 dark:text-orange-300">
-                                  +{formatINR(pickupInfo.pickupBonus)} pickup bonus
-                                </span>
-                              )}
-                              {rainSurge > 0 && (
-                                <span className="rounded-md bg-sky-50 dark:bg-sky-950/60 px-2 py-0.5 text-sky-800 dark:text-sky-300">
-                                  +{formatINR(rainSurge)} rain surge
-                                </span>
-                              )}
-                              {isCod && (
-                                <span className="rounded-md bg-amber-50 dark:bg-amber-950/60 px-2 py-0.5 text-amber-900 dark:text-amber-300">
-                                  Item bill: {formatINR(order.subtotal)}
-                                </span>
-                              )}
-                            </div>
-                            {order.prepTimeMinutes && (
-                              <p className="mt-1 inline-flex items-center gap-1 text-xs font-semibold text-neutral-900 dark:text-zinc-200">
-                                <Clock className="h-3.5 w-3.5 text-orange-600" />
-                                Ready in ~{order.prepTimeMinutes} min
-                              </p>
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="min-w-0 flex-1">
+                          <p className="font-mono text-xs text-neutral-500 dark:text-zinc-400">
+                            {batch.items.map((b) => b.order.orderNumber).join(' + ')} · {myDistanceKm} km from you
+                          </p>
+                          <h2 className="mt-0.5 text-lg font-extrabold text-neutral-950 dark:text-zinc-100">
+                            {batch.isMultiOrder
+                              ? batch.items.map((b) => b.order.shopName).join(' → ')
+                              : order.shopName}
+                          </h2>
+                          <p className="text-xs text-neutral-600 dark:text-zinc-400">
+                            {batch.isMultiOrder
+                              ? `${batch.items.length} nearby pickups · Drop: ${order.customerName}`
+                              : `Pickup: ${order.shopAddress} · ${order.distanceKm} km drop`}
+                          </p>
+                          <div className="mt-1.5 flex flex-wrap gap-1.5 text-[11px] font-bold">
+                            {pickupInfo.pickupBonus > 0 && (
+                              <span className="rounded-md bg-orange-50 dark:bg-orange-950/60 px-2 py-0.5 text-orange-800 dark:text-orange-300">
+                                +{formatINR(pickupInfo.pickupBonus)} pickup bonus
+                              </span>
+                            )}
+                            {rainSurge > 0 && (
+                              <span className="rounded-md bg-sky-50 dark:bg-sky-950/60 px-2 py-0.5 text-sky-800 dark:text-sky-300">
+                                +{formatINR(rainSurge)} rain surge
+                              </span>
+                            )}
+                            {isCod && (
+                              <span className="rounded-md bg-amber-50 dark:bg-amber-950/60 px-2 py-0.5 text-amber-900 dark:text-amber-300">
+                                Item bill: {formatINR(batch.items.reduce((s, b) => s + b.order.subtotal, 0))}
+                              </span>
+                            )}
+                            {order.deliveryInstruction && (
+                              <span className="rounded-md border border-sky-200 bg-sky-50 dark:border-sky-700/60 dark:bg-sky-950/60 px-2 py-0.5 text-sky-800 dark:text-sky-300">
+                                Note: {order.deliveryInstruction}
+                              </span>
                             )}
                           </div>
-                          <div className="rounded-2xl bg-neutral-100 dark:bg-white/10 px-3.5 py-2 text-right shrink-0">
-                            <p className="text-[11px] font-semibold text-neutral-600 dark:text-zinc-400">Trip Earning</p>
-                            <p className="font-mono text-xl font-extrabold text-neutral-950 dark:text-zinc-100 tabular-nums">
-                              {formatINR(estimatedEarning)}
+                          {order.prepTimeMinutes && (
+                            <p className="mt-1 inline-flex items-center gap-1 text-xs font-semibold text-neutral-900 dark:text-zinc-200">
+                              <Clock className="h-3.5 w-3.5 text-orange-600" />
+                              Ready in ~{order.prepTimeMinutes} min
+                            </p>
+                          )}
+                        </div>
+                        <div className="rounded-2xl bg-neutral-100 dark:bg-white/10 px-3.5 py-2 text-right shrink-0">
+                          <p className="text-[11px] font-semibold text-neutral-600 dark:text-zinc-400">
+                            {batch.isMultiOrder ? 'Batch Earning' : 'Trip Earning'}
+                          </p>
+                          <p className="font-mono text-xl font-extrabold text-neutral-950 dark:text-zinc-100 tabular-nums">
+                            {formatINR(batch.isMultiOrder ? batch.totalEarning : estimatedEarning)}
+                          </p>
+                        </div>
+                      </div>
+
+                      {/* Step-by-step route strip for Multi-Order / Same-Route requests */}
+                      {(batch.isMultiOrder || batch.hasSameRoute) && (
+                        <div className="rounded-2xl border border-cyan-200 bg-cyan-50/70 dark:border-cyan-700/50 dark:bg-cyan-950/30 p-3 text-xs text-cyan-950 dark:text-cyan-200">
+                          <p className="font-bold uppercase tracking-wider text-[10px] text-cyan-700 dark:text-cyan-300">
+                            Step-by-Step Route Stops
+                          </p>
+                          <p className="mt-1 font-semibold leading-relaxed">
+                            {batch.items
+                              .map((b, i) => `Pickup ${i + 1}: ${b.order.shopName}`)
+                              .join(' → ')}{' '}
+                            → Drop: {order.customerName}
+                            {batch.hasSameRoute ? ' (Same Colony Route)' : ''}
+                          </p>
+                        </div>
+                      )}
+
+                      <div className="rounded-2xl bg-neutral-50 dark:bg-[#0f1412] p-3.5 text-sm">
+                        <div className="flex items-start gap-2">
+                          <MapPin className="mt-0.5 h-4 w-4 shrink-0 text-emerald-700 dark:text-emerald-400" />
+                          <div>
+                            <p className="text-xs font-semibold text-neutral-500 dark:text-zinc-400">Drop Location</p>
+                            <p className="text-sm font-medium text-neutral-950 dark:text-zinc-100">
+                              {order.deliveryAddress}
                             </p>
                           </div>
                         </div>
+                      </div>
 
-                        <div className="rounded-2xl bg-neutral-50 dark:bg-[#0f1412] p-3.5 text-sm">
-                          <div className="flex items-start gap-2">
-                            <MapPin className="mt-0.5 h-4 w-4 shrink-0 text-emerald-700 dark:text-emerald-400" />
-                            <div>
-                              <p className="text-xs font-semibold text-neutral-500 dark:text-zinc-400">Drop Location</p>
-                              <p className="text-sm font-medium text-neutral-950 dark:text-zinc-100">
-                                {order.deliveryAddress}
-                              </p>
-                            </div>
-                          </div>
-                        </div>
-
-                        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                          <a
-                            href={buildGoogleMapsDirectionsUrl(order.shopLat, order.shopLng)}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="inline-flex min-h-[46px] items-center justify-center gap-1.5 rounded-xl border border-neutral-300 dark:border-white/15 bg-white dark:bg-transparent text-sm font-semibold text-neutral-900 dark:text-zinc-100 hover:bg-neutral-50 dark:hover:bg-white/5"
-                          >
-                            <span>Route to Shop</span>
-                            <ExternalLink className="h-3.5 w-3.5" />
-                          </a>
-                          <button
-                            type="button"
-                            disabled={acceptDisabled}
-                            onClick={() => void handleAcceptRequest(order)}
-                            className="min-h-[46px] rounded-xl bg-gradient-to-r from-[#ff7a3d] to-[#ff5a1f] px-3 text-sm font-bold text-white shadow-sm hover:brightness-105 active:scale-[0.97] disabled:bg-none disabled:bg-neutral-300 dark:disabled:bg-neutral-700 disabled:text-neutral-700 dark:disabled:text-neutral-300 disabled:cursor-not-allowed transition cursor-pointer"
-                          >
-                            {acceptLabel}
-                          </button>
-                        </div>
-                      </article>
-                    );
-                  }
-                )}
+                      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                        <a
+                          href={buildGoogleMapsDirectionsUrl(order.shopLat, order.shopLng)}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex min-h-[46px] items-center justify-center gap-1.5 rounded-xl border border-neutral-300 dark:border-white/15 bg-white dark:bg-transparent text-sm font-semibold text-neutral-900 dark:text-zinc-100 hover:bg-neutral-50 dark:hover:bg-white/5"
+                        >
+                          <span>Route to Shop {batch.isMultiOrder ? '1' : ''}</span>
+                          <ExternalLink className="h-3.5 w-3.5" />
+                        </a>
+                        <button
+                          type="button"
+                          disabled={acceptDisabled}
+                          onClick={() =>
+                            batch.isMultiOrder
+                              ? void handleAcceptBatch(batch.items.map((b) => b.order))
+                              : void handleAcceptRequest(order)
+                          }
+                          className="min-h-[46px] rounded-xl bg-gradient-to-r from-[#ff7a3d] to-[#ff5a1f] px-3 text-sm font-bold text-white shadow-sm hover:brightness-105 active:scale-[0.97] disabled:bg-none disabled:bg-neutral-300 dark:disabled:bg-neutral-700 disabled:text-neutral-700 dark:disabled:text-neutral-300 disabled:cursor-not-allowed transition cursor-pointer"
+                        >
+                          {acceptLabel}
+                        </button>
+                      </div>
+                    </article>
+                  );
+                })}
               </div>
             )}
           </div>
@@ -1755,10 +1952,33 @@ export const RiderPortal: React.FC = () => {
                             PREPAID — Do Not Collect Money
                           </span>
                         )}
-                        <span className="font-mono text-xs font-bold text-neutral-950 dark:text-zinc-100 tabular-nums">
-                          Est. Earn {formatINR(order.riderEarningAmount ?? order.riderEarning)}
-                        </span>
+                        <div className="flex flex-wrap items-center gap-2">
+                          {activeBatchInfoByOrderId.get(order.id) && (
+                            <span className="inline-flex items-center gap-1 rounded-lg bg-cyan-600 px-2.5 py-1 text-[10px] font-extrabold uppercase tracking-wider text-white">
+                              Multi-Order ({activeBatchInfoByOrderId.get(order.id)!.total} Pickups) · Stop {activeBatchInfoByOrderId.get(order.id)!.index}
+                            </span>
+                          )}
+                          {order.readyForPickup && !order.pickupVerified && (
+                            <span className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1 text-[10px] font-extrabold uppercase tracking-wider text-white animate-pulse">
+                              <CheckCircle2 className="h-3 w-3" /> Ready for Pickup
+                            </span>
+                          )}
+                          <span className="font-mono text-xs font-bold text-neutral-950 dark:text-zinc-100 tabular-nums">
+                            Est. Earn {formatINR(order.riderEarningAmount ?? order.riderEarning)}
+                          </span>
+                        </div>
                       </div>
+
+                      {activeBatchInfoByOrderId.get(order.id) && (
+                        <div className="rounded-xl border border-cyan-200 bg-cyan-50/70 dark:border-cyan-700/50 dark:bg-cyan-950/30 px-3 py-2 text-xs text-cyan-950 dark:text-cyan-200">
+                          <span className="font-bold">Batch Route: </span>
+                          {activeBatchInfoByOrderId
+                            .get(order.id)!
+                            .siblings.map((s, i) => `Pickup ${i + 1}: ${s.shopName}${s.pickupVerified ? ' ✓' : ''}`)
+                            .join(' → ')}{' '}
+                          → Drop: {order.customerName}
+                        </div>
+                      )}
 
                       <div className="flex items-start justify-between gap-3">
                         <div>
@@ -1774,6 +1994,11 @@ export const RiderPortal: React.FC = () => {
                               ? order.shopAddress
                               : order.deliveryAddress}
                           </p>
+                          {order.deliveryInstruction && (
+                            <span className="mt-1.5 inline-flex items-center gap-1 rounded-lg border border-sky-300 bg-sky-50 px-2.5 py-1 text-[11px] font-extrabold text-sky-900 dark:border-sky-600/60 dark:bg-sky-950/60 dark:text-sky-200">
+                              Instruction: {order.deliveryInstruction}
+                            </span>
+                          )}
                         </div>
                         {ACTIVE_RIDER_CALL_STATUSES.has(order.status) && (
                           <div className="flex flex-wrap items-center justify-end gap-2 shrink-0">

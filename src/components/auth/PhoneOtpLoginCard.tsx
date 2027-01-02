@@ -1,6 +1,7 @@
-import React, { useEffect, useId, useState } from 'react';
+import React, { useEffect, useId, useRef, useState } from 'react';
 import { Bike, KeyRound, Phone, ShieldCheck, ShoppingBag, Store } from 'lucide-react';
 import { useAuth } from '../../firebase/AuthContext';
+import { normalizeIndianPhone } from '../../utils/format';
 import { DukanGoLogo } from '../DukanGoLogo';
 import { PolicyLinksRow } from '../PolicyLinksRow';
 import { PWAInstallButton } from '../PWAInstallButton';
@@ -75,6 +76,8 @@ export const PhoneOtpLoginCard: React.FC<PhoneOtpLoginCardProps> = ({
   allowAdminGoogleFallback = false,
 }) => {
   const {
+    initRecaptcha,
+    clearRecaptcha,
     sendPhoneOtp,
     verifyPhoneOtp,
     resetPhoneOtp,
@@ -83,6 +86,7 @@ export const PhoneOtpLoginCard: React.FC<PhoneOtpLoginCardProps> = ({
     signingIn,
     authError,
     otpSent,
+    otpSending,
     otpPhone,
   } = useAuth();
 
@@ -99,12 +103,32 @@ export const PhoneOtpLoginCard: React.FC<PhoneOtpLoginCardProps> = ({
   });
 
   const [phoneInput, setPhoneInput] = useState('');
-  const [otpInput, setOtpInput] = useState('');
+  const [otpDigits, setOtpDigits] = useState<string[]>(['', '', '', '', '', '']);
   const [resendCooldown, setResendCooldown] = useState(0);
+  const digitRefs = useRef<(HTMLInputElement | null)[]>([]);
   const reactId = useId();
   const recaptchaId = `recaptcha-${portal}-${reactId.replace(/[^a-zA-Z0-9_-]/g, '')}`;
+  const otpInput = otpDigits.join('');
 
   const meta = PORTAL_META[portal];
+
+  // Pre-initialize and pre-render invisible reCAPTCHA once when login screen mounts
+  useEffect(() => {
+    if (showPermissions || isPublicPolicyPath) return;
+    initRecaptcha(recaptchaId);
+    return () => {
+      clearRecaptcha();
+    };
+  }, [showPermissions, isPublicPolicyPath, recaptchaId, initRecaptcha, clearRecaptcha]);
+
+  // Auto-focus first OTP digit input immediately on screen transition
+  useEffect(() => {
+    if (!otpSent) return;
+    const t = window.setTimeout(() => {
+      digitRefs.current[0]?.focus();
+    }, 30);
+    return () => window.clearTimeout(t);
+  }, [otpSent]);
 
   // Resend timer countdown
   useEffect(() => {
@@ -127,7 +151,10 @@ export const PhoneOtpLoginCard: React.FC<PhoneOtpLoginCardProps> = ({
       })
       .then((res) => {
         if (res?.code) {
-          setOtpInput(res.code.replace(/\D/g, '').slice(0, 6));
+          const clean = res.code.replace(/\D/g, '').slice(0, 6);
+          const next = Array.from({ length: 6 }, (_, i) => clean[i] || '');
+          setOtpDigits(next);
+          digitRefs.current[Math.min(5, Math.max(0, clean.length - 1))]?.focus();
         }
       })
       .catch(() => {
@@ -152,13 +179,88 @@ export const PhoneOtpLoginCard: React.FC<PhoneOtpLoginCardProps> = ({
     return <PermissionGateCard portal={portal} onComplete={handlePermissionsDone} />;
   }
 
-  const handleSendOtp = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const ok = await sendPhoneOtp(phoneInput, recaptchaId);
-    if (ok) {
-      setResendCooldown(30);
-      setOtpInput('');
+  const applyPastedCode = (raw: string, startIdx = 0) => {
+    const digits = raw.replace(/\D/g, '').slice(0, 6);
+    if (!digits) return;
+    clearAuthError();
+    setOtpDigits((prev) => {
+      const next = [...prev];
+      if (digits.length === 6) {
+        for (let i = 0; i < 6; i += 1) next[i] = digits[i] || '';
+      } else {
+        for (let i = 0; i < digits.length && startIdx + i < 6; i += 1) {
+          next[startIdx + i] = digits[i];
+        }
+      }
+      return next;
+    });
+    const targetIdx =
+      digits.length === 6 ? 5 : Math.min(5, startIdx + digits.length);
+    window.setTimeout(() => digitRefs.current[targetIdx]?.focus(), 0);
+  };
+
+  const handleDigitChange = (index: number, value: string) => {
+    const clean = value.replace(/\D/g, '');
+    if (!clean) {
+      clearAuthError();
+      setOtpDigits((prev) => {
+        const next = [...prev];
+        next[index] = '';
+        return next;
+      });
+      return;
     }
+    // Handle multi-digit autofill / SMS keyboard suggestion on box 0 or any box
+    if (clean.length > 1) {
+      applyPastedCode(clean, index);
+      return;
+    }
+    clearAuthError();
+    setOtpDigits((prev) => {
+      const next = [...prev];
+      next[index] = clean;
+      return next;
+    });
+    if (index < 5) {
+      digitRefs.current[index + 1]?.focus();
+    }
+  };
+
+  const handleDigitKeyDown = (index: number, e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'Backspace' && !otpDigits[index] && index > 0) {
+      e.preventDefault();
+      setOtpDigits((prev) => {
+        const next = [...prev];
+        next[index - 1] = '';
+        return next;
+      });
+      digitRefs.current[index - 1]?.focus();
+    } else if (e.key === 'ArrowLeft' && index > 0) {
+      digitRefs.current[index - 1]?.focus();
+    } else if (e.key === 'ArrowRight' && index < 5) {
+      digitRefs.current[index + 1]?.focus();
+    }
+  };
+
+  const handleDigitPaste = (index: number, e: React.ClipboardEvent<HTMLInputElement>) => {
+    const text = e.clipboardData.getData('text');
+    if (text && /\d/.test(text)) {
+      e.preventDefault();
+      applyPastedCode(text, index);
+    }
+  };
+
+  const handleSendOtp = (e: React.FormEvent) => {
+    e.preventDefault();
+    const normalized = normalizeIndianPhone(phoneInput);
+    if (!normalized) {
+      void sendPhoneOtp(phoneInput, recaptchaId);
+      return;
+    }
+    // Optimistic instant transition: clear digits & start countdown immediately
+    setOtpDigits(['', '', '', '', '', '']);
+    setResendCooldown(30);
+    void sendPhoneOtp(phoneInput, recaptchaId);
   };
 
   const handleVerifyOtp = async (e: React.FormEvent) => {
@@ -198,7 +300,7 @@ export const PhoneOtpLoginCard: React.FC<PhoneOtpLoginCardProps> = ({
         <div id={recaptchaId} className="mt-2" />
 
         {!otpSent ? (
-          <form onSubmit={(e) => void handleSendOtp(e)} className="mt-5 space-y-3.5">
+          <form onSubmit={handleSendOtp} className="mt-5 space-y-3.5">
             <label className="block">
               <span className="text-xs font-bold text-neutral-800">Mobile Number (SMS OTP)</span>
               <div className="mt-1.5 flex items-center overflow-hidden rounded-2xl border border-neutral-300 bg-white focus-within:border-neutral-950">
@@ -209,6 +311,7 @@ export const PhoneOtpLoginCard: React.FC<PhoneOtpLoginCardProps> = ({
                 <input
                   type="tel"
                   inputMode="numeric"
+                  autoComplete="tel-national"
                   required
                   maxLength={14}
                   value={phoneInput}
@@ -228,37 +331,59 @@ export const PhoneOtpLoginCard: React.FC<PhoneOtpLoginCardProps> = ({
               className="flex min-h-[50px] w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-[#ff7a3d] to-[#ff5a1f] px-5 text-sm font-bold text-white shadow-lg shadow-[#ff5a1f]/25 transition-all hover:brightness-105 active:scale-[0.97] disabled:from-neutral-300 disabled:to-neutral-300 disabled:shadow-none cursor-pointer"
             >
               <Phone className="h-4 w-4" />
-              <span>{signingIn ? 'Sending OTP...' : 'Send 6-Digit OTP'}</span>
+              <span>Send 6-Digit OTP</span>
             </button>
           </form>
         ) : (
           <form onSubmit={(e) => void handleVerifyOtp(e)} className="mt-5 space-y-3.5">
-            <div className="rounded-2xl bg-emerald-50 px-4 py-3 text-xs text-emerald-900">
-              OTP sent to <strong className="font-mono">{otpPhone}</strong>. Enter the 6-digit SMS code below (auto-fills on supported Android Chrome).
+            <div className="flex items-start justify-between gap-2 rounded-2xl bg-emerald-50 px-4 py-3 text-xs text-emerald-900">
+              <p className="leading-relaxed">
+                {otpSending ? (
+                  <>
+                    Sending 6-digit SMS code to <strong className="font-mono">{otpPhone}</strong>. You can type or paste it as soon as it arrives.
+                  </>
+                ) : (
+                  <>
+                    OTP sent to <strong className="font-mono">{otpPhone}</strong>. Enter the 6-digit SMS code below (auto-fills on supported Android Chrome).
+                  </>
+                )}
+              </p>
+              {otpSending && (
+                <span className="shrink-0 inline-flex items-center gap-1.5 rounded-full bg-orange-100 px-2.5 py-1 text-[10px] font-bold text-orange-800 whitespace-nowrap">
+                  <span className="h-1.5 w-1.5 rounded-full bg-orange-600 animate-pulse" />
+                  Sending SMS...
+                </span>
+              )}
             </div>
 
-            <label className="block">
-              <span className="text-xs font-bold text-neutral-800">Enter 6-Digit OTP</span>
-              <div className="mt-1.5 flex items-center overflow-hidden rounded-2xl border border-neutral-300 bg-white focus-within:border-neutral-950">
-                <span className="flex min-h-[52px] items-center border-r border-neutral-200 bg-neutral-50 px-3.5 text-orange-600">
-                  <KeyRound className="h-4 w-4" />
-                </span>
-                <input
-                  type="text"
-                  inputMode="numeric"
-                  autoComplete="one-time-code"
-                  maxLength={6}
-                  required
-                  value={otpInput}
-                  onChange={(e) => {
-                    clearAuthError();
-                    setOtpInput(e.target.value.replace(/\D/g, ''));
-                  }}
-                  placeholder="123456"
-                  className="min-h-[52px] w-full px-4 font-mono text-xl font-extrabold tracking-[0.35em] text-neutral-950 focus:outline-none"
-                />
+            <div className="space-y-1.5">
+              <div className="flex items-center gap-1.5 text-xs font-bold text-neutral-800">
+                <KeyRound className="h-3.5 w-3.5 text-orange-600" />
+                <span>Enter 6-Digit OTP</span>
               </div>
-            </label>
+              <div className="grid grid-cols-6 gap-2">
+                {otpDigits.map((digit, idx) => (
+                  <input
+                    key={idx}
+                    ref={(el) => {
+                      digitRefs.current[idx] = el;
+                    }}
+                    type="text"
+                    inputMode="numeric"
+                    pattern="[0-9]*"
+                    autoComplete={idx === 0 ? 'one-time-code' : 'off'}
+                    aria-label={`OTP digit ${idx + 1}`}
+                    maxLength={6}
+                    value={digit}
+                    onChange={(e) => handleDigitChange(idx, e.target.value)}
+                    onKeyDown={(e) => handleDigitKeyDown(idx, e)}
+                    onPaste={(e) => handleDigitPaste(idx, e)}
+                    onFocus={(e) => e.currentTarget.select()}
+                    className="h-12 sm:h-[52px] w-full rounded-2xl border border-neutral-300 bg-white text-center font-mono text-xl font-extrabold text-neutral-950 transition focus:border-[#ff5a1f] focus:outline-none focus:ring-2 focus:ring-[#ff5a1f]/20"
+                  />
+                ))}
+              </div>
+            </div>
 
             <button
               type="submit"
@@ -271,18 +396,22 @@ export const PhoneOtpLoginCard: React.FC<PhoneOtpLoginCardProps> = ({
             <div className="flex items-center justify-between text-xs font-semibold">
               <button
                 type="button"
-                onClick={resetPhoneOtp}
+                onClick={() => {
+                  setOtpDigits(['', '', '', '', '', '']);
+                  setResendCooldown(0);
+                  resetPhoneOtp();
+                }}
                 className="text-neutral-600 hover:text-neutral-950 cursor-pointer"
               >
                 ← Change Number
               </button>
               <button
                 type="button"
-                disabled={resendCooldown > 0 || signingIn}
+                disabled={resendCooldown > 0 || signingIn || otpSending}
                 onClick={() => {
-                  void sendPhoneOtp(otpPhone, recaptchaId).then((ok) => {
-                    if (ok) setResendCooldown(30);
-                  });
+                  setOtpDigits(['', '', '', '', '', '']);
+                  setResendCooldown(30);
+                  void sendPhoneOtp(otpPhone, recaptchaId);
                 }}
                 className="text-orange-700 disabled:text-neutral-400 cursor-pointer"
               >

@@ -200,6 +200,7 @@ export interface CartItem {
 
 export interface OrderItem {
   productId: string;
+  variantId?: string;
   name: string;
   unit: string;
   price: number;

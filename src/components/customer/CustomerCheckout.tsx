@@ -3,12 +3,17 @@ import { Banknote, CheckCircle2, CloudRain, CreditCard, Loader2, LocateFixed, Ma
 import { useToast } from '../../context/ToastContext';
 import { useAuth } from '../../firebase/AuthContext';
 import { buildCartItemKey } from '../../constants/catalogTree';
-import { createPrepaidOrder, evaluateCouponDiscount } from '../../firebase/firestoreService';
+import { createMultiShopPrepaidOrders, createPrepaidOrder, evaluateCouponDiscount } from '../../firebase/firestoreService';
 import { CartItem, PaymentMode, RateCardConfig } from '../../types/domain';
 import { CouponDoc, CustomerProfileDoc, OrderDoc, ServiceCityDoc, ShopDoc } from '../../types/firebase';
 import { COD_DISABLED_THRESHOLD } from '../../utils/distanceFee';
 import { calcDistanceKm, formatINR } from '../../utils/format';
 import { calculateOrderSplit } from '../../utils/orderSplit';
+import {
+  DELIVERY_INSTRUCTION_CHIPS,
+  isShopAutoPaused,
+  isShopEffectivelyOpen,
+} from '../../utils/orderHelpers';
 import { initiateLockedPayment } from '../../services/paymentGateway';
 import {
   buildServiceCityKey,
@@ -26,6 +31,7 @@ const AREA_UNAVAILABLE_MSG = 'Abhi aapke area mein delivery uplabdh nahi hai.';
 interface CustomerCheckoutProps {
   cart: CartItem[];
   cartShop: ShopDoc | undefined;
+  shops?: ShopDoc[];
   profile: CustomerProfileDoc;
   rateCard: RateCardConfig;
   activeCoupons?: CouponDoc[];
@@ -52,6 +58,7 @@ function createIdempotencyKey(): string {
 export const CustomerCheckout: React.FC<CustomerCheckoutProps> = ({
   cart,
   cartShop,
+  shops = [],
   profile,
   rateCard,
   activeCoupons = [],
@@ -93,6 +100,7 @@ export const CustomerCheckout: React.FC<CustomerCheckoutProps> = ({
   const [couponInput, setCouponInput] = useState('');
   const [appliedCoupon, setAppliedCoupon] = useState<CouponDoc | null>(null);
   const [couponError, setCouponError] = useState<string | null>(null);
+  const [deliveryInstruction, setDeliveryInstruction] = useState<string>('');
 
   const isPaymentConfirmed = paymentState === 'CONFIRMED';
   const isPaymentBusy = paymentState === 'PENDING' || paymentState === 'PROCESSING';
@@ -101,13 +109,62 @@ export const CustomerCheckout: React.FC<CustomerCheckoutProps> = ({
     if (!confirmed) setRazorpayPayment(null);
   };
 
-  const cartSubtotal = cart.reduce((sum, item) => sum + item.price * item.quantity, 0);
-  const dropDistanceKm = cartShop
-    ? calcDistanceKm(
-        { lat: cartShop.lat, lng: cartShop.lng },
-        { lat: deliveryLat, lng: deliveryLng }
-      )
-    : 1;
+  // Group cart items by shop for single-shop OR multi-shop unified checkout
+  const shopGroups = useMemo(() => {
+    const map = new Map<string, CartItem[]>();
+    for (const item of cart) {
+      const list = map.get(item.shopId) || [];
+      list.push(item);
+      map.set(item.shopId, list);
+    }
+    return Array.from(map.entries())
+      .map(([shopId, items]) => {
+        const shop =
+          shops.find((s) => s.id === shopId) ||
+          (cartShop?.id === shopId ? cartShop : undefined);
+        const subtotal = items.reduce((sum, it) => sum + it.price * it.quantity, 0);
+        const distKm = shop
+          ? calcDistanceKm(
+              { lat: shop.lat, lng: shop.lng },
+              { lat: deliveryLat, lng: deliveryLng }
+            )
+          : 1;
+        const groupSplit = calculateOrderSplit({
+          itemSubtotal: subtotal,
+          shopDiscount: 0,
+          category: shop?.category || 'Kirana',
+          dropDistanceKm: distKm,
+          pickupDistanceKm: 0,
+          rateCard,
+        });
+        return {
+          shopId,
+          shop,
+          items,
+          subtotal,
+          distKm,
+          split: groupSplit,
+        };
+      })
+      .filter((g): g is typeof g & { shop: ShopDoc } => Boolean(g.shop));
+  }, [cart, shops, cartShop, deliveryLat, deliveryLng, rateCard]);
+
+  const isMultiShop = shopGroups.length > 1;
+  const closedShopNames = useMemo(
+    () =>
+      shopGroups
+        .filter((g) => !isShopEffectivelyOpen(g.shop))
+        .map((g) =>
+          isShopAutoPaused(g.shop)
+            ? `${g.shop.name} (Temporarily Offline)`
+            : `${g.shop.name} (Closed)`
+        ),
+    [shopGroups]
+  );
+  const blockedMinOrderGroup = shopGroups.find((g) => g.split.minOrderBlocked) || null;
+
+  const cartSubtotal = shopGroups.reduce((sum, g) => sum + g.subtotal, 0);
+  const dropDistanceKm = shopGroups[0]?.distKm ?? 1;
 
   // Enforce city ON/OFF and auto-fetched boundary polygon / pincode geofence at checkout
   const geofenceBlockedReason = useMemo<string | null>(() => {
@@ -188,19 +245,54 @@ export const CustomerCheckout: React.FC<CustomerCheckoutProps> = ({
     );
   };
 
-  const split = calculateOrderSplit({
-    itemSubtotal: cartSubtotal,
-    shopDiscount: 0,
-    category: cartShop?.category || 'Kirana',
-    dropDistanceKm,
-    pickupDistanceKm: 0,
-    rateCard,
-  });
+  const split = useMemo(() => {
+    if (shopGroups.length === 1) return shopGroups[0].split;
+    const agg = shopGroups.reduce(
+      (acc, g) => ({
+        itemSubtotal: acc.itemSubtotal + g.split.itemSubtotal,
+        shopDiscount: acc.shopDiscount + g.split.shopDiscount,
+        customerDeliveryFee: acc.customerDeliveryFee + g.split.customerDeliveryFee,
+        platformFee: acc.platformFee + g.split.platformFee,
+        handlingFee: acc.handlingFee + g.split.handlingFee,
+        rainSurge: acc.rainSurge + g.split.rainSurge,
+        customerTotal: acc.customerTotal + g.split.customerTotal,
+        dropDistanceKm: Math.max(acc.dropDistanceKm, g.split.dropDistanceKm),
+        minOrderRequired: Math.max(acc.minOrderRequired, g.split.minOrderRequired),
+        codAllowed: acc.codAllowed && g.split.codAllowed,
+        minOrderBlocked: acc.minOrderBlocked || g.split.minOrderBlocked,
+      }),
+      {
+        itemSubtotal: 0,
+        shopDiscount: 0,
+        customerDeliveryFee: 0,
+        platformFee: 0,
+        handlingFee: 0,
+        rainSurge: 0,
+        customerTotal: 0,
+        dropDistanceKm: 0,
+        minOrderRequired: 0,
+        codAllowed: true,
+        minOrderBlocked: false,
+      }
+    );
+    return {
+      ...(shopGroups[0]?.split ||
+        calculateOrderSplit({
+          itemSubtotal: cartSubtotal,
+          shopDiscount: 0,
+          category: cartShop?.category || 'Kirana',
+          dropDistanceKm,
+          pickupDistanceKm: 0,
+          rateCard,
+        })),
+      ...agg,
+    };
+  }, [shopGroups, cartSubtotal, cartShop?.category, dropDistanceKm, rateCard]);
 
-  // If subtotal crosses ₹1,500 while COD is selected, automatically switch back to Online UPI
+  // If any shop order crosses ₹1,500 while COD is selected, automatically switch back to Online
   useEffect(() => {
     if (!split.codAllowed && paymentMode === 'COD') {
-      setPaymentMode('UPI');
+      setPaymentMode('RAZORPAY');
       setIsPaymentConfirmed(false);
     }
   }, [split.codAllowed, paymentMode]);
@@ -268,11 +360,12 @@ export const CustomerCheckout: React.FC<CustomerCheckoutProps> = ({
     (isCod || isPaymentConfirmed) &&
     !submitting &&
     !isPaymentBusy &&
-    Boolean(cartShop?.isOpen) &&
+    shopGroups.length > 0 &&
+    closedShopNames.length === 0 &&
     !split.minOrderBlocked &&
     !geofenceBlockedReason;
 
-  if (cart.length === 0 || !cartShop) {
+  if (cart.length === 0 || shopGroups.length === 0) {
     return (
       <div className="dg-fade-up mx-auto max-w-md py-16 text-center">
         <div className="dg-float mx-auto flex h-16 w-16 items-center justify-center rounded-2xl bg-orange-50 text-orange-600 shadow-sm dark:bg-orange-500/15 dark:text-orange-400">
@@ -320,13 +413,16 @@ export const CustomerCheckout: React.FC<CustomerCheckoutProps> = ({
       notify(geofenceBlockedReason, 'error');
       return;
     }
-    if (!cartShop.isOpen) {
-      notify(`${cartShop.name} just closed and cannot accept new orders right now.`, 'error');
+    if (closedShopNames.length > 0) {
+      notify(
+        `${closedShopNames.join(', ')} cannot accept new orders right now. Please remove those items or try later.`,
+        'error'
+      );
       return;
     }
-    if (split.minOrderBlocked) {
+    if (blockedMinOrderGroup) {
       notify(
-        `Minimum order ${formatINR(split.minOrderRequired)} required for deliveries over ${rateCard.deliveryTier2MaxKm || 5} km.`,
+        `Minimum order ${formatINR(blockedMinOrderGroup.split.minOrderRequired)} required for ${blockedMinOrderGroup.shop.name} (${blockedMinOrderGroup.distKm} km).`,
         'error'
       );
       return;
@@ -338,69 +434,132 @@ export const CustomerCheckout: React.FC<CustomerCheckoutProps> = ({
 
     const activeKey = idempotencyKeyRef.current || createIdempotencyKey();
     idempotencyKeyRef.current = activeKey;
+    const formattedAddress = [
+      deliveryStreetNumber.trim(),
+      deliveryAddress.trim() || profile.address,
+      deliveryLandmark.trim() ? `Near ${deliveryLandmark.trim()}` : '',
+      deliveryPincode ? `PIN ${deliveryPincode}` : '',
+    ]
+      .filter(Boolean)
+      .join(', ');
+    const cleanNote = deliveryInstruction.trim() || undefined;
 
     submittingRef.current = true;
     setSubmitting(true);
     try {
       const activeRzp = rzp || razorpayPayment || undefined;
-      const order = await createPrepaidOrder({
-        shop: cartShop,
-        customerUid: profile.uid,
-        customerName: customerName.trim() || profile.name,
-        customerPhone: customerPhone.trim(),
-        deliveryAddress: [
-          deliveryStreetNumber.trim(),
-          deliveryAddress.trim() || profile.address,
-          deliveryLandmark.trim() ? `Near ${deliveryLandmark.trim()}` : '',
-          deliveryPincode ? `PIN ${deliveryPincode}` : '',
-        ]
-          .filter(Boolean)
-          .join(', '),
-        customerStreetNumber: deliveryStreetNumber.trim(),
-        customerLandmark: deliveryLandmark.trim(),
-        customerPincode: normalizePincode(deliveryPincode),
-        customerLat: deliveryLat,
-        customerLng: deliveryLng,
-        items: cart.map((c) => ({
-          productId: c.productId,
-          name:
-            c.variantLabel && c.variantLabel !== c.unit
-              ? `${c.name} (${c.variantLabel})`
-              : c.name,
-          unit: c.variantLabel || c.unit,
-          price: c.price,
-          quantity: c.quantity,
-        })),
-        couponCode: appliedCouponCode,
-        couponDiscount: couponDiscount > 0 ? couponDiscount : undefined,
-        paymentMode,
-        ...(activeRzp
-          ? {
-              razorpay_payment_id: activeRzp.razorpay_payment_id,
-              razorpay_order_id: activeRzp.razorpay_order_id,
-              razorpay_verified: activeRzp.verified,
-            }
-          : {}),
-        rateCard,
-        idempotencyKey: activeKey,
-      });
-      try {
-        sessionStorage.removeItem(IDEMPOTENCY_STORAGE_KEY);
-      } catch {
-        // Ignore storage failures
+      let primaryPlacedOrder: OrderDoc;
+
+      if (isMultiShop) {
+        const result = await createMultiShopPrepaidOrders({
+          groups: shopGroups.map((g, idx) => ({
+            shop: g.shop,
+            items: g.items.map((c) => ({
+              productId: c.productId,
+              variantId: c.variantId,
+              name:
+                c.variantLabel && c.variantLabel !== c.unit
+                  ? `${c.name} (${c.variantLabel})`
+                  : c.name,
+              unit: c.variantLabel || c.unit,
+              price: c.price,
+              quantity: c.quantity,
+            })),
+            // Apply coupon cleanly to the first eligible shop order so totals match exact checkout math
+            couponCode: idx === 0 ? appliedCouponCode : undefined,
+            couponDiscount: idx === 0 && couponDiscount > 0 ? couponDiscount : undefined,
+          })),
+          customerUid: profile.uid,
+          customerName: customerName.trim() || profile.name,
+          customerPhone: customerPhone.trim(),
+          deliveryAddress: formattedAddress,
+          customerStreetNumber: deliveryStreetNumber.trim(),
+          customerLandmark: deliveryLandmark.trim(),
+          customerPincode: normalizePincode(deliveryPincode),
+          customerLat: deliveryLat,
+          customerLng: deliveryLng,
+          deliveryInstruction: cleanNote,
+          paymentMode,
+          ...(activeRzp
+            ? {
+                razorpay_payment_id: activeRzp.razorpay_payment_id,
+                razorpay_order_id: activeRzp.razorpay_order_id,
+                razorpay_verified: activeRzp.verified,
+              }
+            : {}),
+          rateCard,
+          idempotencyKey: activeKey,
+        });
+        primaryPlacedOrder = result.orders[0];
+        try {
+          sessionStorage.removeItem(IDEMPOTENCY_STORAGE_KEY);
+        } catch {
+          // Ignore storage failures
+        }
+        idempotencyKeyRef.current = null;
+        setRazorpayPayment(null);
+        onClearCart();
+        notify(
+          `${result.orders.length} linked orders placed from ${result.orders.length} shops! (${result.orders.map((o) => o.orderNumber).join(', ')})`,
+          'success'
+        );
+        onOrderPlaced(primaryPlacedOrder);
+      } else {
+        const singleGroup = shopGroups[0];
+        primaryPlacedOrder = await createPrepaidOrder({
+          shop: singleGroup.shop,
+          customerUid: profile.uid,
+          customerName: customerName.trim() || profile.name,
+          customerPhone: customerPhone.trim(),
+          deliveryAddress: formattedAddress,
+          customerStreetNumber: deliveryStreetNumber.trim(),
+          customerLandmark: deliveryLandmark.trim(),
+          customerPincode: normalizePincode(deliveryPincode),
+          customerLat: deliveryLat,
+          customerLng: deliveryLng,
+          deliveryInstruction: cleanNote,
+          items: singleGroup.items.map((c) => ({
+            productId: c.productId,
+            variantId: c.variantId,
+            name:
+              c.variantLabel && c.variantLabel !== c.unit
+                ? `${c.name} (${c.variantLabel})`
+                : c.name,
+            unit: c.variantLabel || c.unit,
+            price: c.price,
+            quantity: c.quantity,
+          })),
+          couponCode: appliedCouponCode,
+          couponDiscount: couponDiscount > 0 ? couponDiscount : undefined,
+          paymentMode,
+          ...(activeRzp
+            ? {
+                razorpay_payment_id: activeRzp.razorpay_payment_id,
+                razorpay_order_id: activeRzp.razorpay_order_id,
+                razorpay_verified: activeRzp.verified,
+              }
+            : {}),
+          rateCard,
+          idempotencyKey: activeKey,
+        });
+        try {
+          sessionStorage.removeItem(IDEMPOTENCY_STORAGE_KEY);
+        } catch {
+          // Ignore storage failures
+        }
+        idempotencyKeyRef.current = null;
+        setRazorpayPayment(null);
+        onClearCart();
+        notify(
+          isCod
+            ? `Order ${primaryPlacedOrder.orderNumber} placed with Cash on Delivery!`
+            : activeRzp
+              ? `Order ${primaryPlacedOrder.orderNumber} paid via Razorpay (${activeRzp.razorpay_payment_id})!`
+              : `Order ${primaryPlacedOrder.orderNumber} placed & paid online!`,
+          'success'
+        );
+        onOrderPlaced(primaryPlacedOrder);
       }
-      idempotencyKeyRef.current = null;
-      setRazorpayPayment(null);
-      onClearCart();
-      notify(
-        isCod
-          ? `Order ${order.orderNumber} placed with Cash on Delivery!`
-          : activeRzp
-            ? `Order ${order.orderNumber} paid via Razorpay (${activeRzp.razorpay_payment_id})!`
-            : `Order ${order.orderNumber} placed & paid online!`,
-        'success'
-      );
-      onOrderPlaced(order);
     } catch (err) {
       notify(
         err instanceof Error
@@ -427,13 +586,13 @@ export const CustomerCheckout: React.FC<CustomerCheckoutProps> = ({
         notify(geofenceBlockedReason, 'error');
         return;
       }
-      if (!cartShop.isOpen) {
-        notify(`${cartShop.name} is closed right now.`, 'error');
+      if (closedShopNames.length > 0) {
+        notify(`${closedShopNames.join(', ')} is closed/offline right now.`, 'error');
         return;
       }
-      if (split.minOrderBlocked) {
+      if (blockedMinOrderGroup) {
         notify(
-          `Minimum order ${formatINR(split.minOrderRequired)} required for deliveries over ${rateCard.deliveryTier2MaxKm || 5} km.`,
+          `Minimum order ${formatINR(blockedMinOrderGroup.split.minOrderRequired)} required for ${blockedMinOrderGroup.shop.name}.`,
           'error'
         );
         return;
@@ -460,7 +619,9 @@ export const CustomerCheckout: React.FC<CustomerCheckoutProps> = ({
           purpose: 'customer_order',
           referenceId: activeKey,
           expectedAmountInr: total,
-          description: `Order payment — ${cartShop.name}`,
+          description: isMultiShop
+            ? `Multi-shop order (${shopGroups.length} shops)`
+            : `Order payment — ${shopGroups[0]?.shop.name || 'DukanGo'}`,
           receipt: activeKey,
           prefill: {
             name: customerName.trim() || profile.name,
@@ -469,7 +630,7 @@ export const CustomerCheckout: React.FC<CustomerCheckoutProps> = ({
           },
           notes: {
             portal: 'customer',
-            shopId: cartShop.id,
+            shopId: shopGroups.map((g) => g.shopId).join(','),
             customerUid: profile.uid,
           },
           authToken,
@@ -544,99 +705,134 @@ export const CustomerCheckout: React.FC<CustomerCheckoutProps> = ({
   return (
     <form onSubmit={handlePlaceOrder} className="dg-fade-up grid grid-cols-1 gap-6 pb-10 lg:grid-cols-12">
       <div className="space-y-5 lg:col-span-7">
-        <div className="rounded-3xl border border-neutral-200 bg-white/95 backdrop-blur-md p-5 shadow-sm sm:p-6 dark:border-white/10 dark:bg-[#161b19]">
-          <div className="flex items-start justify-between gap-3">
-            <div>
-              <p className="text-xs font-semibold text-orange-700 dark:text-orange-400">{getCategoryLabel(t, cartShop.category)}</p>
-              <h2 className="text-xl font-extrabold text-neutral-950 dark:text-white">{cartShop.name}</h2>
-              <p className="text-xs text-neutral-500 dark:text-zinc-400">
-                {cartShop.address} · {split.dropDistanceKm} km · {cartShop.etaMinutes || '20–30 min'}
-              </p>
-            </div>
-            <button
-              type="button"
-              disabled={submitting || isPaymentBusy}
-              onClick={onClearCart}
-              className="inline-flex min-h-[38px] items-center gap-1 rounded-xl px-2.5 text-xs font-semibold text-neutral-500 hover:bg-neutral-100 hover:text-rose-700 disabled:opacity-45 disabled:cursor-not-allowed dark:text-zinc-400 dark:hover:bg-white/10 dark:hover:text-rose-400 cursor-pointer"
-            >
-              <span>{t('common.clear')}</span>
-            </button>
+        {/* Multi-Shop Single Cart Notice Banner */}
+        {isMultiShop && (
+          <div className="rounded-2xl border border-amber-300 bg-amber-50 px-4 py-3 text-xs sm:text-sm font-bold text-amber-950 dark:border-amber-600/60 dark:bg-amber-950/40 dark:text-amber-200">
+            You have {shopGroups.length} orders from {shopGroups.length} different shops — delivery fees for {shopGroups.length} separate orders apply.
           </div>
-          {serviceUnavailableReason && (
-            <div className="mt-3 rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-xs font-bold text-amber-900 dark:border-amber-500/30 dark:bg-amber-500/15 dark:text-amber-300">
-              {serviceUnavailableReason}
-            </div>
-          )}
-          {!cartShop.isOpen && (
-            <div className="mt-3 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-bold text-rose-800 dark:border-rose-500/30 dark:bg-rose-500/15 dark:text-rose-300">
-              {t('cart.shopClosedBanner')}
-            </div>
-          )}
+        )}
 
-          <ul className="mt-4 divide-y divide-neutral-100 dark:divide-white/10">
-            {cart.map((item) => {
-              const cartKey = buildCartItemKey(item.productId, item.variantId);
-              const showMrp = typeof item.mrp === 'number' && item.mrp > item.price;
-              return (
-                <li key={cartKey} className="flex items-center justify-between gap-2 sm:gap-3 py-3.5">
-                  <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <p className="text-sm font-semibold text-neutral-950 dark:text-zinc-100 truncate">{item.name}</p>
-                      {item.variantLabel && (
-                        <span className="rounded-md bg-neutral-100 px-1.5 py-0.5 text-[10px] font-bold text-neutral-700 dark:bg-white/10 dark:text-zinc-200">
-                          {item.variantLabel}
-                        </span>
-                      )}
-                    </div>
-                    <p className="text-xs text-neutral-500 dark:text-zinc-400 font-mono tabular-nums">
-                      {formatINR(item.price)}
-                      {showMrp && (
-                        <span className="ml-1.5 text-neutral-400 dark:text-zinc-500 line-through">
-                          {formatINR(item.mrp!)}
-                        </span>
-                      )}
-                      {!item.variantLabel ? ` · ${item.unit}` : ''}
+        {serviceUnavailableReason && (
+          <div className="rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-xs font-bold text-amber-900 dark:border-amber-500/30 dark:bg-amber-500/15 dark:text-amber-300">
+            {serviceUnavailableReason}
+          </div>
+        )}
+
+        {/* Grouped Cart Cards — one card per shop */}
+        {shopGroups.map((group, gIdx) => {
+          const gOpen = isShopEffectivelyOpen(group.shop);
+          const gPaused = isShopAutoPaused(group.shop);
+          return (
+            <div
+              key={group.shopId}
+              className="rounded-3xl border border-neutral-200 bg-white/95 backdrop-blur-md p-5 shadow-sm sm:p-6 dark:border-white/10 dark:bg-[#161b19]"
+            >
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {isMultiShop && (
+                      <span className="rounded-md bg-orange-100 dark:bg-orange-950/60 px-1.5 py-0.5 text-[10px] font-extrabold text-orange-800 dark:text-orange-300">
+                        Order {gIdx + 1} of {shopGroups.length}
+                      </span>
+                    )}
+                    <p className="text-xs font-semibold text-orange-700 dark:text-orange-400">
+                      {getCategoryLabel(t, group.shop.category)}
                     </p>
                   </div>
-                  <div className="flex items-center gap-2 sm:gap-3 shrink-0">
-                    <div className="flex items-center rounded-xl border border-neutral-200 bg-neutral-50 dark:border-white/15 dark:bg-zinc-900">
-                      <button
-                        type="button"
-                        disabled={submitting || isPaymentBusy}
-                        onClick={() => {
-                          if (!isCod) setIsPaymentConfirmed(false);
-                          onUpdateQty(cartKey, -1);
-                        }}
-                        className="flex h-9 w-9 sm:h-10 sm:w-10 items-center justify-center text-neutral-800 hover:bg-neutral-200 disabled:opacity-40 disabled:cursor-not-allowed dark:text-zinc-200 dark:hover:bg-white/10 rounded-l-xl font-bold cursor-pointer"
-                        aria-label={`Decrease ${item.name}`}
-                      >
-                        −
-                      </button>
-                      <span className="w-6 sm:w-7 text-center font-mono text-sm font-bold text-neutral-950 dark:text-white tabular-nums">
-                        {item.quantity}
-                      </span>
-                      <button
-                        type="button"
-                        disabled={submitting || isPaymentBusy}
-                        onClick={() => {
-                          if (!isCod) setIsPaymentConfirmed(false);
-                          onUpdateQty(cartKey, 1);
-                        }}
-                        className="flex h-9 w-9 sm:h-10 sm:w-10 items-center justify-center text-neutral-800 hover:bg-neutral-200 disabled:opacity-40 disabled:cursor-not-allowed dark:text-zinc-200 dark:hover:bg-white/10 rounded-r-xl font-bold cursor-pointer"
-                        aria-label={`Increase ${item.name}`}
-                      >
-                        +
-                      </button>
-                    </div>
-                    <span className="w-14 sm:w-16 text-right font-mono text-xs sm:text-sm font-bold text-neutral-950 dark:text-white tabular-nums">
-                      {formatINR(item.price * item.quantity)}
-                    </span>
-                  </div>
-                </li>
-              );
-            })}
-          </ul>
-        </div>
+                  <h2 className="mt-0.5 text-xl font-extrabold text-neutral-950 dark:text-white">
+                    {group.shop.name}
+                  </h2>
+                  <p className="text-xs text-neutral-500 dark:text-zinc-400">
+                    {group.shop.address} · {group.split.dropDistanceKm} km · {group.shop.etaMinutes || '20–30 min'} · Delivery {formatINR(group.split.customerDeliveryFee)}
+                  </p>
+                </div>
+                {gIdx === 0 && (
+                  <button
+                    type="button"
+                    disabled={submitting || isPaymentBusy}
+                    onClick={onClearCart}
+                    className="inline-flex min-h-[38px] items-center gap-1 rounded-xl px-2.5 text-xs font-semibold text-neutral-500 hover:bg-neutral-100 hover:text-rose-700 disabled:opacity-45 disabled:cursor-not-allowed dark:text-zinc-400 dark:hover:bg-white/10 dark:hover:text-rose-400 cursor-pointer"
+                  >
+                    <span>{t('common.clear')}</span>
+                  </button>
+                )}
+              </div>
+              {!gOpen && (
+                <div className="mt-3 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-bold text-rose-800 dark:border-rose-500/30 dark:bg-rose-500/15 dark:text-rose-300">
+                  {gPaused
+                    ? `${group.shop.name} is temporarily offline. Remove these items or try again shortly.`
+                    : t('cart.shopClosedBanner')}
+                </div>
+              )}
+
+              <ul className="mt-4 divide-y divide-neutral-100 dark:divide-white/10">
+                {group.items.map((item) => {
+                  const cartKey = buildCartItemKey(item.productId, item.variantId);
+                  const showMrp = typeof item.mrp === 'number' && item.mrp > item.price;
+                  return (
+                    <li key={cartKey} className="flex items-center justify-between gap-2 sm:gap-3 py-3.5">
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <p className="text-sm font-semibold text-neutral-950 dark:text-zinc-100 truncate">
+                            {item.name}
+                          </p>
+                          {item.variantLabel && (
+                            <span className="rounded-md bg-neutral-100 px-1.5 py-0.5 text-[10px] font-bold text-neutral-700 dark:bg-white/10 dark:text-zinc-200">
+                              {item.variantLabel}
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-xs text-neutral-500 dark:text-zinc-400 font-mono tabular-nums">
+                          {formatINR(item.price)}
+                          {showMrp && (
+                            <span className="ml-1.5 text-neutral-400 dark:text-zinc-500 line-through">
+                              {formatINR(item.mrp!)}
+                            </span>
+                          )}
+                          {!item.variantLabel ? ` · ${item.unit}` : ''}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+                        <div className="flex items-center rounded-xl border border-neutral-200 bg-neutral-50 dark:border-white/15 dark:bg-zinc-900">
+                          <button
+                            type="button"
+                            disabled={submitting || isPaymentBusy}
+                            onClick={() => {
+                              if (!isCod) setIsPaymentConfirmed(false);
+                              onUpdateQty(cartKey, -1);
+                            }}
+                            className="flex h-9 w-9 sm:h-10 sm:w-10 items-center justify-center text-neutral-800 hover:bg-neutral-200 disabled:opacity-40 disabled:cursor-not-allowed dark:text-zinc-200 dark:hover:bg-white/10 rounded-l-xl font-bold cursor-pointer"
+                            aria-label={`Decrease ${item.name}`}
+                          >
+                            −
+                          </button>
+                          <span className="w-6 sm:w-7 text-center font-mono text-sm font-bold text-neutral-950 dark:text-white tabular-nums">
+                            {item.quantity}
+                          </span>
+                          <button
+                            type="button"
+                            disabled={submitting || isPaymentBusy}
+                            onClick={() => {
+                              if (!isCod) setIsPaymentConfirmed(false);
+                              onUpdateQty(cartKey, 1);
+                            }}
+                            className="flex h-9 w-9 sm:h-10 sm:w-10 items-center justify-center text-neutral-800 hover:bg-neutral-200 disabled:opacity-40 disabled:cursor-not-allowed dark:text-zinc-200 dark:hover:bg-white/10 rounded-r-xl font-bold cursor-pointer"
+                            aria-label={`Increase ${item.name}`}
+                          >
+                            +
+                          </button>
+                        </div>
+                        <span className="w-14 sm:w-16 text-right font-mono text-xs sm:text-sm font-bold text-neutral-950 dark:text-white tabular-nums">
+                          {formatINR(item.price * item.quantity)}
+                        </span>
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
+          );
+        })}
 
         <div className="rounded-3xl border border-neutral-200 bg-white p-5 sm:p-6 dark:border-white/10 dark:bg-[#161b19]">
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -779,6 +975,32 @@ export const CustomerCheckout: React.FC<CustomerCheckoutProps> = ({
                 className="mt-1 w-full rounded-xl border border-neutral-300 bg-white px-3.5 py-2.5 text-base sm:text-sm text-neutral-950 focus:border-neutral-950 focus:outline-none dark:border-white/15 dark:bg-zinc-900 dark:text-zinc-100 dark:focus:border-orange-500"
               />
             </label>
+          </div>
+
+          {/* Quick Delivery Instruction Chips */}
+          <div className="mt-4 border-t border-neutral-100 dark:border-white/10 pt-4">
+            <p className="text-xs font-bold text-neutral-800 dark:text-zinc-200">
+              Delivery Instructions (optional)
+            </p>
+            <div className="mt-2 flex flex-wrap gap-2">
+              {DELIVERY_INSTRUCTION_CHIPS.map((chip) => {
+                const selected = deliveryInstruction === chip;
+                return (
+                  <button
+                    key={chip}
+                    type="button"
+                    onClick={() => setDeliveryInstruction((prev) => (prev === chip ? '' : chip))}
+                    className={`min-h-[36px] rounded-xl border px-3 text-xs font-bold transition cursor-pointer ${
+                      selected
+                        ? 'border-sky-600 bg-sky-600 text-white shadow-sm'
+                        : 'border-neutral-200 bg-neutral-50 text-neutral-700 hover:bg-neutral-100 dark:border-white/15 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:bg-white/10'
+                    }`}
+                  >
+                    {chip}
+                  </button>
+                );
+              })}
+            </div>
           </div>
         </div>
       </div>
@@ -1019,10 +1241,37 @@ export const CustomerCheckout: React.FC<CustomerCheckoutProps> = ({
                 <span className="font-mono tabular-nums">−{formatINR(couponDiscount)}</span>
               </div>
             )}
-            <div className="flex justify-between text-neutral-600 dark:text-zinc-400">
-              <span>{t('checkout.deliveryFee')} ({split.dropDistanceKm} km)</span>
-              <span className="font-mono tabular-nums">{formatINR(split.customerDeliveryFee)}</span>
-            </div>
+            {isMultiShop ? (
+              <div className="space-y-1.5 rounded-xl border border-amber-200 bg-amber-50/70 p-2.5 text-xs dark:border-amber-700/50 dark:bg-amber-950/30">
+                <p className="font-bold text-amber-900 dark:text-amber-200">
+                  Separate Delivery Fees ({shopGroups.length} orders)
+                </p>
+                {shopGroups.map((g) => (
+                  <div
+                    key={g.shopId}
+                    className="flex justify-between text-neutral-700 dark:text-zinc-300"
+                  >
+                    <span className="truncate pr-2">
+                      {g.shop.name} ({g.split.dropDistanceKm} km)
+                    </span>
+                    <span className="font-mono font-semibold tabular-nums shrink-0">
+                      {formatINR(g.split.customerDeliveryFee)}
+                    </span>
+                  </div>
+                ))}
+                <div className="flex justify-between border-t border-amber-200/80 pt-1.5 font-bold text-neutral-900 dark:border-amber-700/40 dark:text-white">
+                  <span>Total Delivery Fees</span>
+                  <span className="font-mono tabular-nums">
+                    {formatINR(split.customerDeliveryFee)}
+                  </span>
+                </div>
+              </div>
+            ) : (
+              <div className="flex justify-between text-neutral-600 dark:text-zinc-400">
+                <span>{t('checkout.deliveryFee')} ({split.dropDistanceKm} km)</span>
+                <span className="font-mono tabular-nums">{formatINR(split.customerDeliveryFee)}</span>
+              </div>
+            )}
             <div className="flex justify-between text-neutral-600 dark:text-zinc-400">
               <span>{t('checkout.platformFee')}</span>
               <span className="font-mono tabular-nums">{formatINR(split.platformFee)}</span>
@@ -1067,7 +1316,7 @@ export const CustomerCheckout: React.FC<CustomerCheckoutProps> = ({
             <span>
               {geofenceBlockedReason
                 ? AREA_UNAVAILABLE_MSG
-                : !cartShop.isOpen
+                : closedShopNames.length > 0
                   ? t('common.closed')
                   : split.minOrderBlocked
                     ? `Min Order ${formatINR(split.minOrderRequired)}`
@@ -1076,9 +1325,9 @@ export const CustomerCheckout: React.FC<CustomerCheckoutProps> = ({
                       : submitting
                         ? t('checkout.placingOrder')
                         : isCod
-                          ? `${t('checkout.placeOrderCod')} · ${formatINR(total)}`
+                          ? `${isMultiShop ? `Place ${shopGroups.length} Orders (COD)` : t('checkout.placeOrderCod')} · ${formatINR(total)}`
                           : isPaymentConfirmed
-                            ? `${t('checkout.placeOrderPrepaid')} · ${formatINR(total)}`
+                            ? `${isMultiShop ? `Place ${shopGroups.length} Orders (Prepaid)` : t('checkout.placeOrderPrepaid')} · ${formatINR(total)}`
                             : t('checkout.completePrepaidFirst')}
             </span>
           </button>

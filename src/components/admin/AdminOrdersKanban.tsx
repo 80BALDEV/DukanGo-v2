@@ -446,6 +446,16 @@ export const AdminOrdersKanban: React.FC<AdminOrdersKanbanProps> = ({
                               >
                                 {payBadge.label}
                               </span>
+                              {o.parentOrderId && o.batchTotal && o.batchTotal > 1 && (
+                                <span className="inline-flex items-center rounded-full border border-cyan-400/35 bg-cyan-500/15 px-2 py-0.5 text-[10px] font-semibold text-cyan-700 dark:text-cyan-300">
+                                  Batch {o.batchIndex || 1}/{o.batchTotal}
+                                </span>
+                              )}
+                              {o.deliveryInstruction && (
+                                <span className="inline-flex items-center rounded-full border border-sky-400/35 bg-sky-500/10 px-2 py-0.5 text-[10px] font-medium text-sky-700 dark:text-sky-300">
+                                  {o.deliveryInstruction}
+                                </span>
+                              )}
                             </div>
 
                             <div className="flex items-center gap-2.5">
@@ -557,7 +567,12 @@ export const AdminOrdersKanban: React.FC<AdminOrdersKanbanProps> = ({
                       }`}
                     >
                       <td className="px-4 py-3.5 font-mono font-semibold text-slate-900 dark:text-white">
-                        #{o.orderNumber}
+                        <div>#{o.orderNumber}</div>
+                        {o.parentOrderId && o.batchTotal && o.batchTotal > 1 && (
+                          <span className="mt-0.5 inline-flex rounded-full border border-cyan-400/35 bg-cyan-500/15 px-1.5 py-0.2 font-sans text-[9px] font-bold text-cyan-700 dark:text-cyan-300">
+                            Batch {o.batchIndex || 1}/{o.batchTotal}
+                          </span>
+                        )}
                       </td>
                       <td className="px-4 py-3.5">
                         <div className="flex items-center gap-2.5">

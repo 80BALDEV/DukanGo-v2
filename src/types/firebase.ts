@@ -67,6 +67,9 @@ export interface ShopDoc {
   storeSalePercent?: number;
   storeSaleActive?: boolean;
   offersDisabledByAdmin?: boolean;
+  consecutiveMissedOrders?: number;
+  pausedUntil?: string | null;
+  autoPausedReason?: string;
   createdAt?: Timestamp | null;
   updatedAt?: Timestamp | null;
 }
@@ -101,6 +104,8 @@ export interface ProductDoc {
   shopId: string;
   ownerUid: string;
   name: string;
+  brand?: string;
+  netQuantity?: string;
   description?: string;
   price: number;
   mrp?: number;
@@ -116,6 +121,7 @@ export interface ProductDoc {
   requiresRx?: boolean;
   isEggless?: boolean;
   imageUrl?: string;
+  lowStockThreshold?: number;
   variants?: ProductVariant[];
   createdAt?: Timestamp | null;
   updatedAt?: Timestamp | null;
@@ -244,9 +250,31 @@ export interface OrderDoc {
   earningsBreakdown?: EarningsBreakdown;
   shopPayoutSettled?: boolean;
   riderPayoutSettled?: boolean;
+  acceptedAt?: string;
+  readyForPickup?: boolean;
+  readyForPickupAt?: string;
+  itemIssues?: OrderItemIssue[];
+  parentOrderId?: string;
+  batchIndex?: number;
+  batchTotal?: number;
+  deliveryInstruction?: string;
   timeline: OrderTimelineEvent[];
   createdAt?: Timestamp | null;
   updatedAt?: Timestamp | null;
+}
+
+export type ItemSubstitutionChoice = 'pending' | 'send_similar' | 'refund_item';
+
+export interface OrderItemIssue {
+  productId: string;
+  variantId?: string;
+  itemName: string;
+  unit?: string;
+  price: number;
+  quantity: number;
+  choice: ItemSubstitutionChoice;
+  markedAt: string;
+  resolvedAt?: string;
 }
 
 export interface RateCardDoc extends RateCardConfig {
@@ -645,5 +673,44 @@ export interface SystemErrorDoc {
   createdAt?: Timestamp | null;
   resolvedAt?: Timestamp | null;
   resolvedBy?: string;
+}
+
+// ------------------------------------------------------------------
+// Category-Locked Shared Master Catalog (/masterCatalog/{itemId})
+// Strictly reusable product template fields ONLY — NO price, mrp, stock,
+// shopId, ownerUid, or seller-specific data.
+// ------------------------------------------------------------------
+export interface MasterCatalogVariantTemplate {
+  quantity: number;
+  unit: string;
+  label: string;
+  color?: string;
+}
+
+export interface MasterCatalogItemDoc {
+  id: string;
+  name: string;
+  brand?: string;
+  netQuantity?: string;
+  category: string;
+  subCategory?: string;
+  shopCategory: MainShopCategory;
+  description?: string;
+  imageUrl?: string;
+  variants?: MasterCatalogVariantTemplate[];
+  searchKeywords: string[];
+  createdAt?: Timestamp | null;
+  updatedAt?: Timestamp | null;
+}
+
+// ------------------------------------------------------------------
+// Missed Searches & Area Demand Analytics (/missedSearches/{searchId})
+// ------------------------------------------------------------------
+export interface MissedSearchDoc {
+  id: string;
+  query: string;
+  area: string;
+  count: number;
+  lastSearchedAt?: Timestamp | null;
 }
 

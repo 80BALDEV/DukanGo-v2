@@ -88,6 +88,9 @@
         "reviewCount": { "type": "number" },
         "isOpen": { "type": "boolean" },
         "approvalStatus": { "type": "string", "enum": ["PENDING_KYC", "APPROVED", "PAUSED", "REJECTED"] },
+        "consecutiveMissedOrders": { "type": "number", "minimum": 0, "maximum": 100 },
+        "pausedUntil": { "type": "string", "maxLength": 40 },
+        "autoPausedReason": { "type": "string", "maxLength": 160 },
         "createdAt": { "type": "string" },
         "updatedAt": { "type": "string" }
       },
@@ -136,6 +139,7 @@
         "price": { "type": "number" },
         "unit": { "type": "string", "minLength": 1, "maxLength": 40 },
         "inStock": { "type": "boolean" },
+        "lowStockThreshold": { "type": "number", "minimum": 0, "maximum": 1000 },
         "createdAt": { "type": "string" },
         "updatedAt": { "type": "string" }
       },
@@ -226,6 +230,10 @@
         "totalAmount": { "type": "number" },
         "riderEarning": { "type": "number" },
         "distanceKm": { "type": "number" },
+        "parentOrderId": { "type": "string", "maxLength": 100 },
+        "batchIndex": { "type": "number", "minimum": 1, "maximum": 10 },
+        "batchTotal": { "type": "number", "minimum": 1, "maximum": 10 },
+        "deliveryInstruction": { "type": "string", "maxLength": 120 },
         "createdAt": { "type": "string" },
         "updatedAt": { "type": "string" }
       },
@@ -242,6 +250,52 @@
         "updatedAt": { "type": "string" }
       },
       "required": ["customerSeq", "shopSeq", "riderSeq", "updatedAt"]
+    },
+    "MasterCatalogItem": {
+      "title": "MasterCatalogItem",
+      "description": "Category-locked reusable product template shared among approved shops in the same shopCategory (no price, stock, or seller ID).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "brand": { "type": "string", "maxLength": 80 },
+        "netQuantity": { "type": "string", "maxLength": 60 },
+        "category": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "subCategory": { "type": "string", "maxLength": 80 },
+        "shopCategory": {
+          "type": "string",
+          "enum": [
+            "Kirana & Daily Needs",
+            "Vegetables & Fruits",
+            "Snacks & Drinks",
+            "Bakery & Sweets",
+            "Garments & Handloom",
+            "Medical & Pharmacy",
+            "Beauty & Personal Care",
+            "Household Essentials"
+          ]
+        },
+        "description": { "type": "string", "maxLength": 300 },
+        "imageUrl": { "type": "string", "maxLength": 90000 },
+        "variants": { "type": "array" },
+        "searchKeywords": { "type": "array" },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["id", "name", "category", "shopCategory", "searchKeywords", "createdAt", "updatedAt"]
+    },
+    "MissedSearch": {
+      "title": "MissedSearch",
+      "description": "Zero-result customer search queries aggregated per locality for Admin demand analytics.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "query": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "area": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "count": { "type": "number" },
+        "lastSearchedAt": { "type": "string" }
+      },
+      "required": ["id", "query", "area", "count", "lastSearchedAt"]
     }
   },
   "firestore": {
@@ -284,6 +338,14 @@
     "/orders/{orderId}": {
       "schema": { "$ref": "#/entities/Order" },
       "description": "Real-time prepaid order lifecycle shared across roles."
+    },
+    "/masterCatalog/{itemId}": {
+      "schema": { "$ref": "#/entities/MasterCatalogItem" },
+      "description": "Category-locked shared product templates strictly isolated by shopCategory."
+    },
+    "/missedSearches/{searchId}": {
+      "schema": { "$ref": "#/entities/MissedSearch" },
+      "description": "Aggregated zero-result customer search terms for Admin demand insights."
     }
   }
 }

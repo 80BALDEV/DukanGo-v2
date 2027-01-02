@@ -38,6 +38,7 @@ import { getCategoryLabel } from '../i18n/translations';
 import { LanguageSelector } from '../components/LanguageSelector';
 import {
   getCustomerProfile,
+  logMissedSearch,
   saveCustomerProfile,
   subscribeActiveCoupons,
   subscribeAllProducts,
@@ -62,6 +63,8 @@ import {
 } from '../types/firebase';
 import { DEFAULT_MASTER_RATE_CARD } from '../utils/distanceFee';
 import { calcDistanceKm, formatINR, sanitizeUrl, sendLocalNotification } from '../utils/format';
+import { isShopAutoPaused, isShopEffectivelyOpen } from '../utils/orderHelpers';
+import { rankAndGroupProducts, scoreCatalogItemMatch } from '../utils/catalogSearch';
 import {
   buildServiceCityKey,
   DEFAULT_CITY,
@@ -130,6 +133,7 @@ export const CustomerPortal: React.FC = () => {
   const autoGpsAttemptedRef = React.useRef(false);
   const prevOrderStatusRef = React.useRef<Record<string, string>>({});
   const ordersInitRef = React.useRef(false);
+  const loggedMissedQueriesRef = React.useRef<Set<string>>(new Set());
 
   // Live Firestore collections
   const [shops, setShops] = useState<ShopDoc[]>([]);
@@ -467,37 +471,35 @@ export const CustomerPortal: React.FC = () => {
 
   const approvedShopIds = useMemo(() => new Set(shops.map((s) => s.id)), [shops]);
 
+  const inStockApprovedProducts = useMemo(
+    () => products.filter((p) => p.inStock !== false && approvedShopIds.has(p.shopId)),
+    [products, approvedShopIds]
+  );
+
+  const searchResults = useMemo(
+    () => rankAndGroupProducts(debouncedSearchQuery, inStockApprovedProducts),
+    [debouncedSearchQuery, inStockApprovedProducts]
+  );
+
+  const matchingItems = searchResults.matches;
+  const relatedItems = searchResults.related;
+
   const filteredShops = useMemo(() => {
-    const q = debouncedSearchQuery.trim().toLowerCase();
+    const q = debouncedSearchQuery.trim();
+    const matchedShopIds = new Set(matchingItems.map((p) => p.shopId));
     return shopsWithDistance.filter((shop) => {
       const catOk = selectedCategory === 'All' || shop.category === selectedCategory;
       if (!catOk) return false;
       if (!q) return true;
-      const matchesShop =
-        shop.name.toLowerCase().includes(q) ||
-        shop.category.toLowerCase().includes(q) ||
-        shop.address.toLowerCase().includes(q);
-      const matchesItem = products.some(
-        (p) => p.shopId === shop.id && p.name.toLowerCase().includes(q)
-      );
-      return matchesShop || matchesItem;
+      const shopScore = scoreCatalogItemMatch(q, {
+        name: shop.name,
+        category: shop.category,
+        shopCategory: shop.shopCategory,
+        description: shop.address,
+      });
+      return shopScore.score > 0 || matchedShopIds.has(shop.id);
     });
-  }, [shopsWithDistance, products, selectedCategory, debouncedSearchQuery]);
-
-  const matchingItems = useMemo(() => {
-    const q = debouncedSearchQuery.trim().toLowerCase();
-    if (!q) return [];
-    return products.filter(
-      (p) =>
-        p.inStock !== false &&
-        approvedShopIds.has(p.shopId) &&
-        (p.name.toLowerCase().includes(q) ||
-          (p.description || '').toLowerCase().includes(q) ||
-          (p.subCategory || '').toLowerCase().includes(q) ||
-          (p.childCategory || '').toLowerCase().includes(q) ||
-          (p.shopCategory || '').toLowerCase().includes(q))
-    );
-  }, [products, approvedShopIds, debouncedSearchQuery]);
+  }, [shopsWithDistance, matchingItems, selectedCategory, debouncedSearchQuery]);
 
   const selectedShop = useMemo(
     () => shopsWithDistance.find((s) => s.id === selectedShopId),
@@ -573,6 +575,99 @@ export const CustomerPortal: React.FC = () => {
   );
   const activeOrdersCount = activeOrders.length;
   const latestLiveOrder = activeOrders[0];
+  const lastCompletedOrder = useMemo(
+    () => orders.find((o) => o.status === 'DELIVERED') || null,
+    [orders]
+  );
+
+  // Background logger for zero-result search queries (deduplicated per session)
+  useEffect(() => {
+    const q = debouncedSearchQuery.trim();
+    if (shopsLoading || q.length < 3 || products.length === 0) return;
+    if (matchingItems.length > 0 || filteredShops.length > 0) return;
+    const area = customerRegion.city || 'Rewari';
+    const dedupeKey = `${area.toLowerCase()}|${q.toLowerCase()}`;
+    if (loggedMissedQueriesRef.current.has(dedupeKey)) return;
+    loggedMissedQueriesRef.current.add(dedupeKey);
+    void logMissedSearch(q, area);
+  }, [debouncedSearchQuery, shopsLoading, products.length, matchingItems.length, filteredShops.length, customerRegion.city]);
+
+  const handleReorder = (pastOrder: OrderDoc) => {
+    if (serviceUnavailableReason) {
+      notify(serviceUnavailableReason, 'info');
+      return;
+    }
+    const targetShop = shops.find((s) => s.id === pastOrder.shopId);
+    if (!targetShop) {
+      notify(`${pastOrder.shopName} is currently unavailable on DukanGo.`, 'info');
+      return;
+    }
+    if (!isShopEffectivelyOpen(targetShop)) {
+      notify(
+        isShopAutoPaused(targetShop)
+          ? `${targetShop.name} is temporarily offline. Please try another nearby shop.`
+          : `${targetShop.name} is currently closed. Please try again when it opens.`,
+        'info'
+      );
+      return;
+    }
+
+    const nextCart: CartItem[] = [];
+    const outOfStockNames: string[] = [];
+
+    for (const pastItem of pastOrder.items) {
+      const liveProd = products.find(
+        (p) => p.id === pastItem.productId && p.shopId === pastOrder.shopId
+      );
+      if (!liveProd || liveProd.inStock === false) {
+        outOfStockNames.push(pastItem.name);
+        continue;
+      }
+      const variants = getProductVariants(liveProd);
+      const matchedVariant =
+        (pastItem.variantId && variants.find((v) => v.id === pastItem.variantId)) ||
+        variants.find((v) => v.inStock && v.stock > 0) ||
+        variants[0];
+      if (!matchedVariant || !matchedVariant.inStock || matchedVariant.stock <= 0) {
+        outOfStockNames.push(pastItem.name);
+        continue;
+      }
+      const qty = Math.min(pastItem.quantity, Math.max(1, matchedVariant.stock));
+      nextCart.push({
+        productId: liveProd.id,
+        variantId: matchedVariant.id,
+        variantLabel: matchedVariant.label,
+        shopId: liveProd.shopId,
+        name: liveProd.name,
+        unit: matchedVariant.label || liveProd.unit,
+        price: matchedVariant.price,
+        mrp: matchedVariant.mrp > matchedVariant.price ? matchedVariant.mrp : undefined,
+        quantity: qty,
+      });
+    }
+
+    if (nextCart.length === 0) {
+      notify(
+        `Items from ${pastOrder.orderNumber} are currently out of stock.`,
+        'info'
+      );
+      return;
+    }
+
+    setCart(nextCart);
+    setTab('cart');
+    if (outOfStockNames.length > 0) {
+      notify(
+        `Added ${nextCart.length} item(s) at current prices. Out of stock: ${outOfStockNames.slice(0, 2).join(', ')}${outOfStockNames.length > 2 ? ` +${outOfStockNames.length - 2}` : ''}.`,
+        'info'
+      );
+    } else {
+      notify(
+        `Added ${nextCart.length} item(s) from ${pastOrder.orderNumber} to cart at current prices!`,
+        'success'
+      );
+    }
+  };
 
   const activeOrder = orders.find((o) => o.id === activeOrderId) || orders[0];
 
@@ -583,15 +678,17 @@ export const CustomerPortal: React.FC = () => {
       return;
     }
     const targetShop = shops.find((s) => s.id === product.shopId);
-    if (targetShop && !targetShop.isOpen) {
-      notify(`${targetShop.name} is currently closed. Please try another open shop.`, 'info');
-      return;
-    }
-    if (cart.length > 0 && cart[0].shopId !== product.shopId && !replace) {
-      setConflictAdd({ product, variant });
+    if (targetShop && !isShopEffectivelyOpen(targetShop)) {
+      notify(
+        isShopAutoPaused(targetShop)
+          ? `${targetShop.name} is temporarily offline. Please try another nearby shop.`
+          : `${targetShop.name} is currently closed. Please try another open shop.`,
+        'info'
+      );
       return;
     }
     const targetKey = buildCartItemKey(product.id, variant.id);
+    const hasOtherShop = cart.some((i) => i.shopId !== product.shopId);
     setCart((prev) => {
       const base = replace ? [] : prev;
       const existing = base.find((i) => buildCartItemKey(i.productId, i.variantId) === targetKey);
@@ -617,7 +714,15 @@ export const CustomerPortal: React.FC = () => {
         },
       ];
     });
-    notify(`Added ${product.name} (${variant.label})`, 'success');
+    const uniqueShopCount = new Set(
+      (replace ? [product.shopId] : [...cart.map((c) => c.shopId), product.shopId])
+    ).size;
+    notify(
+      hasOtherShop && !replace
+        ? `Added ${product.name} — ${uniqueShopCount} shops in cart (separate delivery fees apply)`
+        : `Added ${product.name} (${variant.label})`,
+      hasOtherShop && !replace ? 'info' : 'success'
+    );
   };
 
   const handleUpdateQty = (cartKey: string, delta: number) => {
@@ -643,7 +748,7 @@ export const CustomerPortal: React.FC = () => {
     const qty =
       cart.find((c) => buildCartItemKey(c.productId, c.variantId) === cartKey)?.quantity ?? 0;
     const shop = shops.find((s) => s.id === product.shopId);
-    const isShopClosed = shop ? !shop.isOpen : false;
+    const isShopClosed = shop ? !isShopEffectivelyOpen(shop) : false;
     const offersBlocked = Boolean(product.offerDisabledByAdmin || shop?.offersDisabledByAdmin);
     const isAvailable = Boolean(activeVariant?.inStock && (activeVariant?.stock ?? 0) > 0);
     const hasDiscount =
@@ -1182,6 +1287,46 @@ export const CustomerPortal: React.FC = () => {
               </button>
             )}
 
+            {/* 1-Tap Reorder Last Completed Order on Home Screen */}
+            {lastCompletedOrder && !debouncedSearchQuery.trim() && (() => {
+              const unavailableCount = lastCompletedOrder.items.filter((it) => {
+                const liveProd = products.find(
+                  (p) => p.id === it.productId && p.shopId === lastCompletedOrder.shopId
+                );
+                if (!liveProd || liveProd.inStock === false) return true;
+                const vars = getProductVariants(liveProd);
+                const mv =
+                  (it.variantId && vars.find((v) => v.id === it.variantId)) ||
+                  vars.find((v) => v.inStock && v.stock > 0);
+                return !mv || !mv.inStock || mv.stock <= 0;
+              }).length;
+              return (
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-neutral-200 bg-white px-4 py-3 shadow-sm dark:border-white/10 dark:bg-[#161b19]">
+                  <div className="min-w-0 flex-1">
+                    <p className="text-[11px] font-bold uppercase tracking-wider text-orange-600 dark:text-orange-400">
+                      Order Again · {lastCompletedOrder.shopName}
+                    </p>
+                    <p className="truncate text-xs text-neutral-600 dark:text-zinc-400">
+                      {lastCompletedOrder.items.slice(0, 2).map((i) => `${i.quantity}× ${i.name}`).join(', ')}
+                      {lastCompletedOrder.items.length > 2 ? ` +${lastCompletedOrder.items.length - 2} more` : ''}
+                      {unavailableCount > 0 && (
+                        <span className="ml-1.5 rounded-md bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-800 dark:bg-amber-950/60 dark:text-amber-300">
+                          {unavailableCount} out of stock
+                        </span>
+                      )}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleReorder(lastCompletedOrder)}
+                    className="min-h-[38px] shrink-0 rounded-xl bg-neutral-950 px-4 text-xs font-bold text-white transition hover:bg-neutral-800 active:scale-[0.97] dark:bg-orange-600 dark:hover:bg-orange-500 cursor-pointer"
+                  >
+                    Reorder
+                  </button>
+                </div>
+              );
+            })()}
+
             <div className="flex flex-col gap-3.5 sm:flex-row sm:items-end sm:justify-between">
               <div>
                 <p className="flex items-center gap-1.5 text-xs font-semibold text-orange-700 dark:text-orange-400">
@@ -1229,17 +1374,33 @@ export const CustomerPortal: React.FC = () => {
             </div>
 
             {/* Matching Search Items (tapping opens item's Shop Store Page highlighted at top) */}
-            {debouncedSearchQuery.trim() && matchingItems.length > 0 && (
-              <section className="dg-fade-up rounded-3xl border border-neutral-200 bg-white p-5 shadow-sm dark:border-white/10 dark:bg-[#161b19]">
-                <h2 className="text-base font-bold text-neutral-950 dark:text-white">
-                  Matching Items ({matchingItems.length})
-                </h2>
-                <p className="mt-0.5 text-xs text-neutral-500 dark:text-zinc-400">
-                  Tap any item to open its shop store page.
-                </p>
-                <div className="mt-2">
-                  {matchingItems.slice(0, 6).map((item) => renderProductRow(item, true))}
-                </div>
+            {debouncedSearchQuery.trim() && (matchingItems.length > 0 || relatedItems.length > 0) && (
+              <section className="dg-fade-up rounded-3xl border border-neutral-200 bg-white p-5 shadow-sm dark:border-white/10 dark:bg-[#161b19] space-y-4">
+                {matchingItems.length > 0 && (
+                  <div>
+                    <h2 className="text-base font-bold text-neutral-950 dark:text-white">
+                      Matching Items ({matchingItems.length})
+                    </h2>
+                    <p className="mt-0.5 text-xs text-neutral-500 dark:text-zinc-400">
+                      {searchResults.fuzzyUsed && searchResults.exactBrandCount === 0
+                        ? `Showing closest matches for "${debouncedSearchQuery.trim()}". Tap any item to open its shop.`
+                        : 'Tap any item to open its shop store page.'}
+                    </p>
+                    <div className="mt-2">
+                      {matchingItems.slice(0, 6).map((item) => renderProductRow(item, true))}
+                    </div>
+                  </div>
+                )}
+                {relatedItems.length > 0 && (
+                  <div className="border-t border-neutral-100 pt-3 dark:border-white/10">
+                    <h3 className="text-xs font-bold uppercase tracking-wider text-neutral-500 dark:text-zinc-400">
+                      Related from same brand &amp; category
+                    </h3>
+                    <div className="mt-1">
+                      {relatedItems.slice(0, 4).map((item) => renderProductRow(item, true))}
+                    </div>
+                  </div>
+                )}
               </section>
             )}
 
@@ -1366,12 +1527,18 @@ export const CustomerPortal: React.FC = () => {
                           <div className="absolute top-3 left-3 flex flex-wrap items-center gap-1.5">
                             <span
                               className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11px] font-bold shadow-md backdrop-blur-md ${
-                                shop.isOpen
+                                isShopEffectivelyOpen(shop)
                                   ? 'bg-emerald-700/90 text-white'
-                                  : 'bg-neutral-950/80 text-white'
+                                  : isShopAutoPaused(shop)
+                                    ? 'bg-amber-600/95 text-white'
+                                    : 'bg-neutral-950/80 text-white'
                               }`}
                             >
-                              {shop.isOpen ? 'Open' : 'Closed'}
+                              {isShopEffectivelyOpen(shop)
+                                ? 'Open'
+                                : isShopAutoPaused(shop)
+                                  ? 'Temp Offline'
+                                  : 'Closed'}
                             </span>
                             {promoted && (
                               <span className="inline-flex items-center gap-1 rounded-lg bg-amber-500/95 px-2 py-1 text-[10px] font-extrabold text-white shadow-md">
@@ -1527,10 +1694,25 @@ export const CustomerPortal: React.FC = () => {
               <div className="space-y-5">
                 {matchingItems.length > 0 && (
                   <section className="rounded-3xl border border-neutral-200 bg-white px-5 py-3 dark:border-white/10 dark:bg-[#161b19]">
-                    <h2 className="border-b border-neutral-100 py-3 text-base font-bold text-neutral-950 dark:border-white/10 dark:text-white">
-                      Items ({matchingItems.length})
-                    </h2>
+                    <div className="border-b border-neutral-100 py-3 dark:border-white/10">
+                      <h2 className="text-base font-bold text-neutral-950 dark:text-white">
+                        Items ({matchingItems.length})
+                      </h2>
+                      {searchResults.fuzzyUsed && searchResults.exactBrandCount === 0 && (
+                        <p className="mt-0.5 text-xs text-neutral-500 dark:text-zinc-400">
+                          Showing closest spelling matches for &quot;{debouncedSearchQuery.trim()}&quot;.
+                        </p>
+                      )}
+                    </div>
                     {matchingItems.map((item) => renderProductRow(item, true))}
+                  </section>
+                )}
+                {relatedItems.length > 0 && (
+                  <section className="rounded-3xl border border-neutral-200 bg-white px-5 py-3 dark:border-white/10 dark:bg-[#161b19]">
+                    <h2 className="border-b border-neutral-100 py-3 text-sm font-bold text-neutral-700 dark:border-white/10 dark:text-zinc-200">
+                      Related from same brand &amp; category ({relatedItems.length})
+                    </h2>
+                    {relatedItems.map((item) => renderProductRow(item, true))}
                   </section>
                 )}
                 {filteredShops.length > 0 && (
@@ -1565,12 +1747,18 @@ export const CustomerPortal: React.FC = () => {
                             </p>
                             <p
                               className={`mt-0.5 inline-flex items-center gap-1 text-[11px] font-bold ${
-                                shop.isOpen
+                                isShopEffectivelyOpen(shop)
                                   ? 'text-emerald-700 dark:text-emerald-400'
-                                  : 'text-neutral-500 dark:text-zinc-500'
+                                  : isShopAutoPaused(shop)
+                                    ? 'text-amber-600 dark:text-amber-400'
+                                    : 'text-neutral-500 dark:text-zinc-500'
                               }`}
                             >
-                              {shop.isOpen ? 'Open' : 'Closed'}
+                              {isShopEffectivelyOpen(shop)
+                                ? 'Open'
+                                : isShopAutoPaused(shop)
+                                  ? 'Temporarily Offline'
+                                  : 'Closed'}
                             </p>
                           </div>
                         </button>
@@ -1593,6 +1781,7 @@ export const CustomerPortal: React.FC = () => {
           <CustomerCheckout
             cart={cart}
             cartShop={cartShop}
+            shops={shops}
             profile={profile}
             rateCard={rateCard}
             activeCoupons={activeCoupons}
@@ -1616,9 +1805,11 @@ export const CustomerPortal: React.FC = () => {
               rateCard={rateCard}
               allOrders={orders}
               shops={shops}
+              products={products}
               profile={profile}
               supportTickets={supportTickets}
               onSelectOrder={(id) => setActiveOrderId(id)}
+              onReorder={handleReorder}
             />
           ) : ordersLoading && orders.length === 0 ? (
             <OrderCardSkeletonList count={2} />

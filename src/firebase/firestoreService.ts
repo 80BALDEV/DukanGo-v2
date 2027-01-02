@@ -3,6 +3,7 @@ import {
   deleteDoc,
   doc,
   getDoc,
+  getDocs,
   limit,
   onSnapshot,
   query,
@@ -52,6 +53,10 @@ import {
   DEFAULT_REFUND_PENDING_MESSAGE,
   FinanceLedgerDoc,
   ManualPayoutMode,
+  MasterCatalogItemDoc,
+  MasterCatalogVariantTemplate,
+  MissedSearchDoc,
+  OrderItemIssue,
   ProfitGuardConfigDoc,
   RateAuditLogDoc,
   RefundInternalLogDoc,
@@ -67,6 +72,10 @@ import {
   WeeklyPayoutDoc,
   WeeklyPayoutStatus,
 } from '../types/firebase';
+import {
+  buildMasterCatalogDocId,
+  buildSearchKeywords,
+} from '../utils/catalogSearch';
 import {
   calculatePickupBonus,
   DEFAULT_MASTER_RATE_CARD,
@@ -658,10 +667,58 @@ export async function updateShopOpenToggle(shopId: string, isOpen: boolean): Pro
   try {
     await updateDoc(doc(db, 'shops', shopId), {
       isOpen,
+      ...(isOpen
+        ? {
+            pausedUntil: null,
+            consecutiveMissedOrders: 0,
+            autoPausedReason: '',
+          }
+        : {}),
       updatedAt: serverTimestamp(),
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function recordShopMissedOrder(
+  shop: Pick<ShopDoc, 'id' | 'consecutiveMissedOrders'>,
+  reason = 'Missed incoming orders without accepting'
+): Promise<{ missedCount: number; autoPaused: boolean; pausedUntil: string | null }> {
+  const path = `shops/${shop.id}`;
+  const current = Math.max(0, Math.min(99, Math.round(shop.consecutiveMissedOrders || 0)));
+  const nextCount = current + 1;
+  const shouldPause = nextCount >= 3;
+  const pausedUntil = shouldPause ? new Date(Date.now() + 30 * 60_000).toISOString() : null;
+  try {
+    await updateDoc(doc(db, 'shops', shop.id), {
+      consecutiveMissedOrders: nextCount,
+      ...(shouldPause
+        ? {
+            isOpen: false,
+            pausedUntil,
+            autoPausedReason: clampStr(reason, 160),
+          }
+        : {}),
+      updatedAt: serverTimestamp(),
+    });
+    return { missedCount: nextCount, autoPaused: shouldPause, pausedUntil };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function resetShopMissedOrders(shopId: string): Promise<void> {
+  const path = `shops/${shopId}`;
+  try {
+    await updateDoc(doc(db, 'shops', shopId), {
+      consecutiveMissedOrders: 0,
+      pausedUntil: null,
+      autoPausedReason: '',
+      updatedAt: serverTimestamp(),
+    });
+  } catch {
+    // Non-fatal reset
   }
 }
 
@@ -833,6 +890,8 @@ export async function addProduct(input: {
   shopId: string;
   ownerUid: string;
   name: string;
+  brand?: string;
+  netQuantity?: string;
   description?: string;
   unit: string;
   price: number;
@@ -846,6 +905,7 @@ export async function addProduct(input: {
   isEggless?: boolean;
   veg?: boolean;
   imageUrl?: string;
+  lowStockThreshold?: number;
   variants?: ProductVariant[];
 }): Promise<void> {
   const id = generateDocId('prod');
@@ -868,6 +928,12 @@ export async function addProduct(input: {
     ? cleanVariants.some((v) => v.inStock)
     : Boolean(input.inStock);
   const safeImage = input.imageUrl ? sanitizeUrl(input.imageUrl, '', 90000) : '';
+  const cleanBrand = input.brand ? clampStr(input.brand, 80) : '';
+  const cleanNetQty = input.netQuantity ? clampStr(input.netQuantity, 60) : '';
+  const cleanLowStock =
+    typeof input.lowStockThreshold === 'number' && Number.isFinite(input.lowStockThreshold)
+      ? Math.max(0, Math.min(1000, Math.round(input.lowStockThreshold)))
+      : 5;
 
   try {
     await setDoc(doc(db, 'products', id), {
@@ -875,11 +941,14 @@ export async function addProduct(input: {
       shopId: input.shopId,
       ownerUid: input.ownerUid,
       name: clampStr(input.name, 120),
+      ...(cleanBrand ? { brand: cleanBrand } : {}),
+      ...(cleanNetQty ? { netQuantity: cleanNetQty } : {}),
       description: clampStr(input.description, 300),
       unit: cleanUnit,
       price: cleanPrice,
       ...(cleanMrp > 0 ? { mrp: cleanMrp } : {}),
       inStock: cleanInStock,
+      lowStockThreshold: cleanLowStock,
       ...(input.shopCategory ? { shopCategory: input.shopCategory } : {}),
       ...(input.subCategory ? { subCategory: clampStr(input.subCategory, 80) } : {}),
       ...(input.childCategory ? { childCategory: clampStr(input.childCategory, 80) } : {}),
@@ -901,6 +970,8 @@ export async function updateProductFull(
   productId: string,
   input: {
     name: string;
+    brand?: string;
+    netQuantity?: string;
     description?: string;
     unit: string;
     price: number;
@@ -914,6 +985,7 @@ export async function updateProductFull(
     isEggless?: boolean;
     veg?: boolean;
     imageUrl?: string;
+    lowStockThreshold?: number;
     variants?: ProductVariant[];
   }
 ): Promise<void> {
@@ -947,6 +1019,8 @@ export async function updateProductFull(
     variants: cleanVariants,
     updatedAt: serverTimestamp(),
   };
+  if (typeof input.brand === 'string') patch.brand = clampStr(input.brand, 80);
+  if (typeof input.netQuantity === 'string') patch.netQuantity = clampStr(input.netQuantity, 60);
   if (input.shopCategory) patch.shopCategory = input.shopCategory;
   if (typeof input.subCategory === 'string') patch.subCategory = clampStr(input.subCategory, 80);
   if (typeof input.childCategory === 'string') patch.childCategory = clampStr(input.childCategory, 80);
@@ -954,6 +1028,9 @@ export async function updateProductFull(
   if (typeof input.requiresRx === 'boolean') patch.requiresRx = input.requiresRx;
   if (typeof input.isEggless === 'boolean') patch.isEggless = input.isEggless;
   if (typeof input.veg === 'boolean') patch.veg = input.veg;
+  if (typeof input.lowStockThreshold === 'number' && Number.isFinite(input.lowStockThreshold)) {
+    patch.lowStockThreshold = Math.max(0, Math.min(1000, Math.round(input.lowStockThreshold)));
+  }
   if (safeImage) patch.imageUrl = safeImage;
 
   try {
@@ -1496,6 +1573,10 @@ export async function createPrepaidOrder(input: {
   razorpay_verified?: boolean;
   rateCard: RateCardConfig;
   idempotencyKey?: string;
+  parentOrderId?: string;
+  batchIndex?: number;
+  batchTotal?: number;
+  deliveryInstruction?: string;
 }): Promise<OrderDoc> {
   const sanitizedKey = (input.idempotencyKey || '')
     .trim()
@@ -1638,6 +1719,18 @@ export async function createPrepaidOrder(input: {
     riderLng: safeLng(input.shop.lng),
     routeProgress: 0,
     isLiveTrackingActive: false,
+    ...(input.parentOrderId
+      ? { parentOrderId: clampStr(input.parentOrderId.trim(), 100) }
+      : {}),
+    ...(typeof input.batchIndex === 'number' && input.batchIndex >= 1
+      ? { batchIndex: Math.min(10, Math.round(input.batchIndex)) }
+      : {}),
+    ...(typeof input.batchTotal === 'number' && input.batchTotal >= 1
+      ? { batchTotal: Math.min(10, Math.round(input.batchTotal)) }
+      : {}),
+    ...(input.deliveryInstruction && input.deliveryInstruction.trim()
+      ? { deliveryInstruction: clampStr(input.deliveryInstruction.trim(), 120) }
+      : {}),
     earningsBreakdown: initialBreakdown,
     timeline: initialTimeline,
     createdAt: serverTimestamp(),
@@ -1671,6 +1764,213 @@ export async function createPrepaidOrder(input: {
     handleFirestoreError(error, OperationType.CREATE, path);
   } finally {
     if (sanitizedKey) inFlightOrderKeys.delete(sanitizedKey);
+  }
+}
+
+export async function createMultiShopPrepaidOrders(input: {
+  groups: {
+    shop: ShopDoc;
+    items: OrderItem[];
+    shopDiscount?: number;
+    couponCode?: string;
+    couponDiscount?: number;
+  }[];
+  customerUid: string;
+  customerName: string;
+  customerPhone: string;
+  deliveryAddress: string;
+  customerStreetNumber?: string;
+  customerLandmark?: string;
+  customerPincode?: string;
+  customerLat: number;
+  customerLng: number;
+  deliveryInstruction?: string;
+  paymentMode: PaymentMode;
+  razorpay_payment_id?: string;
+  razorpay_order_id?: string;
+  razorpay_verified?: boolean;
+  rateCard: RateCardConfig;
+  idempotencyKey?: string;
+}): Promise<{ parentOrderId: string; orders: OrderDoc[] }> {
+  if (input.groups.length === 0) {
+    throw new Error('Cart is empty.');
+  }
+  const cleanKey = (input.idempotencyKey || '')
+    .trim()
+    .replace(/[^a-zA-Z0-9_-]/g, '')
+    .slice(0, 64);
+  const parentOrderId =
+    input.groups.length > 1
+      ? cleanKey
+        ? `batch_${cleanKey}`
+        : generateDocId('batch')
+      : '';
+
+  if (cleanKey && inFlightOrderKeys.has(cleanKey)) {
+    throw new Error('Your order is already being processed. Please wait a moment.');
+  }
+
+  const custLat = safeLat(input.customerLat);
+  const custLng = safeLng(input.customerLng);
+  const nowIso = new Date().toISOString();
+  const isCod = input.paymentMode === 'COD';
+  const cleanRzpPaymentId = clampStr((input.razorpay_payment_id || '').trim(), 80);
+  const cleanRzpOrderId = clampStr((input.razorpay_order_id || '').trim(), 80);
+  const cleanInstruction = clampStr((input.deliveryInstruction || '').trim(), 120);
+
+  const batchTotal = input.groups.length;
+  const builtOrders: OrderDoc[] = [];
+  const batch = writeBatch(db);
+
+  input.groups.forEach((grp, idx) => {
+    const cleanItems = grp.items.slice(0, 30).map((it) => ({
+      productId: clampStr(it.productId, 128),
+      ...(it.variantId ? { variantId: clampStr(it.variantId, 80) } : {}),
+      name: clampStr(it.name, 120),
+      unit: clampStr(it.unit, 40),
+      price: safePositiveNumber(it.price, 1, 500000),
+      quantity: Math.max(1, Math.min(99, Math.round(it.quantity))),
+    }));
+    const subtotal = cleanItems.reduce((sum, item) => sum + item.price * item.quantity, 0);
+    if (isCod && !isCodAllowedForSubtotal(subtotal)) {
+      throw new Error(
+        `Cash on Delivery is disabled for orders of ₹1,500 or above (${grp.shop.name}).`
+      );
+    }
+    const distanceKm = calcDistanceKm(
+      { lat: grp.shop.lat, lng: grp.shop.lng },
+      { lat: custLat, lng: custLng }
+    );
+    const split = calculateOrderSplit({
+      itemSubtotal: subtotal,
+      shopDiscount: grp.shopDiscount ?? 0,
+      category: grp.shop.category,
+      dropDistanceKm: distanceKm,
+      pickupDistanceKm: 0,
+      rateCard: input.rateCard,
+    });
+    if (split.minOrderBlocked) {
+      throw new Error(
+        `Minimum order value of ₹${split.minOrderRequired} is required for ${grp.shop.name} (${distanceKm} km away).`
+      );
+    }
+    const subKey = cleanKey ? `${cleanKey}_${idx + 1}` : '';
+    const id = subKey ? `ord_${subKey}` : generateDocId('ord');
+    const orderNumber = `DG-${Math.floor(1000 + Math.random() * 9000)}`;
+    const cleanCouponCode = clampStr(
+      (grp.couponCode || '').toUpperCase().replace(/[^A-Z0-9_-]/g, ''),
+      32
+    );
+    const cleanCouponDiscount = Math.max(
+      0,
+      Math.min(split.itemSubtotal, Math.round(Number(grp.couponDiscount) || 0))
+    );
+    const finalCustomerTotal = Math.max(1, split.customerTotal - cleanCouponDiscount);
+    const initialBreakdown = calculateTripEarnings(
+      distanceKm,
+      0,
+      14,
+      input.rateCard,
+      0,
+      split.rainSurge
+    );
+    const initialTimeline: OrderTimelineEvent[] = [
+      {
+        status: 'PLACED',
+        timestamp: nowIso,
+        note: `${
+          batchTotal > 1 ? `Multi-shop order (${idx + 1}/${batchTotal}) · ` : ''
+        }${
+          isCod
+            ? 'Placed via Cash on Delivery (COD)'
+            : cleanRzpPaymentId
+              ? `Placed & paid via Razorpay (${cleanRzpPaymentId})`
+              : `Placed & paid via ${input.paymentMode} (Prepaid)`
+        }`,
+      },
+    ];
+
+    const payload = {
+      id,
+      ...(subKey ? { idempotencyKey: subKey } : {}),
+      ...(parentOrderId ? { parentOrderId, batchIndex: idx + 1, batchTotal } : {}),
+      ...(cleanInstruction ? { deliveryInstruction: cleanInstruction } : {}),
+      orderNumber,
+      shopId: grp.shop.id,
+      shopOwnerUid: grp.shop.ownerUid,
+      shopName: clampStr(grp.shop.name, 140),
+      shopCategory: grp.shop.category,
+      shopAddress: clampStr(grp.shop.address, 260),
+      shopLat: safeLat(grp.shop.lat),
+      shopLng: safeLng(grp.shop.lng),
+      customerId: input.customerUid,
+      customerName: clampStr(input.customerName, 100),
+      customerPhone: clampStr(input.customerPhone, 24),
+      deliveryAddress: clampStr(input.deliveryAddress, 300),
+      ...(input.customerStreetNumber
+        ? { customerStreetNumber: clampStr(input.customerStreetNumber, 120) }
+        : {}),
+      ...(input.customerLandmark
+        ? { customerLandmark: clampStr(input.customerLandmark, 160) }
+        : {}),
+      ...(input.customerPincode
+        ? { customerPincode: normalizePincode(input.customerPincode) }
+        : {}),
+      customerLat: custLat,
+      customerLng: custLng,
+      items: cleanItems,
+      subtotal: split.itemSubtotal,
+      shopDiscount: split.shopDiscount,
+      platformCommission: split.platformCommission,
+      commissionRatePct: split.commissionRatePct,
+      commissionCap: split.commissionCap,
+      shopPayableAmount: split.shopPayableAmount,
+      deliveryFee: split.customerDeliveryFee,
+      riderBaseDeliveryPay: split.riderBaseDeliveryPay,
+      pickupBonus: 0,
+      rainSurge: split.rainSurge,
+      platformFee: split.platformFee,
+      handlingFee: split.handlingFee,
+      ...(cleanCouponCode && cleanCouponDiscount > 0
+        ? { couponCode: cleanCouponCode, couponDiscount: cleanCouponDiscount }
+        : {}),
+      totalAmount: finalCustomerTotal,
+      riderEarning: split.riderEarningAmount,
+      riderEarningAmount: split.riderEarningAmount,
+      distanceKm,
+      pickupDistanceKm: 0,
+      paymentMode: input.paymentMode,
+      paymentStatus: (isCod ? 'COD_PENDING' : 'PAID') as 'PAID' | 'COD_PENDING',
+      ...(cleanRzpPaymentId ? { razorpay_payment_id: cleanRzpPaymentId } : {}),
+      ...(cleanRzpOrderId ? { razorpay_order_id: cleanRzpOrderId } : {}),
+      ...(cleanRzpPaymentId ? { razorpay_verified: false } : {}),
+      status: 'PLACED' as const,
+      pickupOtp: generateOtp4(),
+      deliveryOtp: generateOtp4(),
+      pickupVerified: false,
+      deliveryVerified: false,
+      riderLat: safeLat(grp.shop.lat),
+      riderLng: safeLng(grp.shop.lng),
+      routeProgress: 0,
+      isLiveTrackingActive: false,
+      earningsBreakdown: initialBreakdown,
+      timeline: initialTimeline,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+
+    batch.set(doc(db, 'orders', id), payload);
+    builtOrders.push({ ...payload, createdAt: null, updatedAt: null });
+  });
+
+  if (cleanKey) inFlightOrderKeys.add(cleanKey);
+  try {
+    await batch.commit();
+    return { parentOrderId: parentOrderId || builtOrders[0].id, orders: builtOrders };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `orders/${parentOrderId || 'batch'}`);
+  } finally {
+    if (cleanKey) inFlightOrderKeys.delete(cleanKey);
   }
 }
 
@@ -1723,6 +2023,7 @@ export async function acceptOrderWithPrepTime(
   const updateData: Record<string, unknown> = {
     status: 'ACCEPTED',
     prepTimeMinutes: Math.max(5, Math.min(180, Math.round(prepTimeMinutes))),
+    acceptedAt: new Date().toISOString(),
     timeline: nextTimeline,
     updatedAt: serverTimestamp(),
   };
@@ -1860,6 +2161,29 @@ export async function assignRiderToOrder(
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
+}
+
+export async function assignRiderToOrderBatch(
+  orders: OrderDoc[],
+  rider: RiderDoc,
+  riderPhone: string,
+  rateCard: RateCardConfig = RIDER_PAY_CONFIG,
+  serviceCities: ServiceCityDoc[] = []
+): Promise<{ assigned: OrderDoc[]; failed: { order: OrderDoc; reason: string }[] }> {
+  const assigned: OrderDoc[] = [];
+  const failed: { order: OrderDoc; reason: string }[] = [];
+  for (const order of orders) {
+    try {
+      await assignRiderToOrder(order, rider, riderPhone, rateCard, serviceCities);
+      assigned.push(order);
+    } catch (err) {
+      failed.push({
+        order,
+        reason: err instanceof Error ? err.message : 'Could not assign order.',
+      });
+    }
+  }
+  return { assigned, failed };
 }
 
 export async function verifyPickupOtp(order: OrderDoc, otp: string): Promise<{ ok: boolean; error?: string }> {
@@ -4164,6 +4488,318 @@ export async function deleteSystemErrorAdmin(errorId: string): Promise<void> {
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, `system_errors/${errorId}`);
   }
+}
+
+// ------------------------------------------------------------------
+// Category-Locked Shared Master Catalog (/masterCatalog/{itemId})
+// ------------------------------------------------------------------
+function sanitizeCatalogVariantTemplates(
+  variants?: ProductVariant[]
+): MasterCatalogVariantTemplate[] {
+  if (!Array.isArray(variants) || variants.length === 0) return [];
+  return variants.slice(0, 15).map((v) => {
+    const qty = Number(v.quantity);
+    const cleanQty = Number.isFinite(qty) && qty > 0 ? Math.min(100000, qty) : 1;
+    const cleanUnit = clampStr(v.unit, 24) || 'piece';
+    const cleanLabel = clampStr(v.label, 40) || `${cleanQty} ${cleanUnit}`;
+    const tpl: MasterCatalogVariantTemplate = {
+      quantity: Number(cleanQty.toFixed(2)),
+      unit: cleanUnit,
+      label: cleanLabel,
+    };
+    if (v.color && v.color.trim()) {
+      tpl.color = clampStr(v.color, 32);
+    }
+    return tpl;
+  });
+}
+
+/**
+ * Fetches master catalog templates STRICTLY locked to the approved shopkeeper's shopCategory.
+ * Enforced both by this where() clause and by firestore.rules.
+ */
+export async function fetchMasterCatalogByCategory(
+  shopCategory: MainShopCategory
+): Promise<MasterCatalogItemDoc[]> {
+  try {
+    const q = query(
+      collection(db, 'masterCatalog'),
+      where('shopCategory', '==', shopCategory),
+      limit(300)
+    );
+    const snap = await getDocs(q);
+    return snap.docs
+      .map((d) => ({ id: d.id, ...(d.data() as Omit<MasterCatalogItemDoc, 'id'>) }))
+      .filter((item) => item.shopCategory === shopCategory);
+  } catch {
+    // Non-blocking: return empty list if unapproved shop or offline
+    return [];
+  }
+}
+
+/**
+ * Background-safe upsert (create-only when template doesn't exist yet) into /masterCatalog.
+ * Strictly strips ALL shop-specific fields (price, mrp, stock, shopId, ownerUid).
+ */
+export async function upsertMasterCatalogTemplate(input: {
+  name: string;
+  brand?: string;
+  netQuantity?: string;
+  category: string;
+  subCategory?: string;
+  shopCategory: MainShopCategory;
+  description?: string;
+  imageUrl?: string;
+  variants?: ProductVariant[];
+}): Promise<void> {
+  const cleanName = clampStr(input.name, 120);
+  const cleanCategory = clampStr(input.category, 80);
+  if (!cleanName || !cleanCategory || !input.shopCategory) return;
+
+  const cleanBrand = input.brand ? clampStr(input.brand, 80) : '';
+  const cleanNetQty = input.netQuantity
+    ? clampStr(input.netQuantity, 60)
+    : clampStr(input.variants?.[0]?.label, 60);
+  const cleanSubCategory = input.subCategory ? clampStr(input.subCategory, 80) : '';
+  const cleanDesc = input.description ? clampStr(input.description, 300) : '';
+  const safeImage = input.imageUrl ? sanitizeUrl(input.imageUrl, '', 90000) : '';
+  const templateVariants = sanitizeCatalogVariantTemplates(input.variants);
+
+  const docId = buildMasterCatalogDocId(
+    input.shopCategory,
+    cleanName,
+    cleanBrand,
+    cleanNetQty
+  );
+
+  const ref = doc(db, 'masterCatalog', docId);
+  try {
+    const existingSnap = await getDoc(ref);
+    if (existingSnap.exists()) return;
+
+    const searchKeywords = buildSearchKeywords({
+      name: cleanName,
+      brand: cleanBrand,
+      category: cleanCategory,
+      subCategory: cleanSubCategory,
+      shopCategory: input.shopCategory,
+      netQuantity: cleanNetQty,
+    });
+
+    const payload: Record<string, unknown> = {
+      id: docId,
+      name: cleanName,
+      category: cleanCategory,
+      shopCategory: input.shopCategory,
+      searchKeywords,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+    if (cleanBrand) payload.brand = cleanBrand;
+    if (cleanNetQty) payload.netQuantity = cleanNetQty;
+    if (cleanSubCategory) payload.subCategory = cleanSubCategory;
+    if (cleanDesc) payload.description = cleanDesc;
+    if (safeImage) payload.imageUrl = safeImage;
+    if (templateVariants.length > 0) payload.variants = templateVariants;
+
+    await setDoc(ref, payload);
+  } catch {
+    // Background catalog contribution must never interrupt or fail product saving
+  }
+}
+
+// ------------------------------------------------------------------
+// Packing Countdown -> Pickup-Ready Signal
+// ------------------------------------------------------------------
+export async function markOrderReadyForPickup(
+  order: OrderDoc,
+  autoTriggered = false
+): Promise<void> {
+  if (order.readyForPickup) return;
+  const path = `orders/${order.id}`;
+  const nowIso = new Date().toISOString();
+  const nextTimeline = [
+    ...order.timeline.slice(-18),
+    {
+      status: order.status,
+      timestamp: nowIso,
+      note: autoTriggered
+        ? 'Order almost packed (70% prep time elapsed) — Ready for pickup signal sent to rider'
+        : 'Shopkeeper marked order Ready for Pickup',
+    },
+  ];
+  try {
+    await updateDoc(doc(db, 'orders', order.id), {
+      readyForPickup: true,
+      readyForPickupAt: nowIso,
+      timeline: nextTimeline,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+// ------------------------------------------------------------------
+// Out-of-Stock Item Substitution Workflow (No Full-Order Cancel)
+// ------------------------------------------------------------------
+export async function markOrderItemUnavailable(
+  order: OrderDoc,
+  item: OrderItem
+): Promise<void> {
+  const path = `orders/${order.id}`;
+  const nowIso = new Date().toISOString();
+  const existing = Array.isArray(order.itemIssues) ? order.itemIssues : [];
+  const alreadyIdx = existing.findIndex(
+    (x) =>
+      x.productId === item.productId &&
+      (x.variantId || '') === (item.variantId || '')
+  );
+  const entry: OrderItemIssue = {
+    productId: item.productId,
+    ...(item.variantId ? { variantId: item.variantId } : {}),
+    itemName: clampStr(item.name, 120),
+    ...(item.unit ? { unit: clampStr(item.unit, 40) } : {}),
+    price: Number(item.price) || 0,
+    quantity: Number(item.quantity) || 1,
+    choice: 'pending',
+    markedAt: nowIso,
+  };
+  const nextIssues =
+    alreadyIdx >= 0
+      ? existing.map((x, i) => (i === alreadyIdx ? entry : x))
+      : [...existing, entry].slice(0, 50);
+
+  const nextTimeline = [
+    ...order.timeline.slice(-18),
+    {
+      status: order.status,
+      timestamp: nowIso,
+      note: `Item unavailable: ${clampStr(item.name, 80)} — awaiting customer choice`,
+    },
+  ];
+  try {
+    await updateDoc(doc(db, 'orders', order.id), {
+      itemIssues: nextIssues,
+      timeline: nextTimeline,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function respondOrderItemIssue(
+  order: OrderDoc,
+  productId: string,
+  variantId: string | undefined,
+  choice: 'send_similar' | 'refund_item'
+): Promise<void> {
+  const path = `orders/${order.id}`;
+  const nowIso = new Date().toISOString();
+  const existing = Array.isArray(order.itemIssues) ? order.itemIssues : [];
+  let affectedName = '';
+  const nextIssues = existing.map((x) => {
+    if (x.productId === productId && (x.variantId || '') === (variantId || '')) {
+      affectedName = x.itemName;
+      return {
+        ...x,
+        choice,
+        resolvedAt: nowIso,
+      };
+    }
+    return x;
+  });
+  const nextTimeline = [
+    ...order.timeline.slice(-18),
+    {
+      status: order.status,
+      timestamp: nowIso,
+      note:
+        choice === 'send_similar'
+          ? `Customer requested similar item for ${affectedName || 'unavailable item'}`
+          : `Customer requested refund only for ${affectedName || 'unavailable item'}`,
+    },
+  ];
+  try {
+    await updateDoc(doc(db, 'orders', order.id), {
+      itemIssues: nextIssues,
+      timeline: nextTimeline,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+// ------------------------------------------------------------------
+// Missed Searches & Area Demand Analytics (/missedSearches/{searchId})
+// ------------------------------------------------------------------
+function buildMissedSearchDocId(queryText: string, area: string): string {
+  const cleanArea = area
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 28) || 'rewari';
+  const cleanQuery = queryText
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 64) || 'item';
+  return `${cleanArea}_${cleanQuery}`.slice(0, 120);
+}
+
+/** Lightweight background logger for zero-result customer search queries. */
+export async function logMissedSearch(
+  rawQuery: string,
+  area = 'Rewari'
+): Promise<void> {
+  const cleanQuery = rawQuery.trim().toLowerCase().replace(/\s+/g, ' ').slice(0, 80);
+  const cleanArea = (area || 'Rewari').trim().slice(0, 80) || 'Rewari';
+  if (cleanQuery.length < 3) return;
+  const docId = buildMissedSearchDocId(cleanQuery, cleanArea);
+  const ref = doc(db, 'missedSearches', docId);
+  try {
+    await runTransaction(db, async (tx) => {
+      const snap = await tx.get(ref);
+      if (snap.exists()) {
+        const currentCount = Number(snap.data().count) || 1;
+        tx.update(ref, {
+          count: currentCount + 1,
+          lastSearchedAt: serverTimestamp(),
+        });
+      } else {
+        tx.set(ref, {
+          id: docId,
+          query: cleanQuery,
+          area: cleanArea,
+          count: 1,
+          lastSearchedAt: serverTimestamp(),
+        });
+      }
+    });
+  } catch {
+    // Non-blocking analytics log — never disrupt customer search
+  }
+}
+
+export function subscribeMissedSearchesAdmin(
+  onData: (rows: MissedSearchDoc[]) => void
+): Unsubscribe {
+  const q = query(collection(db, 'missedSearches'), limit(60));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const rows = snap.docs
+        .map((d) => ({ id: d.id, ...(d.data() as Omit<MissedSearchDoc, 'id'>) }))
+        .sort((a, b) => (b.count || 0) - (a.count || 0));
+      onData(rows);
+    },
+    (err) => {
+      console.error('subscribeMissedSearchesAdmin error:', err);
+      onData([]);
+    }
+  );
 }
 
 
